@@ -32,7 +32,7 @@ public enum IOSExecutionProvider: String, CaseIterable, Identifiable, Codable, S
     public var ortProvider: CohereOrtProvider {
         switch self {
         case .cpu: return .CPU
-        case .coreml: return .CoreML
+        case .coreml: return .coreML
         case .xnnpack: return .XNNPACK
         }
     }
