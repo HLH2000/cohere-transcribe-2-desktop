@@ -24,11 +24,13 @@ typedef NS_ENUM(NSInteger, CohereOrtProvider) {
 
 + (nullable instancetype)tensorWithFloatData:(NSData *)data
                                        shape:(NSArray<NSNumber *> *)shape
-                                       error:(NSError * _Nullable * _Nullable)error;
+                                       error:(NSError * _Nullable * _Nullable)error
+    NS_SWIFT_NAME(init(floatData:shape:));
 
 + (nullable instancetype)tensorWithInt64Data:(NSData *)data
                                        shape:(NSArray<NSNumber *> *)shape
-                                       error:(NSError * _Nullable * _Nullable)error;
+                                       error:(NSError * _Nullable * _Nullable)error
+    NS_SWIFT_NAME(init(int64Data:shape:));
 
 @end
 
