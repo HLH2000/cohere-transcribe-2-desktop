@@ -1,0 +1,218 @@
+name: Build iOS & iPadOS Edition
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master, 'build/**' ]
+    paths:
+      - 'ios/**'
+      - 'app/src/main/assets/vad/**'
+      - 'app/src/main/assets/opencc/**'
+      - '.github/workflows/build-ios.yml'
+  pull_request:
+    paths:
+      - 'ios/**'
+      - 'app/src/main/assets/vad/**'
+      - 'app/src/main/assets/opencc/**'
+      - '.github/workflows/build-ios.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-test-ios:
+    name: iOS / iPadOS (Simulator XCTest + arm64 IPA)
+    runs-on: macos-15
+    env:
+      ORT_VERSION: "1.23.2"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Print macOS, Xcode, Swift, and Simulator info
+        run: |
+          sw_vers
+          uname -m
+          xcodebuild -version
+          swift --version
+          xcrun simctl list runtimes available
+          xcrun simctl list devices available | head -n 40
+
+      - name: Stage Silero VAD v5 and OpenCC resources
+        run: |
+          chmod +x ios/scripts/*.sh
+          ./ios/scripts/stage_resources.sh
+
+      - name: Cache ONNX Runtime iOS xcframework
+        uses: actions/cache@v4
+        with:
+          path: ios/Vendor
+          key: ort-ios-xcframework-${{ env.ORT_VERSION }}-v1
+
+      - name: Fetch official Microsoft.ML.OnnxRuntime iOS xcframework from NuGet
+        run: ./ios/scripts/fetch_onnxruntime.sh
+
+      - name: Install XcodeGen and generate Xcode project
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          cd ios
+          xcodegen generate
+          ls -la
+
+      - name: Select available iOS Simulator
+        id: sim
+        run: |
+          SIM_UDID="$(python3 - <<'PY'
+          import json, subprocess, sys
+          data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))
+          candidates = []
+          for runtime, devs in data.get("devices", {}).items():
+              if "iOS" not in runtime:
+                  continue
+              for d in devs:
+                  if d.get("isAvailable") and "iPhone" in d.get("name", ""):
+                      score = 0
+                      if "iPhone 16" in d["name"]:
+                          score += 10
+                      if "18" in runtime:
+                          score += 5
+                      candidates.append((score, runtime, d["name"], d["udid"]))
+          candidates.sort(reverse=True)
+          if not candidates:
+              sys.exit(1)
+          best = candidates[0]
+          print(f"Selected simulator: {best[2]} ({best[1]}) [{best[3]}]", file=sys.stderr)
+          print(best[3])
+          PY
+          )"
+          echo "udid=$SIM_UDID" >> "$GITHUB_OUTPUT"
+          xcrun simctl boot "$SIM_UDID" || true
+          xcrun simctl bootstatus "$SIM_UDID" -b
+
+      - name: Run XCTest suite on iOS Simulator (incl. real Silero VAD v5 ONNX)
+        run: |
+          xcodebuild test \
+            -project ios/CohereTranscribeIOS.xcodeproj \
+            -scheme CohereTranscribeIOS \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
+            -derivedDataPath ios/build/SimDerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM=""
+
+      - name: Build arm64 iphoneos Release app & embedded Broadcast Extension
+        run: |
+          xcodebuild build \
+            -project ios/CohereTranscribeIOS.xcodeproj \
+            -scheme CohereTranscribeIOS \
+            -sdk iphoneos \
+            -configuration Release \
+            -derivedDataPath ios/build/DeviceDerivedData \
+            ONLY_ACTIVE_ARCH=NO \
+            ARCHS=arm64 \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM=""
+
+      - name: Verify binaries, resources, and extension footprint
+        run: |
+          APP="ios/build/DeviceDerivedData/Build/Products/Release-iphoneos/CohereTranscribeIOS.app"
+          EXT="$APP/PlugIns/CohereBroadcastExtension.appex"
+          echo "=== Main App ==="
+          ls -lh "$APP/CohereTranscribeIOS"
+          file "$APP/CohereTranscribeIOS"
+          echo "=== Broadcast Extension ==="
+          ls -lh "$EXT/CohereBroadcastExtension"
+          file "$EXT/CohereBroadcastExtension"
+          EXT_BYTES=$(stat -f%z "$EXT/CohereBroadcastExtension")
+          echo "Broadcast extension binary size: $EXT_BYTES bytes"
+          if [ "$EXT_BYTES" -gt 5242880 ]; then
+            echo "ERROR: Broadcast extension binary unexpectedly large (>5 MB): $EXT_BYTES" >&2
+            exit 1
+          fi
+          echo "=== Bundled VAD & OpenCC ==="
+          ls -lh "$APP/silero_vad.onnx" "$APP/STCharacters.txt" "$APP/STPhrases.txt" "$APP/TWVariants.txt" "$APP/TWPhrases.txt"
+
+      - name: Package unsigned arm64 IPA and clean Xcode source archive
+        run: |
+          APP="ios/build/DeviceDerivedData/Build/Products/Release-iphoneos/CohereTranscribeIOS.app"
+          rm -rf Payload CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa Payload
+          rm -rf Payload
+
+          STAGE="$(mktemp -d)"
+          mkdir -p "$STAGE/ios"
+          rsync -a \
+            --exclude 'Vendor' \
+            --exclude 'build' \
+            --exclude '*.xcodeproj' \
+            ios/ "$STAGE/ios/"
+          (cd "$STAGE" && zip -qry "$OLDPWD/CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip" ios)
+          rm -rf "$STAGE"
+
+          ls -lh CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip
+
+      - name: Upload iOS / iPadOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: cohere-transcribe-ios-ipados
+          path: |
+            CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa
+            CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip
+
+  publish-ios-release:
+    name: Publish GitHub Release v1.0.0-ios
+    needs: [ build-and-test-ios ]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download iOS / iPadOS artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Compute SHA256SUMS.txt
+        run: |
+          cd release-assets
+          ls -lh
+          sha256sum CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release v1.0.0-ios
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd release-assets
+          if gh release view v1.0.0-ios --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload v1.0.0-ios \
+              CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa \
+              CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip \
+              SHA256SUMS.txt \
+              --repo "${{ github.repository }}" \
+              --clobber
+          else
+            gh release create v1.0.0-ios \
+              CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa \
+              CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip \
+              SHA256SUMS.txt \
+              --repo "${{ github.repository }}" \
+              --title "Cohere Transcribe 2.0 iOS / iPadOS v1.0.0-ios" \
+              --notes "雲端虛擬 macOS (macos-15, Xcode 16.4) 實機編譯並通過 iOS 模擬器單元測試與真實 Silero VAD v5 ONNX 推論驗證。
+
+          - **CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa**：arm64 未簽章封裝（含主 App 與輕量 ReplayKit 螢幕廣播 Extension），可用 Sideloadly / AltStore / SideStore / TrollStore 重簽安裝；免費 Apple ID 需每 7 天續簽。
+          - **CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip**：完整 XcodeGen 原始碼專案包（含 Silero VAD v5 與 OpenCC 字典），於 Mac 解壓後執行 \`cd ios && ./scripts/setup_xcode.sh\` 即可用個人 Xcode 簽章安裝至 iPhone / iPad。
+          - **SHA256SUMS.txt**：各檔案 SHA-256 校驗碼。
+
+          **架構與限制說明**：
+          - 採用微軟官方 NuGet \`Microsoft.ML.OnnxRuntime\` 1.23.2（靜態 \`onnxruntime.xcframework\`），避開 \`download.onnxruntime.ai\` 憑證失效問題。
+          - 跨 App 系統音訊透過 ReplayKit Broadcast Upload Extension（< 15 MB 記憶體）經本機 TCP \`127.0.0.1:45821\` 串流給主 App，搭配子母畫面（PiP）顯示雙語字幕。
+          - DRM 受保護內容與通話音訊會被 iOS 系統自動靜音，請改用麥克風即時模式。
+          - 建議 6–8 GB RAM 裝置使用 **Nano 450M INT8**；**Full 2.1B INT8** 僅建議 12–16 GB RAM 的 iPad Pro（M 系列）。"
+          fi

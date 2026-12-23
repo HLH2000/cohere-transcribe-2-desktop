@@ -1,0 +1,227 @@
+import XCTest
+@testable import CohereTranscribeIOS
+
+final class CohereIOSTests: XCTestCase {
+
+    func testMelFeatureExtractorReferenceAndSilence() {
+        let extractor = CohereMelFeatureExtractor()
+        // Pure silence -> hasSignal == false
+        let silence = Array(repeating: Float(0), count: 16_000)
+        let silentMel = extractor.extract(silence)
+        XCTAssertEqual(silentMel.numMels, 128)
+        XCTAssertEqual(silentMel.numFrames, 100)
+        XCTAssertFalse(silentMel.hasSignal)
+
+        // 1 second 440 Hz sine wave -> hasSignal == true, finite values, normalized shape [128, 100]
+        let tone: [Float] = (0..<16_000).map { i in
+            0.25 * sin(2.0 * Float.pi * 440.0 * Float(i) / 16_000.0)
+        }
+        let toneMel = extractor.extract(tone)
+        XCTAssertEqual(toneMel.numMels, 128)
+        XCTAssertEqual(toneMel.numFrames, 100)
+        XCTAssertEqual(toneMel.data.count, 128 * 100)
+        XCTAssertTrue(toneMel.hasSignal)
+        XCTAssertTrue(toneMel.data.allSatisfy { $0.isFinite })
+    }
+
+    func testCohereTokenizerV2PromptAndByteFallback() throws {
+        let vocab = """
+        \u{2581} 0
+        <|startofcontext|> 1
+        <|startoftranscript|> 2
+        <|pnc|> 3
+        <|clean|> 4
+        <|verbatim|> 5
+        <|unklang|> 6
+        <|ja|> 7
+        <|endoftext|> 8
+        <0xE4> 9
+        <0xB8> 10
+        <0xAD> 11
+        \u{2581}Hello 12
+        \u{2581}world 13
+        """
+        let tokenizer = try CohereTokenizer.fromString(vocab)
+        XCTAssertEqual(tokenizer.eosId, 8)
+        let autoPrompt = try tokenizer.buildV2PromptIds(language: .auto, mode: .clean)
+        XCTAssertEqual(autoPrompt, [0, 1, 2, 3, 4, 6])
+        let jaPrompt = try tokenizer.buildV2PromptIds(language: .ja, mode: .verbatim)
+        XCTAssertEqual(jaPrompt, [0, 1, 2, 3, 5, 7])
+
+        // UTF-8 byte fallback: 中 = E4 B8 AD
+        XCTAssertEqual(tokenizer.decodeIds([1, 9, 10, 11, 8]), "中")
+        XCTAssertEqual(tokenizer.decodeIds([12, 13]), "Hello world")
+    }
+
+    func testSileroVadRealOnnxOnIOSSimulator() throws {
+        let appBundle = Bundle(for: SileroVadEngine.self)
+        guard let modelURL = SileroVadEngine.bundledModelURL(in: appBundle) else {
+            XCTFail("Missing bundled silero_vad.onnx in app bundle")
+            return
+        }
+        let vad = try SileroVadEngine(modelURL: modelURL)
+        defer { vad.close() }
+
+        let silence = Array(repeating: Float(0), count: SileroVadEngine.frameSamples)
+        let pSilence = try vad.predictSpeechProbability(frame512: silence)
+        XCTAssertLessThan(pSilence, 0.25, "Silence should have low speech probability, got \(pSilence)")
+
+        // Deterministic pseudo-random low-level noise
+        var seed: UInt64 = 123456789
+        var noiseMaxProb: Float = 0
+        for _ in 0..<10 {
+            var frame = Array(repeating: Float(0), count: SileroVadEngine.frameSamples)
+            for i in 0..<frame.count {
+                seed = seed &* 6364136223846793005 &+ 1442695040888963407
+                let v = Float(Int32(truncatingIfNeeded: seed >> 33)) / Float(Int32.max)
+                frame[i] = v * 0.05
+            }
+            let p = try vad.predictSpeechProbability(frame512: frame)
+            noiseMaxProb = max(noiseMaxProb, p)
+        }
+        XCTAssertLessThan(noiseMaxProb, 0.5, "White noise should not trigger high speech probability")
+        vad.reset()
+        XCTAssertGreaterThanOrEqual(try vad.predictSpeechProbability(frame512: silence), 0)
+    }
+
+    func testOpenCcTaiwanTraditionalAndJapaneseProtection() throws {
+        let appBundle = Bundle(for: OpenCcBundleLoader.self)
+        let converter = try OpenCcBundleLoader.shared.converter(in: appBundle)
+        let converted = converter.convert("软件开发和视频字幕")
+        XCTAssertTrue(converted.contains("軟體") || converted.contains("軟件"), "Expected Traditional Chinese conversion, got \(converted)")
+        XCTAssertFalse(converted.contains("视频"), "Simplified '视频' should be converted, got \(converted)")
+
+        // Japanese kanji protection guard
+        XCTAssertFalse(ScriptLanguageResolver.isPureChineseCandidate("日本語のテスト", sourceHint: .auto))
+        XCTAssertFalse(ScriptLanguageResolver.isPureChineseCandidate("今日は東京", sourceHint: .ja))
+        XCTAssertTrue(ScriptLanguageResolver.isPureChineseCandidate("你好世界", sourceHint: .auto))
+    }
+
+    func testLiveSpeechSegmenterPauseAndHardSplit() {
+        var step = 0
+        let pattern: [Float] = Array(repeating: 0.9, count: 16) + Array(repeating: 0.05, count: 16)
+        let seg = LiveSpeechSegmenter(
+            config: VadConfig(
+                startThreshold: 0.45,
+                endThreshold: 0.28,
+                minSpeechStartFrames: 2,
+                hangoverSilenceMs: 300,
+                minSpeechMs: 260,
+                softSplitMs: 2_200,
+                hardSplitMs: 3_800,
+                preRollMs: 192,
+                interimIntervalMs: 1_000,
+                minInterimMs: 800,
+                enableInterim: true,
+                enableStrictVadFilter: false
+            )
+        ) { _ in
+            let p = pattern[min(step, pattern.count - 1)]
+            step += 1
+            return p
+        }
+
+        let chunk = Array(repeating: Float(0.1), count: 512)
+        var emittedEvents: [SegmenterEvent] = []
+        for _ in 0..<32 {
+            emittedEvents.append(contentsOf: seg.processSamples(chunk))
+        }
+
+        let finals = emittedEvents.compactMap { ev -> String? in
+            if case .finalSegment(_, let reason) = ev { return reason }
+            return nil
+        }
+        XCTAssertEqual(finals, ["pause"])
+    }
+
+    func testScriptLanguageResolverAndGoogleParser() throws {
+        // Strong script override
+        let ja = ScriptLanguageResolver.resolve(text: "こんにちは世界", hint: .en, candidates: [])
+        XCTAssertEqual(ja.code, "ja")
+
+        // Pure Latin under non-Latin hint should pass auto to Google
+        let slHint = IOSTranslationRouter.computeGoogleSourceHint(text: "Hello everyone", configuredSource: .ja, targetBase: "zh")
+        XCTAssertEqual(slHint, "auto")
+
+        // Google parser
+        let json = #"[[["你好","Hello",null,null,10],["世界"," world",null,null,10]],null,"en"]"#
+        let parsed = try GoogleTranslateResponseParser.parse(json)
+        XCTAssertEqual(parsed.translatedText, "你好世界")
+        XCTAssertEqual(parsed.detectedSourceLanguage, "en")
+    }
+
+    func testRepetitionGuardSanitizerAndStickyTracker() {
+        XCTAssertEqual(DecoderRepetitionGuard.detectLoopTrimLength(tokenIds: [1, 2, 7, 7, 7, 7, 7]), 4)
+        XCTAssertEqual(DecoderRepetitionGuard.detectLoopTrimLength(tokenIds: [1, 2, 3, 2, 3, 2, 3]), 3)
+        XCTAssertEqual(TranscriptSanitizer.clean("  ...  "), "")
+        XCTAssertEqual(TranscriptSanitizer.clean("  Hello   world  "), "Hello world")
+
+        let tracker = StickyLanguageTracker()
+        tracker.observe(configured: .auto, detectedCode: "ja", confidence: 0.92, textLength: 14)
+        XCTAssertEqual(tracker.effectiveLanguage(configured: .auto), .ja)
+        tracker.onEmptyOrBlankResult()
+        tracker.onEmptyOrBlankResult()
+        tracker.onEmptyOrBlankResult()
+        XCTAssertNil(tracker.lockedLanguage)
+    }
+
+    func testBroadcastPcmProtocolAndHistoryExport() {
+        let samples: [Float] = (0..<512).map { Float($0) / 512.0 - 0.5 }
+        let packet = BroadcastPcmProtocol.encodeFrame(samples: samples, sampleRate: 16_000, channels: 1)
+        let parser = BroadcastPcmStreamParser()
+
+        // Feed split across two chunks to test incremental framing
+        let mid = packet.count / 2
+        let part1 = parser.append(packet.prefix(mid))
+        XCTAssertTrue(part1.isEmpty)
+        let part2 = parser.append(packet.suffix(from: mid))
+        XCTAssertEqual(part2.count, 1)
+        XCTAssertEqual(part2[0].samples.count, 512)
+        XCTAssertEqual(part2[0].samples[100], samples[100], accuracy: 0.002)
+
+        let item = IOSHistoryItem(
+            timestampMs: 1_700_000_000_000,
+            sourceLangCode: "en",
+            targetLangCode: "zh-TW",
+            transcriptText: "Good morning",
+            translatedText: "早安",
+            audioDurationSec: 2.0,
+            inferenceTimeMs: 320,
+            rtf: 0.16,
+            inputModeId: InputMode.systemAudio.rawValue
+        )
+        let srt = IOSHistoryRepository.exportToSrt([item])
+        XCTAssertTrue(srt.contains("00:00:00,000 --> 00:00:02,000"))
+        XCTAssertTrue(srt.contains("Good morning\n早安"))
+        let txt = IOSHistoryRepository.exportToTxt([item])
+        XCTAssertTrue(txt.contains("(en → zh-TW)"))
+    }
+
+    func testPiPRendererAndThreeModeLatencyStats() {
+        let pb = PiPSubtitleRenderer.renderPixelBuffer(
+            original: "Testing PiP captions",
+            translated: "子母畫面字幕測試",
+            status: "跨 App • 420 ms",
+            showOriginal: true,
+            fontSize: 20
+        )
+        XCTAssertNotNil(pb)
+
+        var stats = ModeLatencyStats(mode: .systemAudio)
+        stats = stats.record(
+            LatencyMeasurement(
+                inputMode: .systemAudio,
+                audioDurationSec: 2.0,
+                captureOrDecodeLatencyMs: 20,
+                firstTokenLatencyMs: 180,
+                asrLatencyMs: 320,
+                translateLatencyMs: 120,
+                totalLatencyMs: 460,
+                rtf: 0.16
+            )
+        )
+        XCTAssertEqual(stats.sampleCount, 1)
+        XCTAssertEqual(stats.avgTotalLatencyMs, 460)
+        XCTAssertEqual(LatencyFormatter.formatMs(1_250), "1.25 s")
+    }
+}

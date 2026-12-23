@@ -1,0 +1,159 @@
+import Foundation
+
+public enum IOSTranslatorBackend: String, CaseIterable, Identifiable, Codable, Sendable {
+    case hybridDirect = "google_direct"
+    case appleOffline = "apple_offline"
+    case customApi = "custom_api"
+
+    public var id: String { rawValue }
+
+    public var displayNameZh: String {
+        switch self {
+        case .hybridDirect: return "混合智慧直譯（Google 線上 + Apple 離線備援）"
+        case .appleOffline: return "Apple 原生離線翻譯（iOS 18+ 免網路）"
+        case .customApi: return "自訂 API / Ollama / LM Studio"
+        }
+    }
+
+    public static func fromId(_ id: String) -> IOSTranslatorBackend {
+        allCases.first(where: { $0.rawValue == id }) ?? .hybridDirect
+    }
+}
+
+/// UserDefaults-backed persistent preferences matching Android v1.6.0 low-latency defaults.
+/// All 4 anti-rewrite / strict filtering toggles default to OFF.
+public final class IOSPreferences: ObservableObject {
+    private let defaults: UserDefaults
+
+    @Published public var selectedModelVariant: IOSModelVariant {
+        didSet { defaults.set(selectedModelVariant.rawValue, forKey: "model_variant") }
+    }
+    @Published public var customModelPath: String {
+        didSet { defaults.set(customModelPath, forKey: "custom_model_path") }
+    }
+    @Published public var sourceLanguage: CohereLanguage {
+        didSet { defaults.set(sourceLanguage.rawValue, forKey: "source_lang") }
+    }
+    @Published public var targetLanguage: TargetLanguage {
+        didSet { defaults.set(targetLanguage.rawValue, forKey: "target_lang") }
+    }
+    @Published public var transcriptMode: TranscriptMode {
+        didSet { defaults.set(transcriptMode.rawValue, forKey: "transcript_mode") }
+    }
+    @Published public var executionProvider: IOSExecutionProvider {
+        didSet { defaults.set(executionProvider.rawValue, forKey: "ep_mode") }
+    }
+    @Published public var numThreads: Int {
+        didSet {
+            let clamped = min(8, max(1, numThreads))
+            if clamped != numThreads { numThreads = clamped; return }
+            defaults.set(clamped, forKey: "num_threads")
+        }
+    }
+    @Published public var cpuAllowSpinning: Bool {
+        didSet { defaults.set(cpuAllowSpinning, forKey: "cpu_allow_spinning") }
+    }
+    @Published public var autoTranslate: Bool {
+        didSet { defaults.set(autoTranslate, forKey: "auto_translate") }
+    }
+    @Published public var convertChineseToTraditional: Bool {
+        didSet { defaults.set(convertChineseToTraditional, forKey: "zh_to_tw") }
+    }
+    @Published public var translatorBackend: IOSTranslatorBackend {
+        didSet { defaults.set(translatorBackend.rawValue, forKey: "translator_backend") }
+    }
+    @Published public var apiEndpoint: String {
+        didSet { defaults.set(apiEndpoint, forKey: "api_endpoint") }
+    }
+    @Published public var apiKey: String {
+        didSet { defaults.set(apiKey, forKey: "api_key") }
+    }
+    @Published public var apiModel: String {
+        didSet { defaults.set(apiModel, forKey: "api_model") }
+    }
+
+    // Silero VAD v5 low-latency defaults (v1.6.0)
+    @Published public var vadThreshold: Float {
+        didSet { defaults.set(min(0.75, max(0.25, vadThreshold)), forKey: "vad_threshold") }
+    }
+    @Published public var vadHangoverMs: Int {
+        didSet { defaults.set(min(1000, max(180, vadHangoverMs)), forKey: "vad_hangover_ms") }
+    }
+    @Published public var vadHardSplitMs: Int {
+        didSet { defaults.set(min(9000, max(2500, vadHardSplitMs)), forKey: "vad_hard_split_ms") }
+    }
+    @Published public var liveInterimEnabled: Bool {
+        didSet { defaults.set(liveInterimEnabled, forKey: "live_interim_enabled") }
+    }
+
+    // Explicit opt-in anti-rewrite switches (all default OFF)
+    @Published public var enableStickyAutoLanguage: Bool {
+        didSet { defaults.set(enableStickyAutoLanguage, forKey: "sticky_auto_lang_enabled") }
+    }
+    @Published public var enableRepetitionGuard: Bool {
+        didSet { defaults.set(enableRepetitionGuard, forKey: "repetition_guard_enabled") }
+    }
+    @Published public var enableTranscriptSanitizer: Bool {
+        didSet { defaults.set(enableTranscriptSanitizer, forKey: "transcript_sanitizer_enabled") }
+    }
+    @Published public var enableStrictVadFilter: Bool {
+        didSet { defaults.set(enableStrictVadFilter, forKey: "strict_vad_filter_enabled") }
+    }
+
+    // PiP subtitle appearance
+    @Published public var pipShowOriginal: Bool {
+        didSet { defaults.set(pipShowOriginal, forKey: "pip_show_original") }
+    }
+    @Published public var pipFontSize: Float {
+        didSet { defaults.set(min(30, max(14, pipFontSize)), forKey: "pip_font_size") }
+    }
+
+    public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        let defaultThreads = min(6, max(2, ProcessInfo.processInfo.activeProcessorCount))
+        self.selectedModelVariant = IOSModelVariant(rawValue: defaults.string(forKey: "model_variant") ?? "") ?? .nanoInt8
+        self.customModelPath = defaults.string(forKey: "custom_model_path") ?? ""
+        self.sourceLanguage = CohereLanguage.fromCode(defaults.string(forKey: "source_lang") ?? "auto")
+        self.targetLanguage = TargetLanguage.fromCode(defaults.string(forKey: "target_lang") ?? "zh-TW")
+        self.transcriptMode = TranscriptMode.fromTokenName(defaults.string(forKey: "transcript_mode") ?? "clean")
+        self.executionProvider = IOSExecutionProvider(rawValue: defaults.string(forKey: "ep_mode") ?? "") ?? .cpu
+        let storedThreads = defaults.object(forKey: "num_threads") as? Int ?? defaultThreads
+        self.numThreads = min(8, max(1, storedThreads))
+        self.cpuAllowSpinning = defaults.object(forKey: "cpu_allow_spinning") as? Bool ?? false
+        self.autoTranslate = defaults.object(forKey: "auto_translate") as? Bool ?? true
+        self.convertChineseToTraditional = defaults.object(forKey: "zh_to_tw") as? Bool ?? true
+        self.translatorBackend = IOSTranslatorBackend.fromId(defaults.string(forKey: "translator_backend") ?? "google_direct")
+        self.apiEndpoint = defaults.string(forKey: "api_endpoint") ?? "https://api.openai.com/v1/chat/completions"
+        self.apiKey = defaults.string(forKey: "api_key") ?? ""
+        self.apiModel = defaults.string(forKey: "api_model") ?? "gpt-4o-mini"
+        self.vadThreshold = defaults.object(forKey: "vad_threshold") as? Float ?? 0.45
+        self.vadHangoverMs = defaults.object(forKey: "vad_hangover_ms") as? Int ?? 300
+        self.vadHardSplitMs = defaults.object(forKey: "vad_hard_split_ms") as? Int ?? 3_800
+        self.liveInterimEnabled = defaults.object(forKey: "live_interim_enabled") as? Bool ?? true
+        self.enableStickyAutoLanguage = defaults.object(forKey: "sticky_auto_lang_enabled") as? Bool ?? false
+        self.enableRepetitionGuard = defaults.object(forKey: "repetition_guard_enabled") as? Bool ?? false
+        self.enableTranscriptSanitizer = defaults.object(forKey: "transcript_sanitizer_enabled") as? Bool ?? false
+        self.enableStrictVadFilter = defaults.object(forKey: "strict_vad_filter_enabled") as? Bool ?? false
+        self.pipShowOriginal = defaults.object(forKey: "pip_show_original") as? Bool ?? true
+        self.pipFontSize = defaults.object(forKey: "pip_font_size") as? Float ?? 20
+    }
+
+    public func currentVadConfig() -> VadConfig {
+        let endThresh = max(0.15, vadThreshold - 0.17)
+        let softMs = max(1_400, min(vadHardSplitMs - 1_000, Int(Double(vadHardSplitMs) * 0.58)))
+        return VadConfig(
+            startThreshold: vadThreshold,
+            endThreshold: endThresh,
+            minSpeechStartFrames: 2,
+            hangoverSilenceMs: vadHangoverMs,
+            minSpeechMs: 260,
+            softSplitMs: softMs,
+            hardSplitMs: vadHardSplitMs,
+            preRollMs: 192,
+            interimIntervalMs: 1_000,
+            minInterimMs: 800,
+            enableInterim: liveInterimEnabled,
+            enableStrictVadFilter: enableStrictVadFilter
+        )
+    }
+}

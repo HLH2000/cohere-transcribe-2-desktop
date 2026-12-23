@@ -1,0 +1,476 @@
+import Foundation
+
+/// Pipelined real-time capture -> Silero VAD v5 -> Cohere ASR -> parallel Translation loop.
+/// Mirrors `DesktopLiveController.kt` and Android v1.6.0 decoupled sticky language tracking.
+@MainActor
+public final class IOSLiveController {
+    private unowned let hub: IOSEngineHub
+    private let micCapture = IOSMicrophoneCapture()
+    private let broadcastRx = BroadcastAudioReceiver()
+
+    private let processingQueue = DispatchQueue(label: "com.cohere.transcribe.live.asr", qos: .userInitiated)
+    private let stateLock = NSLock()
+    private let stickyTracker = StickyLanguageTracker()
+
+    private var activeVad: SileroVadEngine?
+    private var activeSegmenter: LiveSpeechSegmenter?
+    private var energyFallback: EnergyVadDetector?
+    private var isPaused = false
+    private var stopFlag = false
+    private var isWorkerBusy = false
+    private var lastConfiguredSource: CohereLanguage = .auto
+    private var lastUiPushNs: UInt64 = 0
+    private var activeMode: InputMode = .systemAudio
+
+    private var pendingFinal: (samples: [Float], reason: String, readyNs: UInt64)?
+    private var pendingInterim: [Float]?
+
+    public init(hub: IOSEngineHub) {
+        self.hub = hub
+        broadcastRx.onConnectionChange = { [weak self] connected in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.hub.liveState.isBroadcastConnected = connected
+                if self.hub.liveState.isRunning && self.activeMode == .systemAudio {
+                    self.hub.liveState.statusText = connected
+                        ? "已連線跨 App 螢幕廣播，即時辨識中"
+                        : "監聽中：請點擊上方螢幕廣播按鈕開始"
+                }
+            }
+        }
+    }
+
+    public func start(mode: InputMode) {
+        guard mode == .systemAudio || mode == .microphone else { return }
+        guard hub.loadedEngine != nil else {
+            hub.liveState.errorMessage = "請先在「模型與設定」下載並載入 Cohere Transcribe 2.0 模型"
+            return
+        }
+
+        stop()
+        activeMode = mode
+        stateLock.lock()
+        stopFlag = false
+        isPaused = false
+        pendingFinal = nil
+        pendingInterim = nil
+        stickyTracker.reset()
+        lastConfiguredSource = hub.prefs.sourceLanguage
+        stateLock.unlock()
+
+        let vad = hub.openSileroVadOrNil()
+        activeVad = vad
+        let vadConfig = hub.prefs.currentVadConfig()
+        let fallback = EnergyVadDetector()
+        energyFallback = fallback
+        let vadName: String
+        let segmenter: LiveSpeechSegmenter
+        if let vad {
+            vadName = "Silero VAD v5 (ONNX)"
+            segmenter = LiveSpeechSegmenter(config: vadConfig) { frame in
+                (try? vad.predictSpeechProbability(frame512: frame)) ?? fallback.adaptiveSpeechProbability(frame: frame)
+            }
+        } else {
+            vadName = "Energy VAD (備援)"
+            segmenter = LiveSpeechSegmenter(config: vadConfig) { frame in
+                fallback.adaptiveSpeechProbability(frame: frame)
+            }
+        }
+        activeSegmenter = segmenter
+
+        hub.liveState = LiveSubtitleState(
+            isRunning: true,
+            isPaused: false,
+            isBroadcastConnected: false,
+            activeMode: mode,
+            vadBackendName: vadName,
+            statusText: mode == .systemAudio
+                ? "已開啟接收埠（127.0.0.1:45821），請啟動螢幕廣播"
+                : "麥克風即時辨識中..."
+        )
+
+        if mode == .systemAudio {
+            broadcastRx.start(
+                onSamples: { [weak self] samples in
+                    self?.handleAudioSamples(samples)
+                },
+                onError: { [weak self] msg in
+                    Task { @MainActor [weak self] in
+                        self?.hub.liveState.errorMessage = msg
+                    }
+                }
+            )
+        } else {
+            do {
+                try micCapture.start { [weak self] samples in
+                    self?.handleAudioSamples(samples)
+                }
+            } catch {
+                stop()
+                hub.liveState.errorMessage = "麥克風啟動失敗：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    public func togglePause() {
+        stateLock.lock()
+        isPaused.toggle()
+        let paused = isPaused
+        if paused { pendingInterim = nil }
+        stateLock.unlock()
+
+        hub.liveState.isPaused = paused
+        hub.liveState.statusText = paused ? "已暫停辨識" : "監聽中..."
+        if paused {
+            hub.liveState.isVadSpeaking = false
+            hub.liveState.vadSpeechProb = 0
+        }
+    }
+
+    public func stop() {
+        stateLock.lock()
+        stopFlag = true
+        pendingFinal = nil
+        pendingInterim = nil
+        stickyTracker.reset()
+        stateLock.unlock()
+
+        micCapture.stop()
+        broadcastRx.stop()
+        activeVad?.close()
+        activeVad = nil
+        activeSegmenter = nil
+        energyFallback = nil
+
+        hub.liveState.isRunning = false
+        hub.liveState.isPaused = false
+        hub.liveState.isBroadcastConnected = false
+        hub.liveState.isVadSpeaking = false
+        hub.liveState.vadSpeechProb = 0
+        hub.liveState.audioLevel = 0
+        hub.liveState.interimOriginal = ""
+        hub.liveState.interimTranslated = ""
+        hub.liveState.statusText = "已停止"
+    }
+
+    private func handleAudioSamples(_ samples: [Float]) {
+        stateLock.lock()
+        let stopped = stopFlag
+        let paused = isPaused
+        stateLock.unlock()
+        guard !stopped, !paused, let seg = activeSegmenter else { return }
+
+        seg.config = hub.prefs.currentVadConfig()
+        let rms = EnergyVadDetector.computeRms(samples)
+        let level = min(1.0, max(0.0, rms * 5.0))
+        let events = seg.processSamples(samples)
+
+        for ev in events {
+            switch ev {
+            case .interimSnapshot(let snap, _):
+                if hub.prefs.liveInterimEnabled {
+                    stateLock.lock()
+                    pendingInterim = snap
+                    stateLock.unlock()
+                    scheduleWorkerIfNeeded()
+                }
+            case .finalSegment(let segSamples, let reason):
+                stateLock.lock()
+                pendingInterim = nil
+                pendingFinal = (segSamples, reason, DispatchTime.now().uptimeNanoseconds)
+                stateLock.unlock()
+                scheduleWorkerIfNeeded()
+            }
+        }
+
+        let nowNs = DispatchTime.now().uptimeNanoseconds
+        if nowNs - lastUiPushNs >= 125_000_000 {
+            lastUiPushNs = nowNs
+            let prob = seg.lastSpeechProb
+            let speaking = seg.isSpeaking
+            Task { @MainActor [weak self] in
+                guard let self, self.hub.liveState.isRunning else { return }
+                self.hub.liveState.vadSpeechProb = prob
+                self.hub.liveState.isVadSpeaking = speaking
+                self.hub.liveState.audioLevel = level
+            }
+        }
+    }
+
+    private func scheduleWorkerIfNeeded() {
+        stateLock.lock()
+        if isWorkerBusy || stopFlag {
+            stateLock.unlock()
+            return
+        }
+        isWorkerBusy = true
+        stateLock.unlock()
+
+        processingQueue.async { [weak self] in
+            guard let self else { return }
+            while true {
+                self.stateLock.lock()
+                if self.stopFlag {
+                    self.isWorkerBusy = false
+                    self.stateLock.unlock()
+                    return
+                }
+                if let finalItem = self.pendingFinal {
+                    self.pendingFinal = nil
+                    self.stateLock.unlock()
+                    self.processFinal(finalItem.samples, reason: finalItem.reason, readyNs: finalItem.readyNs)
+                    continue
+                }
+                if let interimSamples = self.pendingInterim, !self.isPaused {
+                    self.pendingInterim = nil
+                    self.stateLock.unlock()
+                    self.processInterim(interimSamples)
+                    continue
+                }
+                self.isWorkerBusy = false
+                self.stateLock.unlock()
+                return
+            }
+        }
+    }
+
+    private func resolveEffectiveSource(configured: CohereLanguage, stickyEnabled: Bool) -> CohereLanguage {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        if !stickyEnabled {
+            stickyTracker.reset()
+            lastConfiguredSource = configured
+            return configured
+        }
+        if configured != lastConfiguredSource {
+            stickyTracker.reset()
+            lastConfiguredSource = configured
+        }
+        return stickyTracker.effectiveLanguage(configured: configured)
+    }
+
+    private func processInterim(_ samples: [Float]) {
+        guard let engine = hub.loadedEngine else { return }
+        let configured = hub.prefs.sourceLanguage
+        let effective = resolveEffectiveSource(configured: configured, stickyEnabled: hub.prefs.enableStickyAutoLanguage)
+        let mode = hub.prefs.transcriptMode
+        let repGuard = hub.prefs.enableRepetitionGuard
+        let sanitizer = hub.prefs.enableTranscriptSanitizer
+
+        guard let res = try? engine.transcribe(
+            audioSamples: samples,
+            language: effective,
+            mode: mode,
+            isCancelled: { [weak self] in
+                guard let self else { return true }
+                self.stateLock.lock()
+                let cancel = self.stopFlag || self.isPaused || self.pendingFinal != nil
+                self.stateLock.unlock()
+                return cancel
+            },
+            enableRepetitionGuard: repGuard
+        ) else { return }
+
+        let display = sanitizer ? TranscriptSanitizer.clean(res.text) : res.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !display.isEmpty else { return }
+
+        let canTranslate = hub.prefs.autoTranslate && hub.prefs.translatorBackend != .customApi
+        let targetLang = hub.prefs.targetLanguage
+        let convertZhTw = hub.prefs.convertChineseToTraditional
+        let backend = hub.prefs.translatorBackend
+
+        Task { @MainActor [weak self] in
+            guard let self, self.hub.liveState.isRunning else { return }
+            self.hub.liveState.interimOriginal = display
+            var txText = ""
+            if canTranslate {
+                if let out = try? await self.hub.translationRouter.translate(
+                    IOSTranslationRouter.RouteRequest(
+                        text: display,
+                        sourceLanguage: configured,
+                        targetLanguage: targetLang,
+                        backend: backend,
+                        convertChineseToTraditional: convertZhTw,
+                        isInterim: true
+                    )
+                ) {
+                    txText = out.translatedText
+                    self.hub.liveState.interimTranslated = txText
+                }
+            }
+            self.hub.pipManager.updateSubtitle(
+                original: display,
+                translated: txText,
+                status: "辨識中...",
+                showOriginal: self.hub.prefs.pipShowOriginal,
+                fontSize: self.hub.prefs.pipFontSize
+            )
+        }
+    }
+
+    private func processFinal(_ samples: [Float], reason: String, readyNs: UInt64) {
+        guard let engine = hub.loadedEngine else { return }
+        let queueWaitMs = max(Int64(0), Int64((DispatchTime.now().uptimeNanoseconds - readyNs) / 1_000_000))
+        let configured = hub.prefs.sourceLanguage
+        let stickyEnabled = hub.prefs.enableStickyAutoLanguage
+        let effective = resolveEffectiveSource(configured: configured, stickyEnabled: stickyEnabled)
+        let transcriptMode = hub.prefs.transcriptMode
+        let repGuard = hub.prefs.enableRepetitionGuard
+        let sanitizer = hub.prefs.enableTranscriptSanitizer
+        let autoTranslate = hub.prefs.autoTranslate
+        let targetLang = hub.prefs.targetLanguage
+        let convertZhTw = hub.prefs.convertChineseToTraditional
+        let backend = hub.prefs.translatorBackend
+        let apiEndpoint = hub.prefs.apiEndpoint
+        let apiKey = hub.prefs.apiKey
+        let apiModel = hub.prefs.apiModel
+        let captureMode = activeMode
+
+        guard let asrRes = try? engine.transcribe(
+            audioSamples: samples,
+            language: effective,
+            mode: transcriptMode,
+            isCancelled: { [weak self] in
+                guard let self else { return true }
+                self.stateLock.lock()
+                let cancel = self.stopFlag
+                self.stateLock.unlock()
+                return cancel
+            },
+            onFirstToken: { [weak self] ttft in
+                Task { @MainActor [weak self] in
+                    self?.hub.liveState.latestTtftMs = ttft
+                }
+            },
+            enableRepetitionGuard: repGuard
+        ) else { return }
+
+        let display = sanitizer ? TranscriptSanitizer.clean(asrRes.text) : asrRes.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if display.isEmpty {
+            if stickyEnabled {
+                stateLock.lock()
+                stickyTracker.onEmptyOrBlankResult()
+                let locked = stickyTracker.lockedLanguage?.code ?? ""
+                stateLock.unlock()
+                Task { @MainActor [weak self] in
+                    self?.hub.liveState.stickyAutoLangCode = locked
+                }
+            }
+            return
+        }
+
+        Task { @MainActor [weak self] in
+            guard let self, self.hub.liveState.isRunning else { return }
+            var translated = ""
+            var detectedCode = configured.code
+            var detectedConf: Float = configured != .auto ? 1.0 : 0.0
+            var backendLabel = ""
+            var translateMs: Int64 = 0
+            var txError: String?
+
+            if autoTranslate {
+                let txStart = DispatchTime.now().uptimeNanoseconds
+                do {
+                    let out = try await self.hub.translationRouter.translate(
+                        IOSTranslationRouter.RouteRequest(
+                            text: display,
+                            sourceLanguage: configured,
+                            targetLanguage: targetLang,
+                            backend: backend,
+                            convertChineseToTraditional: convertZhTw,
+                            apiEndpoint: apiEndpoint,
+                            apiKey: apiKey,
+                            apiModel: apiModel,
+                            isInterim: false
+                        )
+                    )
+                    translateMs = max(Int64(1), Int64((DispatchTime.now().uptimeNanoseconds - txStart) / 1_000_000))
+                    translated = out.translatedText
+                    detectedCode = out.detectedSourceLanguageCode
+                    detectedConf = out.detectedConfidence
+                    backendLabel = out.usedBackendLabel
+                } catch {
+                    translateMs = max(Int64(1), Int64((DispatchTime.now().uptimeNanoseconds - txStart) / 1_000_000))
+                    txError = error.localizedDescription
+                }
+            }
+
+            var lockedCode = ""
+            if stickyEnabled {
+                self.stateLock.lock()
+                lockedCode = self.stickyTracker.observe(
+                    configured: configured,
+                    detectedCode: detectedCode,
+                    confidence: detectedConf,
+                    textLength: display.count
+                )?.code ?? ""
+                self.stateLock.unlock()
+            }
+
+            let totalMs = max(Int64(1), Int64((DispatchTime.now().uptimeNanoseconds - readyNs) / 1_000_000))
+            let sourceLabel = captureMode == .systemAudio ? "跨 App 螢幕廣播（\(reason)）" : "麥克風即時字幕（\(reason)）"
+
+            let line = LiveSubtitleLine(
+                originalText: display,
+                translatedText: translated,
+                latencyMs: totalMs,
+                rtf: asrRes.rtf,
+                sourceMode: captureMode,
+                reason: reason
+            )
+
+            self.hub.liveState.interimOriginal = ""
+            self.hub.liveState.interimTranslated = ""
+            self.hub.liveState.latestOriginal = display
+            self.hub.liveState.latestTranslated = translated
+            self.hub.liveState.latestLatencyMs = totalMs
+            self.hub.liveState.latestTtftMs = asrRes.firstTokenLatencyMs
+            self.hub.liveState.latestRtf = asrRes.rtf
+            self.hub.liveState.stickyAutoLangCode = (stickyEnabled && configured == .auto) ? lockedCode : ""
+            self.hub.liveState.errorMessage = txError
+            self.hub.liveState.statusText = "延遲 \(LatencyFormatter.formatMs(totalMs)) • RTF \(LatencyFormatter.formatRtf(asrRes.rtf))"
+            self.hub.liveState.recentLines = Array(([line] + self.hub.liveState.recentLines).prefix(50))
+
+            self.hub.pipManager.updateSubtitle(
+                original: display,
+                translated: translated,
+                status: "\(captureMode.shortLabelZh) • \(LatencyFormatter.formatMs(totalMs))",
+                showOriginal: self.hub.prefs.pipShowOriginal,
+                fontSize: self.hub.prefs.pipFontSize
+            )
+
+            let measurement = LatencyMeasurement(
+                inputMode: captureMode,
+                sourceLabel: sourceLabel,
+                audioDurationSec: asrRes.audioDurationSec,
+                captureOrDecodeLatencyMs: queueWaitMs,
+                featureLatencyMs: asrRes.featureTimeMs,
+                encoderLatencyMs: asrRes.encoderTimeMs,
+                firstTokenLatencyMs: asrRes.firstTokenLatencyMs,
+                asrLatencyMs: asrRes.inferenceTimeMs,
+                translateLatencyMs: translateMs,
+                totalLatencyMs: totalMs,
+                rtf: asrRes.rtf,
+                chunkCount: asrRes.chunkCount,
+                tokenCount: asrRes.tokenCount
+            )
+            let item = IOSHistoryItem(
+                sourceLangCode: detectedCode,
+                targetLangCode: targetLang.code,
+                transcriptText: display,
+                translatedText: translated,
+                audioDurationSec: asrRes.audioDurationSec,
+                inferenceTimeMs: asrRes.inferenceTimeMs,
+                rtf: asrRes.rtf,
+                backendLabel: backendLabel,
+                inputModeId: captureMode.rawValue,
+                sourceLabel: sourceLabel,
+                decodeLatencyMs: queueWaitMs,
+                firstTokenLatencyMs: asrRes.firstTokenLatencyMs,
+                translateLatencyMs: translateMs,
+                totalLatencyMs: totalMs
+            )
+            self.hub.appendHistoryAndRecordStats(item, measurement: measurement)
+        }
+    }
+}

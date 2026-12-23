@@ -14,3 +14,8 @@ desktop/native/macos/CohereMacAudio/.build/
 desktop/appResources/
 .DS_Store
 .idea/
+*.ipa
+ios/Vendor/
+ios/*.xcodeproj/
+ios/Resources/vad/silero_vad.onnx
+ios/Resources/opencc/
