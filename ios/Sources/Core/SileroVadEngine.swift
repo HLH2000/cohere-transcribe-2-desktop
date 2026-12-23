@@ -65,7 +65,7 @@ public final class SileroVadEngine {
         let srShape: [NSNumber] = declaredSrShape.isEmpty ? [] : [1]
         var srVal = Int64(Self.sampleRate)
         let srData = Data(bytes: &srVal, count: MemoryLayout<Int64>.size)
-        self.srTensor = try CohereOrtTensor.tensor(withInt64Data: srData, shape: srShape)
+        self.srTensor = try CohereOrtTensor(int64Data: srData, shape: srShape)
     }
 
     public static func bundledModelURL(in bundle: Bundle = .main) -> URL? {
@@ -109,8 +109,8 @@ public final class SileroVadEngine {
         let inputData = inputBuf.withUnsafeBufferPointer { Data(buffer: $0) }
         let stateData = state.withUnsafeBufferPointer { Data(buffer: $0) }
 
-        let inputTensor = try CohereOrtTensor.tensor(withFloatData: inputData, shape: inputShape)
-        let stateTensor = try CohereOrtTensor.tensor(withFloatData: stateData, shape: stateShape)
+        let inputTensor = try CohereOrtTensor(floatData: inputData, shape: inputShape)
+        let stateTensor = try CohereOrtTensor(floatData: stateData, shape: stateShape)
 
         let outputs = try session.run(
             withInputs: [

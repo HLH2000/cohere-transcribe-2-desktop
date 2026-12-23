@@ -358,8 +358,8 @@ public final class CohereTranscribeEngine {
     ) throws -> (tokenIds: [Int], encoderNs: UInt64, decoderNs: UInt64) {
         let encStart = DispatchTime.now().uptimeNanoseconds
         let melData = mel.data.withUnsafeBufferPointer { Data(buffer: $0) }
-        let melTensor = try CohereOrtTensor.tensor(
-            withFloatData: melData,
+        let melTensor = try CohereOrtTensor(
+            floatData: melData,
             shape: [1, NSNumber(value: mel.numMels), NSNumber(value: mel.numFrames)]
         )
         let encOutputs = try encoderSession.run(
@@ -372,15 +372,15 @@ public final class CohereTranscribeEngine {
 
         let decStart = DispatchTime.now().uptimeNanoseconds
         let promptData = promptIds.withUnsafeBufferPointer { Data(buffer: $0) }
-        let prefillTokens = try CohereOrtTensor.tensor(
-            withInt64Data: promptData,
+        let prefillTokens = try CohereOrtTensor(
+            int64Data: promptData,
             shape: [1, NSNumber(value: promptIds.count)]
         )
-        let initK = try CohereOrtTensor.tensor(withFloatData: zeroCacheData, shape: cacheShapeNumbers)
-        let initV = try CohereOrtTensor.tensor(withFloatData: zeroCacheData, shape: cacheShapeNumbers)
+        let initK = try CohereOrtTensor(floatData: zeroCacheData, shape: cacheShapeNumbers)
+        let initV = try CohereOrtTensor(floatData: zeroCacheData, shape: cacheShapeNumbers)
         var zeroOffset: Int64 = 0
-        let initOffset = try CohereOrtTensor.tensor(
-            withInt64Data: Data(bytes: &zeroOffset, count: MemoryLayout<Int64>.size),
+        let initOffset = try CohereOrtTensor(
+            int64Data: Data(bytes: &zeroOffset, count: MemoryLayout<Int64>.size),
             shape: scalarOffsetShape
         )
 
@@ -440,12 +440,12 @@ public final class CohereTranscribeEngine {
             let selfV = currentOutputs[2]
             var singleTok = Int64(nextId)
             var stepOff = currentOffset
-            let stepTokenTensor = try CohereOrtTensor.tensor(
-                withInt64Data: Data(bytes: &singleTok, count: MemoryLayout<Int64>.size),
+            let stepTokenTensor = try CohereOrtTensor(
+                int64Data: Data(bytes: &singleTok, count: MemoryLayout<Int64>.size),
                 shape: singleTokenShape
             )
-            let stepOffsetTensor = try CohereOrtTensor.tensor(
-                withInt64Data: Data(bytes: &stepOff, count: MemoryLayout<Int64>.size),
+            let stepOffsetTensor = try CohereOrtTensor(
+                int64Data: Data(bytes: &stepOff, count: MemoryLayout<Int64>.size),
                 shape: scalarOffsetShape
             )
 
