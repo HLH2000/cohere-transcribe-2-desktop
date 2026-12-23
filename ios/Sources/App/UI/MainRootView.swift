@@ -38,9 +38,14 @@ struct MainRootView: View {
             if horizontalSizeClass == .regular {
                 // iPadOS Split View / Stage Manager adaptive sidebar
                 NavigationSplitView {
-                    List(AppTab.allCases, selection: $selectedTab) { tab in
-                        Label(tab.title, systemImage: tab.systemImage)
-                            .tag(tab)
+                    List(selection: Binding<AppTab?>(
+                        get: { selectedTab },
+                        set: { if let newTab = $0 { selectedTab = newTab } }
+                    )) {
+                        ForEach(AppTab.allCases) { tab in
+                            Label(tab.title, systemImage: tab.systemImage)
+                                .tag(tab)
+                        }
                     }
                     .navigationTitle("Cohere 2.0")
                     .listStyle(.sidebar)
