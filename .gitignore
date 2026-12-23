@@ -1,0 +1,16 @@
+**/build/
+.gradle/
+.kotlin/
+local.properties
+*.keystore
+*.jks
+*.apk
+*.aab
+*.zip
+*.dmg
+*.msi
+desktop/native/windows/*.exe
+desktop/native/macos/CohereMacAudio/.build/
+desktop/appResources/
+.DS_Store
+.idea/

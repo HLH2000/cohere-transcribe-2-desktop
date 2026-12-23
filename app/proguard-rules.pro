@@ -1,0 +1,26 @@
+# ONNX Runtime JNI bindings and reflective classes
+-keep class ai.onnxruntime.** { *; }
+-keep interface ai.onnxruntime.** { *; }
+-keepclassmembers class ai.onnxruntime.** { *; }
+
+# Cohere core inference library
+-keep class com.cohere.transcribe.core.** { *; }
+
+# Google ML Kit Translate & Language ID
+-keep class com.google.mlkit.** { *; }
+-keep class com.google.android.gms.** { *; }
+-keep class com.google.android.odml.** { *; }
+-dontwarn com.google.mlkit.**
+-dontwarn com.google.android.gms.**
+-dontwarn org.checkerframework.**
+-dontwarn javax.annotation.**
+
+# OkHttp
+-dontwarn okhttp3.internal.platform.**
+-dontwarn org.conscrypt.**
+-dontwarn org.bouncycastle.**
+-dontwarn org.openjsse.**
+
+# Kotlin coroutines
+-keepclassmembers class kotlinx.coroutines.** { *; }
+-keepattributes Signature, InnerClasses, EnclosingMethod, SourceFile, LineNumberTable

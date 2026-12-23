@@ -1,0 +1,825 @@
+package com.cohere.transcribe.core
+
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.ln
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+class CohereCoreUnitTest {
+
+    @Test
+    fun melFeatureExtractor_handlesSilenceAndSpeechShapes() {
+        val extractor = CohereMelFeatureExtractor()
+
+        // All-zero clip (2 seconds) -> hasSignal must be false
+        val silence = FloatArray(32_000)
+        val silMel = extractor.extract(silence)
+        assertFalse("Zero waveform must be detected as silence", silMel.hasSignal)
+        assertEquals(128, silMel.numMels)
+        assertEquals(200, silMel.numFrames)
+
+        // Very low amplitude noise (below RMS threshold) -> hasSignal must be false
+        val lowNoise = FloatArray(32_000) { i -> (sin(i * 0.1) * 1e-6).toFloat() }
+        assertFalse("Ultra-quiet waveform must be detected as silence", extractor.extract(lowNoise).hasSignal)
+
+        // Chirp signal (1 second, 200 Hz -> 3000 Hz)
+        val chirp = FloatArray(16_000) { i ->
+            val t = i / 16_000.0
+            val phase = 2.0 * PI * (200.0 * t + 1400.0 * t * t)
+            (0.4 * sin(phase)).toFloat()
+        }
+        val mel = extractor.extract(chirp)
+        assertTrue("Chirp signal must have hasSignal=true", mel.hasSignal)
+        assertEquals(128, mel.numMels)
+        assertEquals(100, mel.numFrames)
+        assertEquals(128 * 100, mel.data.size)
+
+        // Every value must be finite and normalized (per-bin mean ~ 0, std ~ 1 for active bins)
+        for (v in mel.data) {
+            assertTrue("Mel value must be finite, got $v", v.isFinite())
+        }
+        var activeBins = 0
+        for (m in 0 until mel.numMels) {
+            val offset = m * mel.numFrames
+            var sum = 0.0
+            for (t in 0 until mel.numFrames) sum += mel.data[offset + t]
+            val mean = sum / mel.numFrames
+            var varSum = 0.0
+            for (t in 0 until mel.numFrames) {
+                val d = mel.data[offset + t] - mean
+                varSum += d * d
+            }
+            val std = sqrt(varSum / (mel.numFrames - 1))
+            assertTrue("Bin $m mean should be near 0, got $mean", abs(mean) < 1e-4)
+            if (std > 0.1) {
+                activeBins++
+                assertTrue("Active bin $m std should be near 1, got $std", abs(std - 1.0) < 0.02)
+            }
+        }
+        assertTrue("Expected many active mel bins for chirp, got $activeBins", activeBins >= 60)
+    }
+
+    @Test
+    fun melFeatureExtractor_matchesIndependentReferenceCalculation() {
+        // Independent naive DFT + Slaney mel reference matching CohereAsrFeatureExtractor
+        val sampleRate = 16_000
+        val nFft = 512
+        val winLength = 400
+        val hopLength = 160
+        val numMels = 128
+        val numFreqs = nFft / 2 + 1
+        val samples = FloatArray(1600) { i ->
+            val t = i.toDouble() / sampleRate
+            (0.35 * sin(2.0 * PI * 440.0 * t) + 0.25 * sin(2.0 * PI * 1320.0 * t)).toFloat()
+        }
+
+        val extractor = CohereMelFeatureExtractor()
+        val actual = extractor.extract(samples)
+        val numFrames = samples.size / hopLength
+        assertEquals(numFrames, actual.numFrames)
+
+        // Independent pre-emphasis
+        val pe = DoubleArray(samples.size)
+        pe[0] = samples[0].toDouble()
+        for (i in 1 until samples.size) {
+            pe[i] = samples[i].toDouble() - 0.97 * samples[i - 1].toDouble()
+        }
+        val win = DoubleArray(winLength) { n -> 0.5 * (1.0 - cos(2.0 * PI * n / (winLength - 1))) }
+        val logStep = ln(6.4) / 27.0
+        fun hz2mel(f: Double) = if (f < 1000.0) 3.0 * f / 200.0 else 15.0 + ln(f / 1000.0) / logStep
+        fun mel2hz(m: Double) = if (m < 15.0) 200.0 * m / 3.0 else 1000.0 * exp((m - 15.0) * logStep)
+        val melMin = hz2mel(0.0)
+        val melMax = hz2mel(8000.0)
+        val fPts = DoubleArray(numMels + 2) { i -> mel2hz(melMin + (melMax - melMin) * i / (numMels + 1)) }
+        val fb = Array(numMels) { m ->
+            val enorm = 2.0 / (fPts[m + 2] - fPts[m])
+            DoubleArray(numFreqs) { k ->
+                val f = 8000.0 * k / (numFreqs - 1)
+                val lo = (f - fPts[m]) / (fPts[m + 1] - fPts[m])
+                val hi = (fPts[m + 2] - f) / (fPts[m + 2] - fPts[m + 1])
+                max(0.0, min(lo, hi)) * enorm
+            }
+        }
+        val pad = nFft / 2
+        val winOff = (nFft - winLength) / 2
+        val logMel = Array(numMels) { DoubleArray(numFrames) }
+        for (t in 0 until numFrames) {
+            val frame = DoubleArray(nFft)
+            val start = t * hopLength - pad
+            for (n in 0 until winLength) {
+                val idx = start + winOff + n
+                if (idx in pe.indices) frame[winOff + n] = pe[idx] * win[n]
+            }
+            val power = DoubleArray(numFreqs)
+            for (k in 0 until numFreqs) {
+                var re = 0.0
+                var im = 0.0
+                val coef = -2.0 * PI * k / nFft
+                for (n in 0 until nFft) {
+                    val v = frame[n]
+                    if (v != 0.0) {
+                        re += v * cos(coef * n)
+                        im += v * sin(coef * n)
+                    }
+                }
+                power[k] = re * re + im * im
+            }
+            for (m in 0 until numMels) {
+                var e = 0.0
+                for (k in 0 until numFreqs) e += fb[m][k] * power[k]
+                logMel[m][t] = ln(e + (1.0 / 16_777_216.0))
+            }
+        }
+        var maxDiff = 0.0
+        for (m in 0 until numMels) {
+            val mean = logMel[m].average()
+            val variance = logMel[m].sumOf { (it - mean) * (it - mean) } / (numFrames - 1)
+            val std = sqrt(variance)
+            for (t in 0 until numFrames) {
+                val expected = ((logMel[m][t] - mean) / (std + 1e-5)).toFloat()
+                val diff = abs(actual.data[m * numFrames + t] - expected).toDouble()
+                if (diff > maxDiff) maxDiff = diff
+            }
+        }
+        assertTrue("Max abs diff vs reference DFT must be < 1e-3, was $maxDiff", maxDiff < 1e-3)
+    }
+
+    @Test
+    fun melFeatureExtractor_tooShortAudioReturnsEmpty() {
+        val extractor = CohereMelFeatureExtractor()
+        val shortAudio = FloatArray(200) { 0.1f }
+        val result = extractor.extract(shortAudio)
+        assertFalse(result.hasSignal)
+        assertEquals(0, result.numFrames)
+    }
+
+    @Test
+    fun audioChunker_shortUntouchedAndLongSplitsAtQuietValley() {
+        // 25s clip <= 30s -> single chunk
+        val shortClip = FloatArray(25 * 16_000) { 0.2f }
+        val shortChunks = CohereAudioChunker.splitIntoChunks(shortClip)
+        assertEquals(1, shortChunks.size)
+        assertEquals(shortClip.size, shortChunks[0].size)
+
+        // 70s clip with silent valley around 32.0s - 32.5s
+        val longClip = FloatArray(70 * 16_000) { 0.3f }
+        val valleyStart = 32 * 16_000
+        val valleyEnd = valleyStart + 8_000
+        for (i in valleyStart until valleyEnd) longClip[i] = 0.0f
+
+        val chunks = CohereAudioChunker.splitIntoChunks(longClip)
+        assertTrue("Expected >= 3 chunks for 70s audio, got ${chunks.size}", chunks.size >= 3)
+        val totalSamples = chunks.sumOf { it.size }
+        assertEquals("No samples may be lost during chunking", longClip.size, totalSamples)
+        assertTrue(
+            "First split point (${chunks[0].size}) should fall in silent valley [$valleyStart, $valleyEnd]",
+            chunks[0].size in valleyStart until valleyEnd
+        )
+    }
+
+    @Test
+    fun energyVadDetector_emitsSpeechSegmentAfterHangover() {
+        val vad = EnergyVadDetector(
+            sampleRate = 16_000,
+            speechThresholdRms = 0.02f,
+            hangoverSilenceMs = 500,
+            minSpeechMs = 300,
+            maxSegmentMs = 5_000
+        )
+        val silenceFrame = FloatArray(1_600) // 100 ms
+        val speechFrame = FloatArray(1_600) { i -> (0.2 * sin(i * 0.2)).toFloat() }
+
+        // Initial silence -> nothing
+        repeat(5) { assertEquals(null, vad.processChunk(silenceFrame)) }
+        // 600ms speech -> still accumulating
+        repeat(6) { assertEquals(null, vad.processChunk(speechFrame)) }
+        // 500ms silence -> emits on 5th silence frame
+        var emitted: FloatArray? = null
+        repeat(5) {
+            val res = vad.processChunk(silenceFrame)
+            if (res != null) emitted = res
+        }
+        assertTrue("Expected VAD to emit speech segment after hangover", emitted != null)
+        assertTrue("Emitted segment must be longer than minSpeech", emitted!!.size >= 4_800)
+    }
+
+    @Test
+    fun tokenizer_buildsV2PromptsAndDecodesByteFallback() {
+        val fakeTokens = """
+            <unk> 0
+            <|nospeech|> 1
+            <pad> 2
+            <|endoftext|> 3
+            <|startoftranscript|> 4
+            <|pnc|> 5
+            <|nopnc|> 6
+            <|startofcontext|> 7
+            <|unklang|> 21
+            <|en|> 62
+            <|zh|> 150
+            <|verbatim|> 221
+            <|clean|> 222
+            ▁ 13764
+            ▁hello 300
+            ▁world 301
+            <0xE4> 400
+            <0xB8> 401
+            <0xAD> 402
+        """.trimIndent()
+        val tokenizer = CohereTokenizer.fromStream(fakeTokens.byteInputStream(Charsets.UTF_8))
+        assertArrayEquals(
+            longArrayOf(13764, 7, 4, 5, 221, 62),
+            tokenizer.buildV2PromptIds(CohereLanguage.EN, TranscriptMode.VERBATIM)
+        )
+        assertArrayEquals(
+            longArrayOf(13764, 7, 4, 5, 222, 21),
+            tokenizer.buildV2PromptIds(CohereLanguage.AUTO, TranscriptMode.CLEAN)
+        )
+        assertEquals(3, tokenizer.eosId)
+
+        assertEquals(
+            "hello world",
+            tokenizer.decodeIds(listOf(4, 300, 301, 3))
+        )
+        assertEquals(
+            "中",
+            tokenizer.decodeIds(listOf(400, 401, 402))
+        )
+        assertEquals(
+            "hello 中",
+            tokenizer.decodeIds(listOf(300, 13764, 400, 401, 402, 2))
+        )
+    }
+
+    @Test
+    fun wavAudioDecoder_decodes16kMonoAnd48kStereo() {
+        val wav16k = createPcm16Wav(sampleRate = 16_000, channels = 1, durationSamples = 16_000)
+        val decoded16 = WavAudioDecoder.decodeBytes(wav16k)
+        assertEquals(16_000, decoded16.size)
+        assertTrue(abs(decoded16[100]) > 0.0f)
+
+        val wav48kStereo = createPcm16Wav(sampleRate = 48_000, channels = 2, durationSamples = 48_000)
+        val decoded48 = WavAudioDecoder.decodeBytes(wav48kStereo)
+        assertEquals(16_000, decoded48.size)
+        val rms = EnergyVadDetector.computeRms(decoded48)
+        assertTrue("Resampled stereo sine RMS should be > 0.2, got $rms", rms > 0.2f)
+    }
+
+    @Test
+    fun traditionalChineseConverter_convertsSimplifiedToTaiwanTraditional() {
+        val stChars = javaClass.classLoader!!.getResourceAsStream("opencc/STCharacters.txt")!!
+        val stPhrases = javaClass.classLoader!!.getResourceAsStream("opencc/STPhrases.txt")!!
+        val twVariants = javaClass.classLoader!!.getResourceAsStream("opencc/TWVariants.txt")
+        val twPhrases = javaClass.classLoader!!.getResourceAsStream("opencc/TWPhrases.txt")
+
+        val converter = TraditionalChineseConverter.fromOpenCcStreams(
+            stCharacters = stChars,
+            stPhrases = stPhrases,
+            twVariants = twVariants,
+            twPhrases = twPhrases
+        )
+        assertEquals("語音識別與翻譯軟體", converter.convert("语音识别与翻译软件"))
+        assertEquals("伺服器記憶體最佳化", converter.convert("服务器内存优化"))
+        assertEquals("資訊處理", converter.convert("信息处理"))
+        assertEquals("Hello 世界", converter.convert("Hello 世界"))
+    }
+
+    @Test
+    fun liveSpeechSegmenter_handlesSpikePauseSoftSplitHardSplitAndInterim() {
+        var frameIdx = 0
+        // Scripted speech probabilities per 512-sample frame (32 ms)
+        // 0..9: silence, 10..11: 2-frame noise spike (ignored!), 12..19: silence
+        // 20..59: speech (40 frames = 1.28s), 60..85: silence -> pause commit
+        // 90..310: long continuous speech (~7.0s) with dip at 240..244 (5 frames @ 4.8s -> soft split)
+        val probs = FloatArray(450) { 0.05f }
+        probs[10] = 0.8f; probs[11] = 0.8f
+        for (i in 20..59) probs[i] = 0.9f
+        for (i in 90..310) probs[i] = 0.88f
+        for (i in 240..244) probs[i] = 0.1f
+
+        val interims = mutableListOf<SegmenterEvent.InterimSnapshot>()
+        val finals = mutableListOf<SegmenterEvent.FinalSegment>()
+        val segmenter = LiveSpeechSegmenter(
+            config = VadConfig(
+                startThreshold = 0.45f,
+                endThreshold = 0.28f,
+                minSpeechStartFrames = 3,
+                hangoverSilenceMs = 550,
+                minSpeechMs = 320,
+                softSplitMs = 4_500,
+                hardSplitMs = 6_500,
+                preRollMs = 320,
+                interimIntervalMs = 1_000,
+                enableInterim = true
+            ),
+            speechProbProvider = {
+                val p = if (frameIdx < probs.size) probs[frameIdx] else 0.05f
+                frameIdx++
+                p
+            }
+        )
+
+        val frame = FloatArray(512) { 0.1f }
+        repeat(probs.size) {
+            segmenter.processSamples(frame).forEach { ev ->
+                when (ev) {
+                    is SegmenterEvent.InterimSnapshot -> interims.add(ev)
+                    is SegmenterEvent.FinalSegment -> finals.add(ev)
+                }
+            }
+        }
+        segmenter.flush()?.let { finals.add(it) }
+
+        assertTrue("Noise spike must not trigger premature final segment; reasons=${finals.map { it.reason }}", finals.size >= 2)
+        assertEquals("First real segment should commit on pause", "pause", finals[0].reason)
+        assertTrue("First segment must retain pre-roll + speech (> 40 frames)", finals[0].samples.size > 40 * 512)
+        assertTrue("Expected soft_split on 4.8s micro-pause, got ${finals.map { it.reason }}", finals.any { it.reason == "soft_split" })
+        assertTrue("Expected periodic interim snapshots", interims.isNotEmpty())
+
+        // Now verify hard_split preserves suffix frames (zero dropped samples!)
+        var hardIdx = 0
+        val hardFinals = mutableListOf<SegmenterEvent.FinalSegment>()
+        val hardSegmenter = LiveSpeechSegmenter(
+            config = VadConfig(
+                startThreshold = 0.45f,
+                endThreshold = 0.28f,
+                minSpeechStartFrames = 2,
+                hangoverSilenceMs = 500,
+                minSpeechMs = 200,
+                softSplitMs = 2_000,
+                hardSplitMs = 3_000,
+                preRollMs = 0,
+                enableInterim = false
+            ),
+            speechProbProvider = {
+                // Distinct dip at frame 80 so hard split chooses it, followed by 20 more frames
+                val p = if (hardIdx == 80) 0.35f else 0.9f
+                hardIdx++
+                p
+            }
+        )
+        // Tag every sample with its global frame index so we can assert suffix preservation!
+        for (i in 0 until 105) {
+            val tagged = FloatArray(512) { i.toFloat() }
+            hardSegmenter.processSamples(tagged).forEach { ev ->
+                if (ev is SegmenterEvent.FinalSegment) hardFinals.add(ev)
+            }
+        }
+        hardSegmenter.flush()?.let { hardFinals.add(it) }
+        assertTrue("Hard split must emit >= 2 segments", hardFinals.size >= 2)
+        assertEquals("hard_split", hardFinals[0].reason)
+        val lastTagOfFirst = hardFinals[0].samples.last().toInt()
+        val firstTagOfSecond = hardFinals[1].samples.first().toInt()
+        assertEquals("Suffix must start right after split frame with zero dropped samples", lastTagOfFirst + 1, firstTagOfSecond)
+    }
+
+    @Test
+    fun adaptiveEnergyVad_tracksElevatedNoiseFloorWithoutLocking() {
+        val vad = EnergyVadDetector(sampleRate = 16_000, speechThresholdRms = 0.018f)
+        // Feed 4 seconds of steady elevated noise (RMS ~0.03)
+        val noisyFrame = FloatArray(512) { i -> if (i % 2 == 0) 0.03f else -0.03f }
+        var speechTriggerCount = 0
+        repeat(125) {
+            vad.adaptiveSpeechProbability(noisyFrame)
+            if (it > 80 && vad.adaptiveSpeechProbability(noisyFrame) >= 0.65f) {
+                speechTriggerCount++
+            }
+        }
+        assertTrue("Adaptive noise floor should stop treating steady noise as speech, got $speechTriggerCount triggers", speechTriggerCount < 10)
+    }
+
+    @Test
+    fun decoderRepetitionGuard_detectsSingleAndNGramLoopsOnly() {
+        // Normal speech -> null
+        assertEquals(null, DecoderRepetitionGuard.detectLoopTrimLength(listOf(10, 11, 12, 13, 14, 15)))
+        // Short natural repeat ("000") -> null
+        assertEquals(null, DecoderRepetitionGuard.detectLoopTrimLength(listOf(10, 20, 20, 20)))
+        // Single-token loop with prefix (5x 42) -> trim to keep 2 occurrences
+        assertEquals(3, DecoderRepetitionGuard.detectLoopTrimLength(listOf(9, 42, 42, 42, 42, 42)))
+        // Entire output is a single repeated token hallucination -> trim to 0
+        assertEquals(0, DecoderRepetitionGuard.detectLoopTrimLength(listOf(42, 42, 42, 42, 42)))
+        // 2-gram loop repeated 3x -> keep 1 occurrence (prefix 1 + 2 = 3)
+        assertEquals(3, DecoderRepetitionGuard.detectLoopTrimLength(listOf(7, 100, 101, 100, 101, 100, 101)))
+        // 4-gram loop repeated 3x -> keep 1 occurrence (prefix 0 + 4 = 4)
+        val fourGram = listOf(1, 2, 3, 4, 1, 2, 3, 4, 1, 2, 3, 4)
+        assertEquals(4, DecoderRepetitionGuard.detectLoopTrimLength(fourGram))
+        // Non-matching 2-gram -> null
+        assertEquals(null, DecoderRepetitionGuard.detectLoopTrimLength(listOf(100, 101, 100, 102, 100, 101)))
+    }
+
+    @Test
+    fun transcriptSanitizer_dropsPunctuationOnlyAndCollapsesSpaces() {
+        assertEquals("", TranscriptSanitizer.clean(""))
+        assertEquals("", TranscriptSanitizer.clean("   ...  - ! ? "))
+        assertEquals("Hello world", TranscriptSanitizer.clean("  Hello   \n\t world  "))
+        assertEquals("你好 世界", TranscriptSanitizer.clean(" 你好   世界 "))
+        assertEquals("2026.", TranscriptSanitizer.clean("  2026.  "))
+    }
+
+    @Test
+    fun stickyLanguageTracker_locksSwitchesAndResetsCleanly() {
+        val tracker = StickyLanguageTracker()
+        assertEquals(CohereLanguage.AUTO, tracker.effectiveLanguage(CohereLanguage.AUTO))
+
+        // High-confidence long utterance locks immediately
+        assertEquals(
+            CohereLanguage.EN,
+            tracker.observe(CohereLanguage.AUTO, "en", confidence = 0.92f, textLength = 14)
+        )
+        assertEquals(CohereLanguage.EN, tracker.effectiveLanguage(CohereLanguage.AUTO))
+
+        // Single noisy short JA result does NOT flip lock
+        assertEquals(
+            CohereLanguage.EN,
+            tracker.observe(CohereLanguage.AUTO, "ja", confidence = 0.70f, textLength = 4)
+        )
+
+        // Two consecutive high-confidence long JA utterances switch the lock
+        assertEquals(
+            CohereLanguage.EN,
+            tracker.observe(CohereLanguage.AUTO, "ja", confidence = 0.91f, textLength = 10)
+        )
+        assertEquals(
+            CohereLanguage.JA,
+            tracker.observe(CohereLanguage.AUTO, "ja", confidence = 0.90f, textLength = 12)
+        )
+
+        // Three blank results unlock back to AUTO
+        tracker.onEmptyOrBlankResult()
+        tracker.onEmptyOrBlankResult()
+        assertEquals(CohereLanguage.JA, tracker.effectiveLanguage(CohereLanguage.AUTO))
+        tracker.onEmptyOrBlankResult()
+        assertEquals(CohereLanguage.AUTO, tracker.effectiveLanguage(CohereLanguage.AUTO))
+
+        // Two consecutive medium-confidence short segments lock
+        tracker.observe(CohereLanguage.AUTO, "zh", confidence = 0.72f, textLength = 4)
+        assertEquals(CohereLanguage.AUTO, tracker.effectiveLanguage(CohereLanguage.AUTO))
+        tracker.observe(CohereLanguage.AUTO, "zh", confidence = 0.75f, textLength = 5)
+        assertEquals(CohereLanguage.ZH, tracker.effectiveLanguage(CohereLanguage.AUTO))
+
+        // Explicit language always bypasses and resets lock
+        assertEquals(CohereLanguage.KO, tracker.effectiveLanguage(CohereLanguage.KO))
+        assertEquals(null, tracker.observe(CohereLanguage.KO, "en", confidence = 0.99f, textLength = 20))
+        assertEquals(CohereLanguage.AUTO, tracker.effectiveLanguage(CohereLanguage.AUTO))
+    }
+
+    @Test
+    fun liveSpeechSegmenter_defaultsAndSmoothedValleyHardSplit() {
+        val defaultCfg = VadConfig()
+        assertTrue("Default enableInterim should be true for lowest perceived latency", defaultCfg.enableInterim)
+        assertFalse("Default enableStrictVadFilter should be false", defaultCfg.enableStrictVadFilter)
+        assertEquals(2, defaultCfg.minSpeechStartFrames)
+        assertEquals(300, defaultCfg.hangoverSilenceMs)
+        assertEquals(2_200, defaultCfg.softSplitMs)
+        assertEquals(3_800, defaultCfg.hardSplitMs)
+        assertEquals(192, defaultCfg.preRollMs)
+        assertEquals(1_000, defaultCfg.interimIntervalMs)
+        assertEquals(800, defaultCfg.minInterimMs)
+
+        // 1. enableStrictVadFilter = true -> smoothed 3-frame valley prefers frames 74..76 over single glitch frame 60
+        var strictIdx = 0
+        val strictFinals = mutableListOf<SegmenterEvent.FinalSegment>()
+        val strictSeg = LiveSpeechSegmenter(
+            config = VadConfig(
+                startThreshold = 0.45f,
+                endThreshold = 0.28f,
+                minSpeechStartFrames = 2,
+                hangoverSilenceMs = 500,
+                minSpeechMs = 200,
+                softSplitMs = 2_000,
+                hardSplitMs = 3_000,
+                preRollMs = 0,
+                enableInterim = false,
+                enableStrictVadFilter = true
+            ),
+            speechProbProvider = {
+                val p = when {
+                    strictIdx == 60 -> 0.30f // single-frame dip surrounded by 0.92f -> smoothed 0.765f
+                    strictIdx in 74..76 -> 0.32f // 3-frame natural gap -> smoothed 0.32f
+                    else -> 0.92f
+                }
+                strictIdx++
+                p
+            }
+        )
+        for (i in 0 until 105) {
+            val tagged = FloatArray(512) { i.toFloat() }
+            strictSeg.processSamples(tagged).forEach { ev ->
+                if (ev is SegmenterEvent.FinalSegment) strictFinals.add(ev)
+            }
+        }
+        strictSeg.flush()?.let { strictFinals.add(it) }
+        assertTrue("Expected hard_split segment", strictFinals.size >= 2)
+        assertEquals("hard_split", strictFinals[0].reason)
+        val strictLastFrame = strictFinals[0].samples.last().toInt()
+        assertTrue("Smoothed valley split should pick frames 74..76, got $strictLastFrame", strictLastFrame in 74..76)
+        assertEquals(strictLastFrame + 1, strictFinals[1].samples.first().toInt())
+
+        // 2. enableStrictVadFilter = false -> direct lowest-prob frame picks frame 60 immediately
+        var directIdx = 0
+        val directFinals = mutableListOf<SegmenterEvent.FinalSegment>()
+        val directSeg = LiveSpeechSegmenter(
+            config = VadConfig(
+                startThreshold = 0.45f,
+                endThreshold = 0.28f,
+                minSpeechStartFrames = 2,
+                hangoverSilenceMs = 500,
+                minSpeechMs = 200,
+                softSplitMs = 2_000,
+                hardSplitMs = 3_000,
+                preRollMs = 0,
+                enableInterim = false,
+                enableStrictVadFilter = false
+            ),
+            speechProbProvider = {
+                val p = when {
+                    directIdx == 60 -> 0.30f
+                    directIdx in 74..76 -> 0.32f
+                    else -> 0.92f
+                }
+                directIdx++
+                p
+            }
+        )
+        for (i in 0 until 105) {
+            val tagged = FloatArray(512) { i.toFloat() }
+            directSeg.processSamples(tagged).forEach { ev ->
+                if (ev is SegmenterEvent.FinalSegment) directFinals.add(ev)
+            }
+        }
+        directSeg.flush()?.let { directFinals.add(it) }
+        assertTrue("Expected direct hard_split segment", directFinals.size >= 2)
+        assertEquals("hard_split", directFinals[0].reason)
+        val directLastFrame = directFinals[0].samples.last().toInt()
+        assertEquals("Direct valley split should pick lowest-prob frame 60", 60, directLastFrame)
+        assertEquals(directLastFrame + 1, directFinals[1].samples.first().toInt())
+    }
+
+    @Test
+    fun scriptLanguageResolver_detectsJaKoViArElAndIgnoresLatnTags() {
+        // Kanji-heavy Japanese with Kana overrides erroneous ML Kit "zh" prediction
+        val jaRes = ScriptLanguageResolver.resolve(
+            text = "東京大学で研究しています",
+            hint = CohereLanguage.AUTO,
+            mlKitCandidates = listOf(LanguageCandidate("zh", 0.95f))
+        )
+        assertEquals("ja", jaRes.code)
+        assertTrue(jaRes.confidence >= 0.95f)
+
+        // Korean Hangul resolves cleanly even if ML Kit returns "und"
+        val koRes = ScriptLanguageResolver.resolve(
+            text = "안녕하세요 반갑습니다",
+            hint = CohereLanguage.AUTO,
+            mlKitCandidates = listOf(LanguageCandidate("und", 0.2f))
+        )
+        assertEquals("ko", koRes.code)
+
+        // Vietnamese diacritics resolve cleanly even if ML Kit returns "und"
+        val viRes = ScriptLanguageResolver.resolve(
+            text = "Xin chào, cảm ơn bạn rất nhiều",
+            hint = CohereLanguage.AUTO,
+            mlKitCandidates = listOf(LanguageCandidate("und", 0.1f))
+        )
+        assertEquals("vi", viRes.code)
+
+        // Arabic and Greek
+        assertEquals("ar", ScriptLanguageResolver.resolve("مرحبا بالعالم", CohereLanguage.AUTO, emptyList()).code)
+        assertEquals("el", ScriptLanguageResolver.resolve("Γεια σου κόσμε", CohereLanguage.AUTO, emptyList()).code)
+
+        // Romanized *-Latn tags are ignored so English is not misrouted
+        val enRes = ScriptLanguageResolver.resolve(
+            text = "Tokyo station is open now",
+            hint = CohereLanguage.AUTO,
+            mlKitCandidates = listOf(
+                LanguageCandidate("ja-Latn", 0.92f),
+                LanguageCandidate("zh-Latn", 0.85f),
+                LanguageCandidate("en", 0.65f)
+            )
+        )
+        assertEquals("en", enRes.code)
+
+        // Explicit non-AUTO hint wins even on pure Kanji
+        val explicitJa = ScriptLanguageResolver.resolve(
+            text = "日本経済新聞",
+            hint = CohereLanguage.JA,
+            mlKitCandidates = listOf(LanguageCandidate("zh", 0.99f))
+        )
+        assertEquals("ja", explicitJa.code)
+        assertEquals(1.0f, explicitJa.confidence, 1e-5f)
+
+        // Untranslated echo/blank detection
+        assertTrue(ScriptLanguageResolver.looksUntranslated("こんにちは", "", "ja", "zh"))
+        assertTrue(ScriptLanguageResolver.looksUntranslated("こんにちは", "こんにちは", "ja", "zh"))
+        assertFalse(ScriptLanguageResolver.looksUntranslated("こんにちは", "你好", "ja", "zh"))
+        assertFalse(ScriptLanguageResolver.looksUntranslated("你好", "你好", "zh", "zh-TW"))
+    }
+
+    @Test
+    fun scriptLanguageResolver_fixesMixedScriptJapaneseGarblingScenario() {
+        val sample = "Samuraiは分かりません。"
+
+        // Strong script override beats wrong user hint (AUTO, EN, ZH)
+        assertEquals("ja", ScriptLanguageResolver.resolve(sample, CohereLanguage.AUTO, emptyList()).code)
+        assertEquals("ja", ScriptLanguageResolver.resolve(sample, CohereLanguage.EN, emptyList()).code)
+        assertEquals("ja", ScriptLanguageResolver.resolve(sample, CohereLanguage.ZH, emptyList()).code)
+
+        // Pure Latin with non-Latin hint (e.g. JA/ZH/KO) resolves via candidates/fallback
+        val pureLatinUnderJa = ScriptLanguageResolver.resolve(
+            text = "Starship flight test",
+            hint = CohereLanguage.JA,
+            mlKitCandidates = listOf(LanguageCandidate("en", 0.94f))
+        )
+        assertEquals("en", pureLatinUnderJa.code)
+
+        // Pure Kanji with explicit JA hint stays JA
+        assertEquals(
+            "ja",
+            ScriptLanguageResolver.resolve("日本経済新聞", CohereLanguage.JA, listOf(LanguageCandidate("zh", 0.98f))).code
+        )
+
+        // Strong overrides for KO, AR, EL, VI even if hint is EN
+        assertEquals("ko", ScriptLanguageResolver.resolve("Hello 안녕", CohereLanguage.EN, emptyList()).code)
+        assertEquals("ar", ScriptLanguageResolver.resolve("مرحبا بكم", CohereLanguage.EN, emptyList()).code)
+        assertEquals("el", ScriptLanguageResolver.resolve("Γεια σας", CohereLanguage.EN, emptyList()).code)
+        assertEquals("vi", ScriptLanguageResolver.resolve("cảm ơn bạn rất nhiều", CohereLanguage.EN, emptyList()).code)
+
+        // OpenCC Chinese-only guard protects Japanese transcripts
+        assertFalse(ScriptLanguageResolver.isPureChineseCandidate(sample, CohereLanguage.AUTO))
+        assertFalse(ScriptLanguageResolver.isPureChineseCandidate("江戸幕府の天才官僚", CohereLanguage.AUTO))
+        assertFalse(ScriptLanguageResolver.isPureChineseCandidate("小栗忠順", CohereLanguage.JA))
+        assertFalse(ScriptLanguageResolver.isPureChineseCandidate("한국어 中文", CohereLanguage.AUTO))
+        assertTrue(ScriptLanguageResolver.isPureChineseCandidate("语音识别软件", CohereLanguage.AUTO))
+        assertTrue(ScriptLanguageResolver.isPureChineseCandidate("语音识别软件", CohereLanguage.ZH))
+
+        // Boundary spacing separates ASCII letters <-> East Asian scripts, preserving digits + CJK
+        assertEquals("Samurai は分かりません。", ScriptLanguageResolver.normalizeForTranslation(sample))
+        assertEquals("私は Samurai です", ScriptLanguageResolver.normalizeForTranslation("私はSamuraiです"))
+        assertEquals("2027年大河ドラマ", ScriptLanguageResolver.normalizeForTranslation("2027年大河ドラマ"))
+
+        // Leaked source-script detection catches partial ML Kit corruption ("Samuraiは分享ません。")
+        assertTrue(ScriptLanguageResolver.looksUntranslated(sample, "Samuraiは分享ません。", "ja", "zh-TW"))
+        assertFalse(ScriptLanguageResolver.looksUntranslated(sample, "我不知道武士。", "ja", "zh-TW"))
+        assertTrue(ScriptLanguageResolver.countLeakedSourceScriptChars(sample, "Samuraiは分享ません。", "zh-TW") == 4)
+        assertEquals(0, ScriptLanguageResolver.countLeakedSourceScriptChars(sample, "我不知道武士。", "zh-TW"))
+
+        // Korean / Arabic / Greek / CJK leaks
+        assertTrue(ScriptLanguageResolver.looksUntranslated("안녕 hello", "안녕 你好", "ko", "zh-TW"))
+        assertTrue(ScriptLanguageResolver.looksUntranslated("مرحبا", "مرحبا hello", "ar", "en"))
+        assertTrue(ScriptLanguageResolver.looksUntranslated("Γεια σου", "Γεια you", "el", "en"))
+        assertTrue(ScriptLanguageResolver.looksUntranslated("你好世界", "你好 world", "zh", "en"))
+        assertFalse(ScriptLanguageResolver.looksUntranslated("你好世界", "Hello world", "zh", "en"))
+
+        // Mixed-script run splitter
+        val runs = ScriptLanguageResolver.splitMixedScriptRuns("Samurai は分かりません。")
+        assertEquals(
+            listOf(
+                ScriptRun("Samurai", true),
+                ScriptRun("は分かりません。", false)
+            ),
+            runs
+        )
+        val multiRuns = ScriptLanguageResolver.splitMixedScriptRuns("Last Samurai は東京で。")
+        assertEquals(
+            listOf(
+                ScriptRun("Last Samurai", true),
+                ScriptRun("は東京で。", false)
+            ),
+            multiRuns
+        )
+        // Non-mixed stays single run
+        assertEquals(1, ScriptLanguageResolver.splitMixedScriptRuns("Hello world").size)
+        assertEquals(1, ScriptLanguageResolver.splitMixedScriptRuns("分かりません。").size)
+
+        // Leading Japanese topic particle stripper
+        assertEquals("分かりません。", ScriptLanguageResolver.stripLeadingJapaneseTopicParticle("は分かりません。"))
+        assertEquals("は", ScriptLanguageResolver.stripLeadingJapaneseTopicParticle("は"))
+        assertEquals("東京", ScriptLanguageResolver.stripLeadingJapaneseTopicParticle("東京"))
+
+        // HTTP chunking drops zero characters and respects maxChars
+        val longJa = "江戸幕府の天才官僚・小栗忠順は、なぜ逆賊として葬られたのか。".repeat(15)
+        val chunks = ScriptLanguageResolver.splitForHttpChunks(longJa, maxChars = 120)
+        assertTrue("Expected multiple chunks", chunks.size > 2)
+        assertTrue("All chunks must be <= 120 chars", chunks.all { it.length <= 120 })
+        assertEquals("Chunking must preserve every single character", longJa, chunks.joinToString(""))
+
+        val singleUnbroken = "a".repeat(250)
+        val hardChunks = ScriptLanguageResolver.splitForHttpChunks(singleUnbroken, maxChars = 100)
+        assertEquals(listOf(100, 100, 50), hardChunks.map { it.length })
+        assertEquals(singleUnbroken, hardChunks.joinToString(""))
+    }
+
+    @Test
+    fun googleTranslateResponseParser_parsesSegmentsEscapesNullsAndErrors() {
+        val single = """[[["我不知道武士。","Samuraiは分かりません。",null,null,10]],null,"ja",null,null,null,null,[]]"""
+        val parsedSingle = GoogleTranslateResponseParser.parse(single)
+        assertEquals("我不知道武士。", parsedSingle.translatedText)
+        assertEquals("ja", parsedSingle.detectedSourceLanguage)
+
+        val multi = """[[["第一句，","first",null,null,3],[null,"skip",null,null,3],["\"引用\"\n第二句\u0021","second",null,null,3]],null,"zh-TW"]"""
+        val parsedMulti = GoogleTranslateResponseParser.parse(multi)
+        assertEquals("第一句，\"引用\"\n第二句!", parsedMulti.translatedText)
+        assertEquals("zh-TW", parsedMulti.detectedSourceLanguage)
+
+        val missingLang = """[[["Hello","こんにちは"]]]"""
+        val parsedNoLang = GoogleTranslateResponseParser.parse(missingLang)
+        assertEquals("Hello", parsedNoLang.translatedText)
+        assertEquals(null, parsedNoLang.detectedSourceLanguage)
+
+        val badInputs = listOf(
+            "",
+            "{}",
+            """["not-an-array"]""",
+            """[[["unterminated"""
+        )
+        for (bad in badInputs) {
+            var threw = false
+            try {
+                GoogleTranslateResponseParser.parse(bad)
+            } catch (_: IllegalArgumentException) {
+                threw = true
+            }
+            assertTrue("Expected IllegalArgumentException for input: $bad", threw)
+        }
+    }
+
+    @Test
+    fun scriptLanguageResolver_andStickyTracker_fixItalianUnderEnglishLock() {
+        val itSrc = "Non hanno una casa."
+        val itEcho = "Non hanno una casa 。"
+
+        // Punctuation/space-normalized skeleton catches '.' -> ' 。'
+        assertEquals(
+            ScriptLanguageResolver.letterDigitSkeleton(itSrc),
+            ScriptLanguageResolver.letterDigitSkeleton(itEcho)
+        )
+        assertTrue(ScriptLanguageResolver.looksUntranslated(itSrc, itEcho, "en", "zh-TW"))
+        assertTrue(ScriptLanguageResolver.looksUntranslated(itSrc, itSrc, "it", "zh-TW"))
+        assertFalse(ScriptLanguageResolver.looksUntranslated(itSrc, "他們沒有家。", "it", "zh-TW"))
+        assertTrue(ScriptLanguageResolver.looksUntranslated("Grazie!", "Grazie！", "en", "zh-TW"))
+
+        // Partial Latin echo with zero target CJK script for zh-TW is caught
+        assertTrue(ScriptLanguageResolver.looksUntranslated(itSrc, "Non hanno una home", "en", "zh-TW"))
+
+        // Pure numeric strings with punctuation change must NOT trigger false positive
+        assertFalse(ScriptLanguageResolver.looksUntranslated("2026.", "2026。", "en", "zh-TW"))
+
+        // StickyLanguageTracker locked on EN switches cleanly to IT after two IT detections
+        val tracker = StickyLanguageTracker()
+        assertEquals(
+            CohereLanguage.EN,
+            tracker.observe(CohereLanguage.AUTO, "en", confidence = 0.95f, textLength = 20)
+        )
+        assertEquals(CohereLanguage.EN, tracker.effectiveLanguage(CohereLanguage.AUTO))
+
+        assertEquals(
+            CohereLanguage.EN,
+            tracker.observe(CohereLanguage.AUTO, "it", confidence = 0.95f, textLength = itSrc.length)
+        )
+        assertEquals(
+            CohereLanguage.IT,
+            tracker.observe(CohereLanguage.AUTO, "it", confidence = 0.95f, textLength = "Buon Natale a tutti.".length)
+        )
+        assertEquals(CohereLanguage.IT, tracker.effectiveLanguage(CohereLanguage.AUTO))
+    }
+
+    private fun createPcm16Wav(sampleRate: Int, channels: Int, durationSamples: Int): ByteArray {
+        val dataSize = durationSamples * channels * 2
+        val baos = ByteArrayOutputStream(44 + dataSize)
+        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
+        header.put("RIFF".toByteArray(Charsets.US_ASCII))
+        header.putInt(36 + dataSize)
+        header.put("WAVE".toByteArray(Charsets.US_ASCII))
+        header.put("fmt ".toByteArray(Charsets.US_ASCII))
+        header.putInt(16)
+        header.putShort(1) // PCM
+        header.putShort(channels.toShort())
+        header.putInt(sampleRate)
+        header.putInt(sampleRate * channels * 2)
+        header.putShort((channels * 2).toShort())
+        header.putShort(16)
+        header.put("data".toByteArray(Charsets.US_ASCII))
+        header.putInt(dataSize)
+        baos.write(header.array())
+
+        val dataBuf = ByteBuffer.allocate(dataSize).order(ByteOrder.LITTLE_ENDIAN)
+        for (i in 0 until durationSamples) {
+            val sample = (sin(2.0 * PI * 440.0 * i / sampleRate) * 16_000).toInt().toShort()
+            repeat(channels) { dataBuf.putShort(sample) }
+        }
+        baos.write(dataBuf.array())
+        return baos.toByteArray()
+    }
+}

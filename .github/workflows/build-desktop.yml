@@ -1,0 +1,215 @@
+name: Build Desktop Editions (Windows & macOS)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master, 'build/**' ]
+    paths:
+      - 'cohere-asr-core/**'
+      - 'desktop/**'
+      - 'settings.gradle.kts'
+      - 'build.gradle.kts'
+      - 'gradle.properties'
+      - '.github/workflows/build-desktop.yml'
+  pull_request:
+    paths:
+      - 'cohere-asr-core/**'
+      - 'desktop/**'
+      - '.github/workflows/build-desktop.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Windows x64 (MSI + Portable ZIP)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Compile native Windows WASAPI helper (MSVC)
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set VSINSTALL=%%i
+          if "%VSINSTALL%"=="" (
+            echo ERROR: Visual Studio C++ build tools not found.
+            exit /b 1
+          )
+          call "%VSINSTALL%\VC\Auxiliary\Build\vcvars64.bat"
+          if not exist "desktop\appResources\windows-x64" mkdir "desktop\appResources\windows-x64"
+          cl /O2 /EHsc /std:c++17 /DUNICODE /D_UNICODE /MT desktop\native\windows\cohere_win_audio.cpp ^
+            /Fe:desktop\appResources\windows-x64\cohere-win-audio.exe ^
+            ole32.lib avrt.lib mfplat.lib mfreadwrite.lib mfuuid.lib uuid.lib ksuser.lib shell32.lib
+
+      - name: Smoke test Windows native audio helper
+        shell: pwsh
+        run: |
+          desktop\appResources\windows-x64\cohere-win-audio.exe --version
+          desktop\appResources\windows-x64\cohere-win-audio.exe --list-devices
+
+      - name: Run core and desktop tests
+        run: ./gradlew -PdesktopOnly=true :cohere-asr-core:test :desktop:test --no-daemon
+
+      - name: Build Windows distributable & MSI installer
+        run: ./gradlew -PdesktopOnly=true :desktop:createDistributable :desktop:packageMsi --no-daemon
+
+      - name: Verify helper and package Windows deliverables
+        shell: pwsh
+        run: |
+          $appDir = "desktop\build\compose\binaries\main\app\CohereTranscribe2"
+          $embedded = Join-Path $appDir "app\resources\cohere-win-audio.exe"
+          if (-not (Test-Path $embedded)) {
+            Write-Error "Missing embedded helper at $embedded"
+            exit 1
+          }
+          New-Item -ItemType Directory -Force -Path "$appDir\native" | Out-Null
+          Copy-Item "desktop\appResources\windows-x64\cohere-win-audio.exe" "$appDir\native\cohere-win-audio.exe" -Force
+          Compress-Archive -Path "$appDir\*" -DestinationPath "CohereTranscribe2-Windows-x64-Portable.zip" -Force
+          $msi = Get-ChildItem "desktop\build\compose\binaries\main\msi\*.msi" | Select-Object -First 1
+          if (-not $msi) {
+            Write-Error "No MSI produced"
+            exit 1
+          }
+          Copy-Item $msi.FullName "CohereTranscribe2-1.0.0.msi" -Force
+          Get-Item "CohereTranscribe2-Windows-x64-Portable.zip", "CohereTranscribe2-1.0.0.msi" | Format-Table Name, Length
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: cohere-transcribe-windows-x64
+          path: |
+            CohereTranscribe2-Windows-x64-Portable.zip
+            CohereTranscribe2-1.0.0.msi
+
+  build-macos:
+    name: macOS Apple Silicon (DMG)
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Print virtual macOS environment info
+        run: |
+          sw_vers
+          uname -m
+          swift --version
+          xcodebuild -version
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build native macOS Swift audio helper
+        run: |
+          cd desktop/native/macos/CohereMacAudio
+          swift build -c release \
+            -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __info_plist -Xlinker Info.plist
+
+      - name: Smoke test macOS native audio helper
+        run: |
+          BIN="desktop/native/macos/CohereMacAudio/.build/release/cohere-mac-audio"
+          "$BIN" --version
+          "$BIN" --list-devices
+          echo "" | "$BIN" --translate-daemon
+
+      - name: Stage macOS helper in appResources
+        run: |
+          mkdir -p desktop/appResources/macos-arm64
+          cp desktop/native/macos/CohereMacAudio/.build/release/cohere-mac-audio desktop/appResources/macos-arm64/cohere-mac-audio
+          chmod +x desktop/appResources/macos-arm64/cohere-mac-audio
+
+      - name: Run core and desktop tests
+        run: ./gradlew -PdesktopOnly=true :cohere-asr-core:test :desktop:test --no-daemon
+
+      - name: Build macOS app bundle, ad-hoc sign, and package DMG
+        run: |
+          ./gradlew -PdesktopOnly=true :desktop:createDistributable --no-daemon
+          APP="desktop/build/compose/binaries/main/app/CohereTranscribe2.app"
+          if [ ! -d "$APP" ]; then
+            echo "ERROR: Missing $APP" >&2
+            exit 1
+          fi
+          if [ -f "$APP/Contents/app/resources/cohere-mac-audio" ]; then
+            chmod +x "$APP/Contents/app/resources/cohere-mac-audio"
+          fi
+          mkdir -p "$APP/Contents/Resources/native"
+          cp desktop/appResources/macos-arm64/cohere-mac-audio "$APP/Contents/Resources/native/cohere-mac-audio"
+          chmod +x "$APP/Contents/Resources/native/cohere-mac-audio"
+          codesign --force --deep --sign - "$APP"
+          codesign --verify --deep --strict "$APP"
+          STAGE="$(mktemp -d)"
+          cp -R "$APP" "$STAGE/"
+          ln -s /Applications "$STAGE/Applications"
+          hdiutil create -volname "Cohere Transcribe 2.0" -srcfolder "$STAGE" -ov -format UDZO CohereTranscribe2-macOS-arm64.dmg
+          rm -rf "$STAGE"
+          hdiutil verify CohereTranscribe2-macOS-arm64.dmg
+          ls -lh CohereTranscribe2-macOS-arm64.dmg
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: cohere-transcribe-macos-arm64
+          path: CohereTranscribe2-macOS-arm64.dmg
+
+  publish-release:
+    name: Publish GitHub Release v1.0.0
+    needs: [ build-windows, build-macos ]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Windows & macOS artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Compute SHA256SUMS.txt
+        run: |
+          cd release-assets
+          ls -lh
+          sha256sum CohereTranscribe2-macOS-arm64.dmg CohereTranscribe2-1.0.0.msi CohereTranscribe2-Windows-x64-Portable.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release v1.0.0
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd release-assets
+          if gh release view v1.0.0 --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload v1.0.0 \
+              CohereTranscribe2-macOS-arm64.dmg \
+              CohereTranscribe2-1.0.0.msi \
+              CohereTranscribe2-Windows-x64-Portable.zip \
+              SHA256SUMS.txt \
+              --repo "${{ github.repository }}" \
+              --clobber
+          else
+            gh release create v1.0.0 \
+              CohereTranscribe2-macOS-arm64.dmg \
+              CohereTranscribe2-1.0.0.msi \
+              CohereTranscribe2-Windows-x64-Portable.zip \
+              SHA256SUMS.txt \
+              --repo "${{ github.repository }}" \
+              --title "Cohere Transcribe 2.0 Desktop v1.0.0 (macOS Apple Silicon + Windows x64)" \
+              --notes "雲端虛擬 macOS (macos-15 Apple Silicon) 與 Windows (windows-latest x64) 實機編譯打包版本，內含免裝 Java 的完整執行環境與原生系統音訊擷取工具。
+
+          - **CohereTranscribe2-macOS-arm64.dmg**：macOS Apple Silicon 安裝映像檔（內含 Swift Core Audio Process Tap / ScreenCaptureKit / AVAssetReader 工具與 ad-hoc 簽章 .app）。
+          - **CohereTranscribe2-1.0.0.msi**：Windows x64 安裝檔（內含 MSVC 編譯 WASAPI Loopback / Media Foundation 工具）。
+          - **CohereTranscribe2-Windows-x64-Portable.zip**：Windows x64 攜帶免安裝版。
+          - **SHA256SUMS.txt**：各檔案校驗碼。"
+          fi

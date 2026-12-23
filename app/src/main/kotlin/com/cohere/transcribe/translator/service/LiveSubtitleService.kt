@@ -1,0 +1,928 @@
+package com.cohere.transcribe.translator.service
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioPlaybackCaptureConfiguration
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.Process
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import com.cohere.transcribe.core.CohereLanguage
+import com.cohere.transcribe.core.SegmenterEvent
+import com.cohere.transcribe.core.SileroVadEngine
+import com.cohere.transcribe.core.StickyLanguageTracker
+import com.cohere.transcribe.core.TranscriptionResult
+import com.cohere.transcribe.translator.CohereTranslateApp
+import com.cohere.transcribe.translator.MainActivity
+import com.cohere.transcribe.translator.data.HistoryItem
+import com.cohere.transcribe.translator.model.InputMode
+import com.cohere.transcribe.translator.model.LatencyFormatter
+import com.cohere.transcribe.translator.model.LatencyMeasurement
+import com.cohere.transcribe.translator.model.LiveCaptureSource
+import com.cohere.transcribe.translator.translate.TranslatorBackend
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.sqrt
+
+/**
+ * Foreground Service powering real-time floating bilingual subtitles over YouTube and other apps.
+ *
+ * Supports:
+ * - Android 10+ `AudioPlaybackCapture` (`USAGE_MEDIA`, `USAGE_GAME`, `USAGE_UNKNOWN`) without stealing audio focus.
+ * - Microphone fallback for DRM-protected apps or external speaker translation.
+ * - Neural Silero VAD v5 (with adaptive noise-floor Energy VAD fallback), pause/soft/hard splitting,
+ *   sticky AUTO language lock, and pipelined ASR -> cached Translation so translation never blocks ASR.
+ */
+class LiveSubtitleService : Service() {
+    private data class PendingTranslation(
+        val asrResult: TranscriptionResult,
+        val cleanRawText: String,
+        val displayTranscript: String,
+        val configuredSource: CohereLanguage,
+        val effectiveSource: CohereLanguage,
+        val readyNs: Long,
+        val queueWaitMs: Long,
+        val inputMode: InputMode,
+        val captureSource: LiveCaptureSource,
+        val reason: String
+    )
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private lateinit var hub: AppEngineHub
+    private var overlay: FloatingSubtitleOverlay? = null
+
+    private var mediaProjection: MediaProjection? = null
+    private var mediaProjectionCallback: MediaProjection.Callback? = null
+    private var audioRecord: AudioRecord? = null
+    private var readerJob: Job? = null
+    private var workerJob: Job? = null
+    private var translationJob: Job? = null
+    private var sileroVad: SileroVadEngine? = null
+
+    private val isPaused = AtomicBoolean(false)
+    private val stopFlag = AtomicBoolean(false)
+    private val pendingInterim = AtomicReference<SegmenterEvent.InterimSnapshot?>(null)
+    private val stickyTracker = StickyLanguageTracker()
+    private val stickyLock = Any()
+    private var lastConfiguredSource: CohereLanguage = CohereLanguage.AUTO
+    private var activeSource = LiveCaptureSource.SYSTEM_PLAYBACK
+
+    private val finalChannel = Channel<Pair<SegmenterEvent.FinalSegment, Long>>(
+        capacity = 2,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
+    private val translationChannel = Channel<PendingTranslation>(
+        capacity = 4,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
+    private val workerSignal = Channel<Unit>(capacity = Channel.CONFLATED)
+
+    override fun onCreate() {
+        super.onCreate()
+        hub = (application as CohereTranslateApp).engineHub
+        createNotificationChannel()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopCaptureAndSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_TOGGLE_PAUSE -> {
+                val nowPaused = !isPaused.get()
+                isPaused.set(nowPaused)
+                if (nowPaused) {
+                    pendingInterim.set(null)
+                }
+                hub.updateLiveOverlayState {
+                    it.copy(
+                        isPaused = nowPaused,
+                        isVadSpeaking = if (nowPaused) false else it.isVadSpeaking,
+                        vadSpeechProb = if (nowPaused) 0f else it.vadSpeechProb,
+                        statusText = if (nowPaused) "已暫停辨識" else "即時監聽中..."
+                    )
+                }
+                overlay?.update(hub.liveOverlayState.value)
+                return START_STICKY
+            }
+            ACTION_START_SYSTEM_AUDIO -> {
+                val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
+                @Suppress("DEPRECATION")
+                val resultData = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
+                } else {
+                    intent.getParcelableExtra(EXTRA_RESULT_DATA)
+                }
+                if (resultCode != Activity.RESULT_OK || resultData == null) {
+                    hub.updateLiveOverlayState {
+                        it.copy(isRunning = false, errorMessage = "未取得系統音訊錄製授權")
+                    }
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                startSystemAudioCapture(resultCode, resultData)
+            }
+            ACTION_START_MICROPHONE -> {
+                startMicrophoneCapture()
+            }
+            ACTION_SWITCH_TO_MICROPHONE -> {
+                switchToMicrophoneInPlace()
+            }
+        }
+        return START_STICKY
+    }
+
+    private fun startSystemAudioCapture(resultCode: Int, resultData: Intent) {
+        stopWorkersAndAudio()
+        activeSource = LiveCaptureSource.SYSTEM_PLAYBACK
+        hub.prefs.liveCaptureSource = LiveCaptureSource.SYSTEM_PLAYBACK
+        isPaused.set(false)
+        stopFlag.set(false)
+
+        // Android 14/15/16 requires calling startForeground with MEDIA_PROJECTION BEFORE getMediaProjection()
+        val notif = buildNotification("全系統音訊即時字幕運行中（所有 App／喇叭／耳機）")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ServiceCompat.startForeground(
+                this,
+                NOTIF_ID,
+                notif,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            )
+        } else {
+            startForeground(NOTIF_ID, notif)
+        }
+
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            reportFatalError("全系統音訊內錄需要 Android 10 (API 29) 以上版本，請改用「麥克風收音」")
+            return
+        }
+
+        val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        val projection = runCatching { mpm.getMediaProjection(resultCode, resultData) }.getOrNull()
+        if (projection == null) {
+            reportFatalError("無法建立 MediaProjection 音訊擷取工作階段")
+            return
+        }
+        mediaProjection = projection
+
+        // Register callback on main looper before creating capture config (Android 14+ requirement)
+        val cb = object : MediaProjection.Callback() {
+            override fun onStop() {
+                if (mediaProjection === projection) {
+                    stopCaptureAndSelf()
+                }
+            }
+        }
+        mediaProjectionCallback = cb
+        projection.registerCallback(cb, Handler(Looper.getMainLooper()))
+
+        ensureOverlay()
+        hub.updateLiveOverlayState {
+            LiveOverlayState(
+                isRunning = true,
+                isPaused = false,
+                captureSource = LiveCaptureSource.SYSTEM_PLAYBACK,
+                statusText = "正在啟動全系統音訊內錄..."
+            )
+        }
+        overlay?.update(hub.liveOverlayState.value)
+
+        launchCapturePipeline {
+            createPlaybackCaptureAudioRecord(projection)
+        }
+    }
+
+    private fun startMicrophoneCapture() {
+        stopWorkersAndAudio()
+        activeSource = LiveCaptureSource.MICROPHONE
+        hub.prefs.liveCaptureSource = LiveCaptureSource.MICROPHONE
+        isPaused.set(false)
+        stopFlag.set(false)
+
+        val notif = buildNotification("即時麥克風懸浮字幕運行中")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            ServiceCompat.startForeground(
+                this,
+                NOTIF_ID,
+                notif,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            )
+        } else {
+            startForeground(NOTIF_ID, notif)
+        }
+
+        ensureOverlay()
+        hub.updateLiveOverlayState {
+            LiveOverlayState(
+                isRunning = true,
+                isPaused = false,
+                captureSource = LiveCaptureSource.MICROPHONE,
+                statusText = "正在啟動麥克風即時收音..."
+            )
+        }
+        overlay?.update(hub.liveOverlayState.value)
+
+        launchCapturePipeline {
+            createMicrophoneAudioRecord()
+        }
+    }
+
+    private fun switchToMicrophoneInPlace() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            hub.updateLiveOverlayState {
+                it.copy(errorMessage = "缺少麥克風權限，請先回到主程式授權錄音權限")
+            }
+            overlay?.update(hub.liveOverlayState.value)
+            return
+        }
+        hub.prefs.liveCaptureSource = LiveCaptureSource.MICROPHONE
+        startMicrophoneCapture()
+    }
+
+    private fun requestSwitchToSystemAudio() {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            putExtra(MainActivity.EXTRA_REQUEST_SYSTEM_AUDIO_SWITCH, true)
+        }
+        runCatching { startActivity(intent) }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun createPlaybackCaptureAudioRecord(projection: MediaProjection): AudioRecord {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            error("需要 Android 10 以上版本")
+        }
+        val captureConfig = AudioPlaybackCaptureConfiguration.Builder(projection)
+            .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+            .addMatchingUsage(AudioAttributes.USAGE_GAME)
+            .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+            .excludeUid(Process.myUid())
+            .build()
+
+        val format = AudioFormat.Builder()
+            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+            .setSampleRate(SAMPLE_RATE)
+            .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+            .build()
+
+        val minBuf = AudioRecord.getMinBufferSize(
+            SAMPLE_RATE,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        ).coerceAtLeast(SileroVadEngine.FRAME_SAMPLES * 4)
+
+        return AudioRecord.Builder()
+            .setAudioFormat(format)
+            .setBufferSizeInBytes(minBuf * 2)
+            .setAudioPlaybackCaptureConfig(captureConfig)
+            .build()
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun createMicrophoneAudioRecord(): AudioRecord {
+        val minBuf = AudioRecord.getMinBufferSize(
+            SAMPLE_RATE,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        ).coerceAtLeast(SileroVadEngine.FRAME_SAMPLES * 4)
+
+        return AudioRecord(
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            SAMPLE_RATE,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+            minBuf * 2
+        )
+    }
+
+    private fun launchCapturePipeline(recordFactory: () -> AudioRecord) {
+        if (hub.engine == null) {
+            reportFatalError("請先於主程式載入 Cohere Transcribe 2.0 模型")
+            return
+        }
+
+        synchronized(stickyLock) {
+            stickyTracker.reset()
+            lastConfiguredSource = hub.prefs.sourceLanguage
+        }
+        if (hub.prefs.translatorBackend == TranslatorBackend.MLKIT_OFFLINE) {
+            serviceScope.launch(Dispatchers.IO) {
+                hub.mlKitTranslator.warmUp(hub.prefs.sourceLanguage, hub.prefs.targetLanguage)
+            }
+        }
+
+        translationJob = serviceScope.launch(Dispatchers.IO) {
+            runTranslationWorker()
+        }
+
+        workerJob = serviceScope.launch(Dispatchers.Default) {
+            runInferenceWorker()
+        }
+
+        readerJob = serviceScope.launch(Dispatchers.IO) {
+            val vad = hub.openSileroVadOrNull()
+            sileroVad = vad
+            val (segmenter, vadName) = hub.createSegmenter(vad)
+
+            val recorder = try {
+                recordFactory()
+            } catch (e: Exception) {
+                reportFatalError("音訊擷取初始化失敗：${e.message}")
+                return@launch
+            }
+            if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+                runCatching { recorder.release() }
+                reportFatalError("AudioRecord 初始化失敗，請確認錄音權限或裝置狀態")
+                return@launch
+            }
+            audioRecord = recorder
+
+            hub.updateLiveOverlayState {
+                it.copy(
+                    vadBackendName = vadName,
+                    statusText = "監聽中"
+                )
+            }
+            overlay?.update(hub.liveOverlayState.value)
+
+            val pcmFrame = ShortArray(SileroVadEngine.FRAME_SAMPLES)
+            val floatFrame = FloatArray(SileroVadEngine.FRAME_SAMPLES)
+            var consecutiveErrors = 0
+            var consecutiveZeroFrames = 0
+            var lastUiPushNs = 0L
+
+            try {
+                recorder.startRecording()
+                while (isActive && !stopFlag.get()) {
+                    val read = recorder.read(pcmFrame, 0, pcmFrame.size)
+                    if (read < 0) {
+                        consecutiveErrors++
+                        if (consecutiveErrors >= 15) {
+                            reportFatalError("音訊讀取錯誤 (code=$read)")
+                            break
+                        }
+                        continue
+                    }
+                    if (read == 0) continue
+                    consecutiveErrors = 0
+
+                    if (isPaused.get()) {
+                        continue
+                    }
+
+                    var sumSq = 0.0
+                    var peakAbs = 0
+                    for (i in 0 until read) {
+                        val s = pcmFrame[i]
+                        val a = abs(s.toInt())
+                        if (a > peakAbs) peakAbs = a
+                        val v = s / 32768.0f
+                        floatFrame[i] = v
+                        sumSq += v.toDouble() * v.toDouble()
+                    }
+                    val rms = sqrt(sumSq / read).toFloat()
+                    val level = (rms * 6.0f).coerceIn(0f, 1f)
+
+                    // Strict DRM / silent playback capture detection (> ~6 seconds of exact zeros)
+                    val drmWarn = if (activeSource == LiveCaptureSource.SYSTEM_PLAYBACK) {
+                        if (peakAbs == 0) {
+                            consecutiveZeroFrames++
+                        } else {
+                            consecutiveZeroFrames = 0
+                        }
+                        consecutiveZeroFrames >= 188
+                    } else {
+                        false
+                    }
+
+                    // Hot-reload VAD config dynamically if user adjusts sliders in Settings
+                    segmenter.config = hub.currentVadConfig()
+                    val events = segmenter.processSamples(floatFrame, read)
+                    for (ev in events) {
+                        when (ev) {
+                            is SegmenterEvent.InterimSnapshot -> {
+                                pendingInterim.set(ev)
+                                workerSignal.trySend(Unit)
+                            }
+                            is SegmenterEvent.FinalSegment -> {
+                                pendingInterim.set(null)
+                                finalChannel.trySend(ev to System.nanoTime())
+                                workerSignal.trySend(Unit)
+                            }
+                        }
+                    }
+
+                    val nowNs = System.nanoTime()
+                    if (nowNs - lastUiPushNs >= 125_000_000L) {
+                        lastUiPushNs = nowNs
+                        hub.updateLiveOverlayState {
+                            it.copy(
+                                vadSpeechProb = segmenter.lastSpeechProb,
+                                isVadSpeaking = segmenter.isSpeaking,
+                                audioLevel = level,
+                                drmSilenceWarning = drmWarn
+                            )
+                        }
+                        overlay?.update(hub.liveOverlayState.value)
+                    }
+                }
+
+                segmenter.flush()?.let { tail ->
+                    finalChannel.trySend(tail to System.nanoTime())
+                    workerSignal.trySend(Unit)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                reportFatalError("即時擷取中斷：${e.message}")
+            } finally {
+                runCatching { recorder.stop() }
+                runCatching { recorder.release() }
+                if (audioRecord === recorder) audioRecord = null
+                runCatching { vad?.close() }
+                if (sileroVad === vad) sileroVad = null
+            }
+        }
+    }
+
+    private fun resolveEffectiveSource(): Pair<CohereLanguage, CohereLanguage> {
+        val configured = hub.prefs.sourceLanguage
+        if (!hub.prefs.enableStickyAutoLanguage) {
+            synchronized(stickyLock) {
+                stickyTracker.reset()
+                lastConfiguredSource = configured
+            }
+            return configured to configured
+        }
+        val effective = synchronized(stickyLock) {
+            if (configured != lastConfiguredSource) {
+                stickyTracker.reset()
+                lastConfiguredSource = configured
+            }
+            stickyTracker.effectiveLanguage(configured)
+        }
+        return configured to effective
+    }
+
+    private suspend fun runInferenceWorker() {
+        val inputMode = if (activeSource == LiveCaptureSource.SYSTEM_PLAYBACK) {
+            InputMode.SYSTEM_AUDIO
+        } else {
+            InputMode.MICROPHONE
+        }
+
+        while (!stopFlag.get()) {
+            // Drain finalized utterances before any interim preview so committed subtitles never wait
+            val finalItem = finalChannel.tryReceive().getOrNull()
+            if (finalItem != null) {
+                val (segment, readyNs) = finalItem
+                val queueWaitMs = max(0L, (System.nanoTime() - readyNs) / 1_000_000L)
+                processFinalSegment(segment, readyNs, queueWaitMs, inputMode)
+                continue
+            }
+
+            val interim = pendingInterim.getAndSet(null)
+            if (interim != null && !isPaused.get() && hub.prefs.liveInterimEnabled) {
+                processInterimSnapshot(interim)
+                continue
+            }
+
+            // Wait until reader signals either a final segment or an interim snapshot
+            val signaled = workerSignal.receiveCatching()
+            if (signaled.isClosed) break
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private suspend fun processInterimSnapshot(snapshot: SegmenterEvent.InterimSnapshot) {
+        if (stopFlag.get() || isPaused.get() || !finalChannel.isEmpty) return
+        val (configuredSource, effectiveSource) = resolveEffectiveSource()
+        val canTranslateInterim = hub.prefs.autoTranslate &&
+            hub.prefs.translatorBackend != TranslatorBackend.CUSTOM_API
+        val result = hub.transcribeAndTranslateDirect(
+            samples = snapshot.samples,
+            sourceLanguage = effectiveSource,
+            translationSourceLanguage = configuredSource,
+            autoTranslate = canTranslateInterim,
+            allowModelDownload = false,
+            isInterim = true,
+            isCancelled = { stopFlag.get() || isPaused.get() || !finalChannel.isEmpty }
+        ) ?: return
+
+        if (result.displayTranscript.isBlank() || stopFlag.get() || isPaused.get() || !finalChannel.isEmpty) return
+
+        hub.updateLiveOverlayState {
+            it.copy(
+                interimOriginal = result.displayTranscript,
+                interimTranslated = if (result.isDownloadingModel) "" else result.translatedText,
+                errorMessage = result.translationError,
+                statusText = result.statusNotice ?: "辨識中..."
+            )
+        }
+        overlay?.update(hub.liveOverlayState.value)
+    }
+
+    private suspend fun processFinalSegment(
+        segment: SegmenterEvent.FinalSegment,
+        readyNs: Long,
+        queueWaitMs: Long,
+        inputMode: InputMode
+    ) {
+        val (configuredSource, effectiveSource) = resolveEffectiveSource()
+        val asrOnly = hub.transcribeOnly(
+            samples = segment.samples,
+            sourceLanguage = effectiveSource,
+            onFirstToken = { ttft ->
+                hub.updateLiveOverlayState { it.copy(latestTtftMs = ttft) }
+            },
+            isCancelled = { stopFlag.get() }
+        ) ?: return
+
+        if (asrOnly.cleanRawText.isBlank()) {
+            if (hub.prefs.enableStickyAutoLanguage) {
+                val cleared = synchronized(stickyLock) {
+                    val before = stickyTracker.lockedLanguage
+                    stickyTracker.onEmptyOrBlankResult()
+                    before != null && stickyTracker.lockedLanguage == null
+                }
+                if (cleared) {
+                    hub.updateLiveOverlayState { it.copy(stickyAutoLangCode = "") }
+                    overlay?.update(hub.liveOverlayState.value)
+                }
+            }
+            return
+        }
+
+        // Enqueue immediately so ASR worker is free for the next speech chunk while translation runs in parallel
+        translationChannel.trySend(
+            PendingTranslation(
+                asrResult = asrOnly.asrResult,
+                cleanRawText = asrOnly.cleanRawText,
+                displayTranscript = asrOnly.displayTranscript,
+                configuredSource = configuredSource,
+                effectiveSource = effectiveSource,
+                readyNs = readyNs,
+                queueWaitMs = queueWaitMs,
+                inputMode = inputMode,
+                captureSource = activeSource,
+                reason = segment.reason
+            )
+        )
+    }
+
+    private suspend fun runTranslationWorker() {
+        for (pending in translationChannel) {
+            if (stopFlag.get()) break
+
+            var translated = ""
+            var detectedCode = pending.configuredSource.code
+            var detectedConfidence = if (pending.configuredSource != CohereLanguage.AUTO) 1.0f else 0f
+            var backendLabel = ""
+            var translateMs = 0L
+            var txError: String? = null
+
+            if (hub.prefs.autoTranslate && !stopFlag.get()) {
+                val txStartNs = System.nanoTime()
+                try {
+                    val out = hub.translateText(
+                        text = pending.cleanRawText,
+                        sourceLanguage = pending.configuredSource,
+                        targetLanguage = hub.prefs.targetLanguage,
+                        allowModelDownload = true,
+                        onStatus = { statusMsg ->
+                            hub.updateLiveOverlayState { it.copy(statusText = statusMsg) }
+                            overlay?.update(hub.liveOverlayState.value)
+                        }
+                    )
+                    translateMs = max(1L, (System.nanoTime() - txStartNs) / 1_000_000L)
+                    translated = out.translatedText
+                    detectedCode = out.detectedSourceLanguageCode
+                    detectedConfidence = out.detectedConfidence
+                    backendLabel = out.usedBackendLabel
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    translateMs = max(1L, (System.nanoTime() - txStartNs) / 1_000_000L)
+                    txError = e.message ?: "翻譯失敗"
+                }
+            }
+
+            if (stopFlag.get()) break
+
+            val lockedCode = if (hub.prefs.enableStickyAutoLanguage) {
+                synchronized(stickyLock) {
+                    val locked = stickyTracker.observe(
+                        configured = pending.configuredSource,
+                        detectedCode = detectedCode,
+                        confidence = detectedConfidence,
+                        textLength = pending.cleanRawText.length
+                    )
+                    locked?.code.orEmpty()
+                }
+            } else {
+                ""
+            }
+
+            val totalLatencyMs = max(1L, (System.nanoTime() - pending.readyNs) / 1_000_000L)
+            val sourceLabel = if (pending.captureSource == LiveCaptureSource.SYSTEM_PLAYBACK) {
+                "全系統音訊內錄（${pending.reason}）"
+            } else {
+                "麥克風懸浮字幕（${pending.reason}）"
+            }
+
+            val line = LiveSubtitleLine(
+                originalText = pending.displayTranscript,
+                translatedText = translated,
+                latencyMs = totalLatencyMs,
+                rtf = pending.asrResult.rtf,
+                captureSource = pending.captureSource,
+                reason = pending.reason
+            )
+
+            // Push subtitle update to UI & floating overlay FIRST before recording history asynchronously
+            hub.updateLiveOverlayState { current ->
+                val updatedLines = (listOf(line) + current.recentLines).take(30)
+                current.copy(
+                    interimOriginal = "",
+                    interimTranslated = "",
+                    latestOriginal = pending.displayTranscript,
+                    latestTranslated = translated,
+                    stickyAutoLangCode = if (hub.prefs.enableStickyAutoLanguage && pending.configuredSource == CohereLanguage.AUTO) lockedCode else "",
+                    latestLatencyMs = totalLatencyMs,
+                    latestTtftMs = pending.asrResult.firstTokenLatencyMs,
+                    latestRtf = pending.asrResult.rtf,
+                    errorMessage = txError,
+                    statusText = "延遲 ${LatencyFormatter.formatMs(totalLatencyMs)} • RTF ${LatencyFormatter.formatRtf(pending.asrResult.rtf)}",
+                    recentLines = updatedLines
+                )
+            }
+            overlay?.update(hub.liveOverlayState.value)
+
+            val measurement = LatencyMeasurement(
+                inputMode = pending.inputMode,
+                sourceLabel = sourceLabel,
+                audioDurationSec = pending.asrResult.audioDurationSec,
+                captureOrDecodeLatencyMs = pending.queueWaitMs,
+                featureLatencyMs = pending.asrResult.featureTimeMs,
+                encoderLatencyMs = pending.asrResult.encoderTimeMs,
+                firstTokenLatencyMs = pending.asrResult.firstTokenLatencyMs,
+                asrLatencyMs = pending.asrResult.inferenceTimeMs,
+                translateLatencyMs = translateMs,
+                totalLatencyMs = totalLatencyMs,
+                rtf = pending.asrResult.rtf,
+                chunkCount = pending.asrResult.chunkCount,
+                tokenCount = pending.asrResult.tokenCount
+            )
+
+            val historyItem = HistoryItem(
+                sourceLangCode = detectedCode,
+                targetLangCode = hub.prefs.targetLanguage.code,
+                transcriptText = pending.displayTranscript,
+                translatedText = translated,
+                audioDurationSec = pending.asrResult.audioDurationSec,
+                inferenceTimeMs = pending.asrResult.inferenceTimeMs,
+                rtf = pending.asrResult.rtf,
+                backendLabel = backendLabel,
+                inputModeId = pending.inputMode.id,
+                sourceLabel = sourceLabel,
+                decodeLatencyMs = pending.queueWaitMs,
+                firstTokenLatencyMs = pending.asrResult.firstTokenLatencyMs,
+                translateLatencyMs = translateMs,
+                totalLatencyMs = totalLatencyMs
+            )
+
+            hub.appendHistoryAndRecordStats(historyItem, measurement)
+        }
+    }
+
+    private fun ensureOverlay() {
+        if (overlay != null) return
+        overlay = FloatingSubtitleOverlay(
+            context = this,
+            initialShowOriginal = hub.prefs.overlayShowOriginal,
+            initialFontSizeSp = hub.prefs.overlayFontSizeSp,
+            onTogglePause = {
+                val next = !isPaused.get()
+                isPaused.set(next)
+                if (next) pendingInterim.set(null)
+                hub.updateLiveOverlayState {
+                    it.copy(
+                        isPaused = next,
+                        isVadSpeaking = if (next) false else it.isVadSpeaking,
+                        statusText = if (next) "已暫停" else "監聽中"
+                    )
+                }
+                overlay?.update(hub.liveOverlayState.value)
+            },
+            onClose = { stopCaptureAndSelf() },
+            onShowOriginalChanged = { hub.prefs.overlayShowOriginal = it },
+            onFontSizeChanged = { hub.prefs.overlayFontSizeSp = it },
+            onToggleCaptureSource = {
+                if (activeSource == LiveCaptureSource.SYSTEM_PLAYBACK) {
+                    switchToMicrophoneInPlace()
+                } else {
+                    requestSwitchToSystemAudio()
+                }
+            },
+            onSwitchToMicrophone = {
+                if (activeSource == LiveCaptureSource.SYSTEM_PLAYBACK) {
+                    switchToMicrophoneInPlace()
+                }
+            }
+        ).also { it.show() }
+    }
+
+    private fun reportFatalError(message: String) {
+        hub.updateLiveOverlayState {
+            it.copy(
+                isRunning = false,
+                isVadSpeaking = false,
+                errorMessage = message,
+                statusText = "已停止"
+            )
+        }
+        overlay?.update(hub.liveOverlayState.value)
+        stopSelf()
+    }
+
+    private fun stopWorkersAndAudio() {
+        stopFlag.set(true)
+        pendingInterim.set(null)
+        while (finalChannel.tryReceive().isSuccess) {
+            // Drain stale segments
+        }
+        while (translationChannel.tryReceive().isSuccess) {
+            // Drain stale translations
+        }
+        synchronized(stickyLock) {
+            stickyTracker.reset()
+        }
+        readerJob?.cancel()
+        workerJob?.cancel()
+        translationJob?.cancel()
+        readerJob = null
+        workerJob = null
+        translationJob = null
+
+        val rec = audioRecord
+        audioRecord = null
+        if (rec != null) {
+            runCatching { rec.stop() }
+            runCatching { rec.release() }
+        }
+
+        val vad = sileroVad
+        sileroVad = null
+        if (vad != null) {
+            runCatching { vad.close() }
+        }
+
+        val proj = mediaProjection
+        val cb = mediaProjectionCallback
+        mediaProjection = null
+        mediaProjectionCallback = null
+        if (proj != null) {
+            if (cb != null) {
+                runCatching { proj.unregisterCallback(cb) }
+            }
+            runCatching { proj.stop() }
+        }
+    }
+
+    private fun stopCaptureAndSelf() {
+        stopWorkersAndAudio()
+        overlay?.destroy()
+        overlay = null
+        hub.updateLiveOverlayState {
+            it.copy(
+                isRunning = false,
+                isPaused = false,
+                isVadSpeaking = false,
+                vadSpeechProb = 0f,
+                audioLevel = 0f,
+                drmSilenceWarning = false,
+                interimOriginal = "",
+                interimTranslated = "",
+                statusText = "已停止即時字幕"
+            )
+        }
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val ch = NotificationChannel(
+                CHANNEL_ID,
+                "即時懸浮字幕",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "擷取全系統音訊輸出並於所有應用程式上層顯示即時雙語翻譯字幕"
+                setShowBadge(false)
+            }
+            nm.createNotificationChannel(ch)
+        }
+    }
+
+    private fun buildNotification(text: String): Notification {
+        val openIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val stopIntent = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, LiveSubtitleService::class.java).apply { action = ACTION_STOP },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val pauseIntent = PendingIntent.getService(
+            this,
+            2,
+            Intent(this, LiveSubtitleService::class.java).apply { action = ACTION_TOGGLE_PAUSE },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setContentTitle("Cohere 2.0 即時雙語字幕")
+            .setContentText(text)
+            .setContentIntent(openIntent)
+            .setOngoing(true)
+            .setSilent(true)
+            .addAction(android.R.drawable.ic_media_pause, "暫停／繼續", pauseIntent)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "停止", stopIntent)
+            .build()
+    }
+
+    override fun onDestroy() {
+        stopWorkersAndAudio()
+        overlay?.destroy()
+        overlay = null
+        hub.updateLiveOverlayState {
+            it.copy(
+                isRunning = false,
+                isPaused = false,
+                isVadSpeaking = false,
+                vadSpeechProb = 0f,
+                audioLevel = 0f,
+                drmSilenceWarning = false
+            )
+        }
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
+    companion object {
+        const val CHANNEL_ID = "cohere_live_subtitles"
+        const val NOTIF_ID = 2001
+
+        const val ACTION_START_SYSTEM_AUDIO = "com.cohere.transcribe.action.START_SYSTEM_AUDIO"
+        const val ACTION_START_MICROPHONE = "com.cohere.transcribe.action.START_MICROPHONE"
+        const val ACTION_SWITCH_TO_MICROPHONE = "com.cohere.transcribe.translator.ACTION_SWITCH_TO_MICROPHONE"
+        const val ACTION_TOGGLE_PAUSE = "com.cohere.transcribe.action.TOGGLE_PAUSE"
+        const val ACTION_STOP = "com.cohere.transcribe.action.STOP"
+
+        const val EXTRA_RESULT_CODE = "extra_result_code"
+        const val EXTRA_RESULT_DATA = "extra_result_data"
+
+        private const val SAMPLE_RATE = 16_000
+    }
+}

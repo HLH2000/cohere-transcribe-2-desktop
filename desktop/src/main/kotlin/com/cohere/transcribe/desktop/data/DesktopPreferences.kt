@@ -1,0 +1,191 @@
+package com.cohere.transcribe.desktop.data
+
+import com.cohere.transcribe.core.CohereLanguage
+import com.cohere.transcribe.core.TranscriptMode
+import com.cohere.transcribe.desktop.model.DesktopExecutionProvider
+import com.cohere.transcribe.desktop.model.DesktopModelVariant
+import com.cohere.transcribe.desktop.model.LiveCaptureSource
+import com.cohere.transcribe.desktop.platform.DesktopPlatform
+import com.cohere.transcribe.desktop.translate.DesktopTranslatorBackend
+import com.cohere.transcribe.desktop.translate.TargetLanguage
+import org.json.JSONObject
+import java.io.File
+
+/**
+ * JSON-backed persistent desktop preferences matching Android v1.6.0 defaults.
+ * All anti-rewrite / strict filtering toggles default to OFF so latency stays minimal.
+ */
+class DesktopPreferences(
+    private val file: File = File(DesktopPlatform.appDataDir, "preferences.json")
+) {
+    private val lock = Any()
+    private val store: JSONObject = loadInternal()
+
+    private fun loadInternal(): JSONObject {
+        if (!file.isFile) return JSONObject()
+        return runCatching { JSONObject(file.readText(Charsets.UTF_8)) }.getOrDefault(JSONObject())
+    }
+
+    private fun saveInternal() {
+        runCatching {
+            file.parentFile?.mkdirs()
+            val tmp = File(file.parentFile, "${file.name}.tmp")
+            tmp.writeText(store.toString(2), Charsets.UTF_8)
+            if (file.exists()) file.delete()
+            if (!tmp.renameTo(file)) {
+                file.writeText(store.toString(2), Charsets.UTF_8)
+                tmp.delete()
+            }
+        }
+    }
+
+    private fun getString(key: String, default: String): String = synchronized(lock) {
+        if (store.has(key) && !store.isNull(key)) store.optString(key, default) else default
+    }
+
+    private fun putString(key: String, value: String) = synchronized(lock) {
+        store.put(key, value)
+        saveInternal()
+    }
+
+    private fun getInt(key: String, default: Int): Int = synchronized(lock) {
+        if (store.has(key) && !store.isNull(key)) store.optInt(key, default) else default
+    }
+
+    private fun putInt(key: String, value: Int) = synchronized(lock) {
+        store.put(key, value)
+        saveInternal()
+    }
+
+    private fun getFloat(key: String, default: Float): Float = synchronized(lock) {
+        if (store.has(key) && !store.isNull(key)) store.optDouble(key, default.toDouble()).toFloat() else default
+    }
+
+    private fun putFloat(key: String, value: Float) = synchronized(lock) {
+        store.put(key, value.toDouble())
+        saveInternal()
+    }
+
+    private fun getBoolean(key: String, default: Boolean): Boolean = synchronized(lock) {
+        if (store.has(key) && !store.isNull(key)) store.optBoolean(key, default) else default
+    }
+
+    private fun putBoolean(key: String, value: Boolean) = synchronized(lock) {
+        store.put(key, value)
+        saveInternal()
+    }
+
+    var selectedModelVariant: DesktopModelVariant
+        get() = DesktopModelVariant.fromId(getString("model_variant", DesktopModelVariant.COHERE_2_NANO_INT8.id))
+        set(value) = putString("model_variant", value.id)
+
+    var customModelDir: String
+        get() = getString("custom_model_dir", "")
+        set(value) = putString("custom_model_dir", value)
+
+    var sourceLanguage: CohereLanguage
+        get() = CohereLanguage.fromCode(getString("source_lang", CohereLanguage.AUTO.code))
+        set(value) = putString("source_lang", value.code)
+
+    var targetLanguage: TargetLanguage
+        get() = TargetLanguage.fromCode(getString("target_lang", TargetLanguage.ZH_TW.code))
+        set(value) = putString("target_lang", value.code)
+
+    var transcriptMode: TranscriptMode
+        get() = TranscriptMode.fromTokenName(getString("transcript_mode", TranscriptMode.CLEAN.tokenName))
+        set(value) = putString("transcript_mode", value.tokenName)
+
+    var executionProvider: DesktopExecutionProvider
+        get() = DesktopExecutionProvider.fromId(getString("ep_mode", DesktopExecutionProvider.CPU.id))
+        set(value) = putString("ep_mode", value.id)
+
+    var numThreads: Int
+        get() = getInt("num_threads", DesktopPlatform.cpuCores.coerceIn(4, 8)).coerceIn(1, 16)
+        set(value) = putInt("num_threads", value.coerceIn(1, 16))
+
+    var cpuAllowSpinning: Boolean
+        get() = getBoolean("cpu_allow_spinning", false)
+        set(value) = putBoolean("cpu_allow_spinning", value)
+
+    var autoTranslate: Boolean
+        get() = getBoolean("auto_translate", true)
+        set(value) = putBoolean("auto_translate", value)
+
+    var convertChineseToTraditional: Boolean
+        get() = getBoolean("zh_to_tw", true)
+        set(value) = putBoolean("zh_to_tw", value)
+
+    var translatorBackend: DesktopTranslatorBackend
+        get() = DesktopTranslatorBackend.fromId(getString("translator_backend", DesktopTranslatorBackend.GOOGLE_DIRECT.id))
+        set(value) = putString("translator_backend", value.id)
+
+    var apiEndpoint: String
+        get() = getString("api_endpoint", "https://api.openai.com/v1/chat/completions")
+        set(value) = putString("api_endpoint", value)
+
+    var apiKey: String
+        get() = getString("api_key", "")
+        set(value) = putString("api_key", value)
+
+    var apiModel: String
+        get() = getString("api_model", "gpt-4o-mini")
+        set(value) = putString("api_model", value)
+
+    // Silero VAD v5 & live subtitle settings (v1.6.0 low-latency defaults)
+    var vadThreshold: Float
+        get() = getFloat("vad_threshold", 0.45f).coerceIn(0.25f, 0.75f)
+        set(value) = putFloat("vad_threshold", value.coerceIn(0.25f, 0.75f))
+
+    var vadHangoverMs: Int
+        get() = getInt("vad_hangover_ms", 300).coerceIn(180, 1_000)
+        set(value) = putInt("vad_hangover_ms", value.coerceIn(180, 1_000))
+
+    var vadHardSplitMs: Int
+        get() = getInt("vad_hard_split_ms", 3_800).coerceIn(2_500, 9_000)
+        set(value) = putInt("vad_hard_split_ms", value.coerceIn(2_500, 9_000))
+
+    var liveInterimEnabled: Boolean
+        get() = getBoolean("live_interim_enabled", true)
+        set(value) = putBoolean("live_interim_enabled", value)
+
+    // Explicit opt-in anti-rewrite switches (all default OFF)
+    var enableStickyAutoLanguage: Boolean
+        get() = getBoolean("sticky_auto_lang_enabled", false)
+        set(value) = putBoolean("sticky_auto_lang_enabled", value)
+
+    var enableRepetitionGuard: Boolean
+        get() = getBoolean("repetition_guard_enabled", false)
+        set(value) = putBoolean("repetition_guard_enabled", value)
+
+    var enableTranscriptSanitizer: Boolean
+        get() = getBoolean("transcript_sanitizer_enabled", false)
+        set(value) = putBoolean("transcript_sanitizer_enabled", value)
+
+    var enableStrictVadFilter: Boolean
+        get() = getBoolean("strict_vad_filter_enabled", false)
+        set(value) = putBoolean("strict_vad_filter_enabled", value)
+
+    var liveCaptureSource: LiveCaptureSource
+        get() = LiveCaptureSource.fromId(getString("live_capture_source", LiveCaptureSource.SYSTEM_PLAYBACK.id))
+        set(value) = putString("live_capture_source", value.id)
+
+    var preferredOutputDeviceId: String
+        get() = getString("preferred_output_device_id", "default")
+        set(value) = putString("preferred_output_device_id", value.ifBlank { "default" })
+
+    var preferredInputDeviceId: String
+        get() = getString("preferred_input_device_id", "default")
+        set(value) = putString("preferred_input_device_id", value.ifBlank { "default" })
+
+    var overlayShowOriginal: Boolean
+        get() = getBoolean("overlay_show_original", true)
+        set(value) = putBoolean("overlay_show_original", value)
+
+    var overlayFontSizeSp: Float
+        get() = getFloat("overlay_font_size_sp", 20f).coerceIn(14f, 34f)
+        set(value) = putFloat("overlay_font_size_sp", value.coerceIn(14f, 34f))
+
+    var overlayClickThrough: Boolean
+        get() = getBoolean("overlay_click_through", false)
+        set(value) = putBoolean("overlay_click_through", value)
+}

@@ -1,0 +1,140 @@
+package com.cohere.transcribe.desktop.platform
+
+import ai.onnxruntime.OrtEnvironment
+import ai.onnxruntime.OrtProvider
+import java.io.File
+import java.util.Locale
+
+enum class DesktopOs(val displayNameZh: String) {
+    WINDOWS("Windows"),
+    MACOS("macOS"),
+    LINUX("Linux")
+}
+
+object DesktopPlatform {
+    val currentOs: DesktopOs by lazy {
+        val osName = System.getProperty("os.name").orEmpty().lowercase(Locale.ROOT)
+        when {
+            osName.contains("win") -> DesktopOs.WINDOWS
+            osName.contains("mac") || osName.contains("darwin") -> DesktopOs.MACOS
+            else -> DesktopOs.LINUX
+        }
+    }
+
+    val osArch: String by lazy {
+        System.getProperty("os.arch").orEmpty().lowercase(Locale.ROOT)
+    }
+
+    val cpuCores: Int by lazy {
+        Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+    }
+
+    val currentPid: Long by lazy {
+        runCatching { ProcessHandle.current().pid() }.getOrDefault(-1L)
+    }
+
+    val availableOrtProviders: Set<OrtProvider> by lazy {
+        runCatching { OrtEnvironment.getAvailableProviders().toSet() }.getOrDefault(setOf(OrtProvider.CPU))
+    }
+
+    val appDataDir: File by lazy {
+        val home = System.getProperty("user.home").orEmpty()
+        val dir = when (currentOs) {
+            DesktopOs.WINDOWS -> {
+                val localAppData = System.getenv("LOCALAPPDATA")?.takeIf { it.isNotBlank() }
+                    ?: "$home\\AppData\\Local"
+                File(localAppData, "CohereTranscribe2")
+            }
+            DesktopOs.MACOS -> File(home, "Library/Application Support/CohereTranscribe2")
+            DesktopOs.LINUX -> {
+                val xdg = System.getenv("XDG_DATA_HOME")?.takeIf { it.isNotBlank() }
+                    ?: "$home/.local/share"
+                File(xdg, "CohereTranscribe2")
+            }
+        }
+        dir.apply { mkdirs() }
+    }
+
+    fun modelsRootDir(): File = File(appDataDir, "models").apply { mkdirs() }
+    fun vadDir(): File = File(appDataDir, "vad").apply { mkdirs() }
+
+    /**
+     * Locates the platform native audio helper binary (`cohere-win-audio.exe` or `cohere-mac-audio`).
+     * Checks `COHERE_HELPER_PATH` env var, next to running JAR, working dir, and repo dev locations.
+     */
+    fun locateNativeAudioHelper(): File? {
+        val helperName = when (currentOs) {
+            DesktopOs.WINDOWS -> "cohere-win-audio.exe"
+            DesktopOs.MACOS -> "cohere-mac-audio"
+            DesktopOs.LINUX -> return null
+        }
+
+        val envOverride = System.getenv("COHERE_HELPER_PATH")?.takeIf { it.isNotBlank() }
+        if (envOverride != null) {
+            val f = File(envOverride)
+            if (f.isFile) {
+                if (currentOs != DesktopOs.WINDOWS && !f.canExecute()) {
+                    runCatching { f.setExecutable(true) }
+                }
+                if (currentOs == DesktopOs.WINDOWS || f.canExecute()) {
+                    return f
+                }
+            }
+        }
+
+        val appResDir = System.getProperty("compose.application.resources.dir")
+            ?.takeIf { it.isNotBlank() }
+            ?.let(::File)
+
+        val jarDir = runCatching {
+            val uri = DesktopPlatform::class.java.protectionDomain?.codeSource?.location?.toURI()
+            if (uri != null) File(uri).let { if (it.isFile) it.parentFile else it } else null
+        }.getOrNull()
+
+        val cwd = File(System.getProperty("user.dir").orEmpty())
+        val subPath = when (currentOs) {
+            DesktopOs.WINDOWS -> "native/windows/$helperName"
+            DesktopOs.MACOS -> "native/macos/CohereMacAudio/.build/release/$helperName"
+            DesktopOs.LINUX -> ""
+        }
+
+        val candidates = listOfNotNull(
+            appResDir?.let { File(it, helperName) },
+            appResDir?.let { File(it, "native/$helperName") },
+            jarDir?.let { File(it, "native/$helperName") },
+            jarDir?.let { File(it, "resources/$helperName") },
+            jarDir?.let { File(it, helperName) },
+            jarDir?.let { File(it.parentFile, "native/$helperName") },
+            jarDir?.let { File(it.parentFile, "Resources/native/$helperName") },
+            File(cwd, "native/$helperName"),
+            File(cwd, helperName),
+            File(cwd, "desktop/$subPath"),
+            File(cwd, subPath)
+        )
+        return candidates.firstOrNull { f ->
+            if (!f.isFile) return@firstOrNull false
+            if (currentOs != DesktopOs.WINDOWS && !f.canExecute()) {
+                runCatching { f.setExecutable(true) }
+            }
+            currentOs == DesktopOs.WINDOWS || f.canExecute()
+        }
+    }
+
+    fun isCommandAvailable(cmd: String): Boolean {
+        val pathEnv = System.getenv("PATH").orEmpty()
+        val exts = if (currentOs == DesktopOs.WINDOWS) listOf(".exe", ".bat", ".cmd", "") else listOf("")
+        return pathEnv.split(File.pathSeparatorChar).any { dir ->
+            if (dir.isBlank()) return@any false
+            exts.any { ext ->
+                val f = File(dir, cmd + ext)
+                f.isFile && (currentOs == DesktopOs.WINDOWS || f.canExecute())
+            }
+        }
+    }
+
+    fun silenceWarningText(): String = when (currentOs) {
+        DesktopOs.WINDOWS -> "無系統內錄訊號（請確認預設播放裝置或 DRM 限制）• 點此切麥克風"
+        DesktopOs.MACOS -> "無系統音訊（請至「系統設定 → 隱私權 → 螢幕與系統音訊錄製」授權）• 點此切麥克風"
+        DesktopOs.LINUX -> "Linux 目前僅支援麥克風與影音檔轉錄 • 點此切麥克風"
+    }
+}

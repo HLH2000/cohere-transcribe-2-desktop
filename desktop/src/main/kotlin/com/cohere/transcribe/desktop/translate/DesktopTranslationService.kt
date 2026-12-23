@@ -1,0 +1,607 @@
+package com.cohere.transcribe.desktop.translate
+
+import com.cohere.transcribe.core.CohereLanguage
+import com.cohere.transcribe.core.GoogleTranslateResponseParser
+import com.cohere.transcribe.core.ScriptLanguageResolver
+import com.cohere.transcribe.core.TraditionalChineseConverter
+import com.cohere.transcribe.desktop.platform.DesktopOs
+import com.cohere.transcribe.desktop.platform.DesktopPlatform
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.BufferedWriter
+import java.io.Closeable
+import java.io.IOException
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+
+enum class TargetLanguage(
+    val code: String,
+    val displayNameZh: String,
+    val appleCode: String
+) {
+    ZH_TW("zh-TW", "繁體中文 (台灣)", "zh-Hant"),
+    ZH_CN("zh-CN", "簡體中文", "zh-Hans"),
+    EN("en", "英文", "en"),
+    JA("ja", "日文", "ja"),
+    KO("ko", "韓文", "ko"),
+    FR("fr", "法文", "fr"),
+    DE("de", "德文", "de"),
+    ES("es", "西班牙文", "es"),
+    IT("it", "義大利文", "it"),
+    PT("pt", "葡萄牙文", "pt"),
+    NL("nl", "荷蘭文", "nl"),
+    PL("pl", "波蘭文", "pl"),
+    EL("el", "希臘文", "el"),
+    VI("vi", "越南文", "vi"),
+    AR("ar", "阿拉伯文", "ar");
+
+    fun toCohereLanguage(): CohereLanguage = when (this) {
+        ZH_TW, ZH_CN -> CohereLanguage.ZH
+        EN -> CohereLanguage.EN
+        JA -> CohereLanguage.JA
+        KO -> CohereLanguage.KO
+        FR -> CohereLanguage.FR
+        DE -> CohereLanguage.DE
+        ES -> CohereLanguage.ES
+        IT -> CohereLanguage.IT
+        PT -> CohereLanguage.PT
+        NL -> CohereLanguage.NL
+        PL -> CohereLanguage.PL
+        EL -> CohereLanguage.EL
+        VI -> CohereLanguage.VI
+        AR -> CohereLanguage.AR
+    }
+
+    companion object {
+        fun fromCode(code: String): TargetLanguage {
+            return entries.firstOrNull { it.code.equals(code, ignoreCase = true) } ?: ZH_TW
+        }
+    }
+}
+
+enum class DesktopTranslatorBackend(
+    val id: String,
+    val displayNameZh: String
+) {
+    GOOGLE_DIRECT("google_direct", "Google 智慧直譯（低延遲線上，推薦）"),
+    APPLE_OFFLINE("apple_offline", "Apple 原生離線翻譯（macOS 26+，免網路）"),
+    CUSTOM_API("custom_api", "自訂 API / 本機 Ollama / LM Studio");
+
+    companion object {
+        fun fromId(id: String): DesktopTranslatorBackend {
+            return entries.firstOrNull { it.id == id } ?: GOOGLE_DIRECT
+        }
+
+        fun listForHost(): List<DesktopTranslatorBackend> {
+            return if (DesktopPlatform.currentOs == DesktopOs.MACOS) {
+                entries.toList()
+            } else {
+                listOf(GOOGLE_DIRECT, CUSTOM_API)
+            }
+        }
+    }
+}
+
+data class TranslationOutput(
+    val translatedText: String,
+    val detectedSourceLanguageCode: String,
+    val usedBackendLabel: String,
+    val detectedConfidence: Float = 1.0f,
+    val statusNotice: String? = null
+)
+
+object OpenCcResourceLoader {
+    @Volatile
+    private var cached: TraditionalChineseConverter? = null
+
+    fun getConverter(): TraditionalChineseConverter {
+        cached?.let { return it }
+        synchronized(this) {
+            cached?.let { return it }
+            val cl = OpenCcResourceLoader::class.java.classLoader
+            val stChars = cl.getResourceAsStream("opencc/STCharacters.txt")
+                ?: error("Missing classpath resource opencc/STCharacters.txt")
+            val stPhrases = cl.getResourceAsStream("opencc/STPhrases.txt")
+                ?: error("Missing classpath resource opencc/STPhrases.txt")
+            val twVar = cl.getResourceAsStream("opencc/TWVariants.txt")
+            val twPhr = cl.getResourceAsStream("opencc/TWPhrases.txt")
+            val conv = try {
+                TraditionalChineseConverter.fromOpenCcStreams(
+                    stCharacters = stChars,
+                    stPhrases = stPhrases,
+                    twVariants = twVar,
+                    twPhrases = twPhr
+                )
+            } finally {
+                runCatching { stChars.close() }
+                runCatching { stPhrases.close() }
+                runCatching { twVar?.close() }
+                runCatching { twPhr?.close() }
+            }
+            cached = conv
+            return conv
+        }
+    }
+
+    fun toTraditional(text: String): String = getConverter().convert(text)
+}
+
+class DesktopGoogleDirectTranslator {
+    private val baseClient = OkHttpClient.Builder()
+        .connectTimeout(2_000L, TimeUnit.MILLISECONDS)
+        .readTimeout(2_800L, TimeUnit.MILLISECONDS)
+        .callTimeout(3_500L, TimeUnit.MILLISECONDS)
+        .build()
+
+    private val interimClient = baseClient.newBuilder()
+        .callTimeout(1_800L, TimeUnit.MILLISECONDS)
+        .build()
+
+    private val cacheLock = Any()
+    private val lruCache = object : LinkedHashMap<Triple<String, String, String>, TranslationOutput>(
+        MAX_CACHE_ENTRIES, 0.75f, true
+    ) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<Triple<String, String, String>, TranslationOutput>?
+        ): Boolean = size > MAX_CACHE_ENTRIES
+    }
+
+    private val cooldownUntilMs = AtomicLong(0L)
+
+    fun isInCooldown(): Boolean = System.currentTimeMillis() < cooldownUntilMs.get()
+
+    suspend fun translate(
+        text: String,
+        sourceCodeHint: String,
+        targetLanguage: TargetLanguage,
+        isInterim: Boolean = false
+    ): TranslationOutput = withContext(Dispatchers.IO) {
+        val cleanText = text.trim()
+        if (cleanText.isEmpty()) {
+            return@withContext TranslationOutput("", sourceCodeHint, "Google 線上直譯", 0f)
+        }
+
+        val initialSl = normalizeSlParam(sourceCodeHint)
+        val cacheKey = Triple(cleanText, initialSl, targetLanguage.code)
+        synchronized(cacheLock) {
+            lruCache[cacheKey]?.let { return@withContext it }
+        }
+
+        val client = if (isInterim) interimClient else baseClient
+        val normalizedText = ScriptLanguageResolver.normalizeForTranslation(cleanText)
+
+        var usedSl = initialSl
+        var result = try {
+            executeChunked(client, normalizedText, usedSl, targetLanguage)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: IOException) {
+            tripCooldown(IO_COOLDOWN_MS)
+            throw e
+        }
+
+        if (
+            usedSl != "auto" &&
+            ScriptLanguageResolver.looksUntranslated(cleanText, result.first, usedSl, targetLanguage.code)
+        ) {
+            usedSl = "auto"
+            val retryResult = try {
+                executeChunked(client, normalizedText, usedSl, targetLanguage)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: IOException) {
+                tripCooldown(IO_COOLDOWN_MS)
+                throw e
+            }
+            if (retryResult.first.isNotBlank()) {
+                result = retryResult
+            }
+        }
+
+        val translatedText = result.first.trim()
+        val detectedSource = normalizeDetectedSource(result.second, usedSl)
+        if (
+            translatedText.isBlank() ||
+            ScriptLanguageResolver.countLeakedSourceScriptChars(cleanText, translatedText, targetLanguage.code) > 0
+        ) {
+            throw IllegalStateException("Google 線上直譯結果不完整或未翻譯（$detectedSource → ${targetLanguage.code}）")
+        }
+
+        cooldownUntilMs.set(0L)
+        val output = TranslationOutput(
+            translatedText = translatedText,
+            detectedSourceLanguageCode = detectedSource,
+            usedBackendLabel = "Google 線上直譯",
+            detectedConfidence = if (detectedSource != "auto") 0.95f else 0.7f
+        )
+        synchronized(cacheLock) {
+            lruCache[cacheKey] = output
+            if (usedSl != initialSl) {
+                lruCache[Triple(cleanText, usedSl, targetLanguage.code)] = output
+            }
+        }
+        output
+    }
+
+    private fun executeChunked(
+        client: OkHttpClient,
+        text: String,
+        slParam: String,
+        targetLanguage: TargetLanguage
+    ): Pair<String, String?> {
+        val chunks = ScriptLanguageResolver.splitForHttpChunks(text, MAX_CHUNK_CHARS)
+        val combined = StringBuilder(text.length)
+        var detected: String? = null
+        for (chunk in chunks) {
+            if (chunk.isEmpty()) continue
+            val url = "https://translate.googleapis.com/translate_a/single".toHttpUrl().newBuilder()
+                .addQueryParameter("client", "gtx")
+                .addQueryParameter("sl", slParam)
+                .addQueryParameter("tl", targetLanguage.code)
+                .addQueryParameter("dt", "t")
+                .addQueryParameter("q", chunk)
+                .build()
+            val req = Request.Builder().url(url).get().build()
+            client.newCall(req).execute().use { resp ->
+                if (resp.code == 429 || resp.code == 403) {
+                    tripCooldown(RATE_LIMIT_COOLDOWN_MS)
+                    throw IllegalStateException("Google 線上直譯受限 (HTTP ${resp.code})")
+                }
+                if (!resp.isSuccessful) {
+                    if (resp.code >= 500) tripCooldown(IO_COOLDOWN_MS)
+                    throw IllegalStateException("Google 線上直譯錯誤 (HTTP ${resp.code})")
+                }
+                val parsed = GoogleTranslateResponseParser.parse(resp.body?.string().orEmpty())
+                combined.append(parsed.translatedText)
+                if (detected.isNullOrBlank() && !parsed.detectedSourceLanguage.isNullOrBlank()) {
+                    detected = parsed.detectedSourceLanguage
+                }
+            }
+        }
+        return combined.toString() to detected
+    }
+
+    private fun tripCooldown(durationMs: Long) {
+        val target = System.currentTimeMillis() + durationMs
+        cooldownUntilMs.accumulateAndGet(target) { prev, next -> maxOf(prev, next) }
+    }
+
+    companion object {
+        private const val MAX_CACHE_ENTRIES = 256
+        private const val MAX_CHUNK_CHARS = 280
+        private const val RATE_LIMIT_COOLDOWN_MS = 30_000L
+        private const val IO_COOLDOWN_MS = 6_000L
+
+        internal fun normalizeSlParam(code: String): String {
+            val c = code.trim().lowercase()
+            if (c.isEmpty() || c == "auto" || c == "und") return "auto"
+            return when (c.substringBefore('-')) {
+                "zh", "cmn" -> "zh-CN"
+                else -> c.substringBefore('-')
+            }
+        }
+
+        internal fun normalizeDetectedSource(raw: String?, fallback: String): String {
+            val candidate = raw?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+                ?: fallback.trim().lowercase()
+            if (candidate.isEmpty() || candidate == "und") return "auto"
+            return when (candidate) {
+                "zh-cn", "zh-tw", "zh-hans", "zh-hant", "cmn" -> "zh"
+                else -> candidate.substringBefore('-')
+            }
+        }
+    }
+}
+
+class DesktopCustomApiTranslator {
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
+        .build()
+
+    suspend fun translate(
+        text: String,
+        sourceLanguage: CohereLanguage,
+        targetLanguage: TargetLanguage,
+        endpointUrl: String,
+        apiKey: String,
+        modelName: String
+    ): TranslationOutput = withContext(Dispatchers.IO) {
+        val url = endpointUrl.trim()
+        require(url.startsWith("http://") || url.startsWith("https://")) {
+            "請在設定中填入有效的 API Endpoint URL"
+        }
+        val messages = JSONArray().apply {
+            put(
+                JSONObject()
+                    .put("role", "system")
+                    .put(
+                        "content",
+                        "You are a professional translator. Translate the user's text faithfully into ${targetLanguage.displayNameZh} (${targetLanguage.code}). Output ONLY the translated text without explanations."
+                    )
+            )
+            put(JSONObject().put("role", "user").put("content", text))
+        }
+        val payload = JSONObject()
+            .put("model", modelName.trim().ifBlank { "gpt-4o-mini" })
+            .put("messages", messages)
+            .put("temperature", 0.1)
+
+        val reqBuilder = Request.Builder()
+            .url(url)
+            .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+        if (apiKey.isNotBlank()) {
+            reqBuilder.addHeader("Authorization", "Bearer ${apiKey.trim()}")
+        }
+
+        client.newCall(reqBuilder.build()).execute().use { resp ->
+            val bodyStr = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw IllegalStateException("翻譯 API 錯誤 (HTTP ${resp.code}): ${bodyStr.take(200)}")
+            }
+            val translated = parseOpenAiCompatibleResponse(bodyStr)
+            TranslationOutput(
+                translatedText = translated,
+                detectedSourceLanguageCode = sourceLanguage.code,
+                usedBackendLabel = "API ($modelName)"
+            )
+        }
+    }
+
+    companion object {
+        fun parseOpenAiCompatibleResponse(bodyStr: String): String {
+            val json = JSONObject(bodyStr)
+            return json.optJSONArray("choices")
+                ?.optJSONObject(0)
+                ?.optJSONObject("message")
+                ?.optString("content")
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: json.optJSONObject("message")
+                    ?.optJSONArray("content")
+                    ?.optJSONObject(0)
+                    ?.optString("text")
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                ?: json.optJSONObject("message")
+                    ?.optString("content")
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                ?: throw IllegalStateException("無法解析翻譯 API 回傳內容")
+        }
+    }
+}
+
+/**
+ * Manages optional `cohere-mac-audio --translate-daemon` subprocess for macOS 26+ offline
+ * `TranslationSession`. Gracefully reports unsupported on older macOS / non-Apple hosts.
+ */
+class AppleOfflineTranslatorBridge : Closeable {
+    private val lock = Any()
+    private val seq = AtomicLong(1L)
+    private var process: Process? = null
+    private var writer: BufferedWriter? = null
+    private var reader: BufferedReader? = null
+    private var supported: Boolean? = null
+
+    suspend fun translate(
+        text: String,
+        sourceCode: String,
+        targetLanguage: TargetLanguage
+    ): TranslationOutput = withContext(Dispatchers.IO) {
+        synchronized(lock) {
+            if (DesktopPlatform.currentOs != DesktopOs.MACOS) {
+                throw UnsupportedOperationException("Apple 原生離線翻譯僅支援 macOS 26+")
+            }
+            ensureStarted()
+            if (supported != true) {
+                throw UnsupportedOperationException("此 macOS 版本不支援無 UI Apple TranslationSession（需 macOS 26+）")
+            }
+            val w = writer ?: throw IllegalStateException("Apple 翻譯背景行程未就緒")
+            val r = reader ?: throw IllegalStateException("Apple 翻譯背景行程輸出中斷")
+            val id = seq.getAndIncrement()
+            val req = JSONObject()
+                .put("id", id)
+                .put("text", text)
+                .put("source", sourceCode.ifBlank { "en" })
+                .put("target", targetLanguage.appleCode)
+                .toString()
+            w.write(req)
+            w.newLine()
+            w.flush()
+            val line = r.readLine() ?: throw IOException("Apple 翻譯背景行程意外結束")
+            parseDaemonLine(line)
+        }
+    }
+
+    private fun ensureStarted() {
+        if (process?.isAlive == true && supported != null) return
+        close()
+        val helper = DesktopPlatform.locateNativeAudioHelper()
+            ?: throw IllegalStateException("找不到 cohere-mac-audio 工具，請先執行 build-and-run-macos.sh")
+        val proc = ProcessBuilder(helper.absolutePath, "--translate-daemon")
+            .redirectErrorStream(false)
+            .start()
+        val w = BufferedWriter(OutputStreamWriter(proc.outputStream, Charsets.UTF_8))
+        val r = BufferedReader(InputStreamReader(proc.inputStream, Charsets.UTF_8))
+        val readyLine = r.readLine() ?: run {
+            proc.destroyForcibly()
+            throw IllegalStateException("Apple 翻譯工具未回應")
+        }
+        val readyJson = JSONObject(readyLine)
+        process = proc
+        writer = w
+        reader = r
+        supported = readyJson.optBoolean("supported", false)
+    }
+
+    override fun close() {
+        synchronized(lock) {
+            runCatching { writer?.close() }
+            runCatching { reader?.close() }
+            runCatching { process?.destroy() }
+            writer = null
+            reader = null
+            process = null
+            supported = null
+        }
+    }
+
+    companion object {
+        fun parseDaemonLine(line: String): TranslationOutput {
+            val json = JSONObject(line)
+            if (!json.optBoolean("ok", false)) {
+                throw IllegalStateException(json.optString("error", "Apple 離線翻譯失敗"))
+            }
+            val translated = json.optString("text", "").trim()
+            val src = json.optString("source", "auto")
+            return TranslationOutput(
+                translatedText = translated,
+                detectedSourceLanguageCode = src,
+                usedBackendLabel = "Apple 原生離線"
+            )
+        }
+    }
+}
+
+/**
+ * Shared desktop translation router applying the exact v1.6.0 script guards:
+ * - Pure-Chinese OpenCC shortcut (protects Japanese kanji sentences)
+ * - Strong script override
+ * - Decoupled `sl=auto` hint for Latin text under AUTO
+ * - Optional Taiwan Traditional Chinese OpenCC conversion
+ */
+class DesktopTranslationRouter(
+    val googleDirect: DesktopGoogleDirectTranslator = DesktopGoogleDirectTranslator(),
+    val customApi: DesktopCustomApiTranslator = DesktopCustomApiTranslator(),
+    val appleOffline: AppleOfflineTranslatorBridge = AppleOfflineTranslatorBridge()
+) : Closeable {
+
+    data class RouteRequest(
+        val text: String,
+        val sourceLanguage: CohereLanguage,
+        val targetLanguage: TargetLanguage,
+        val backend: DesktopTranslatorBackend,
+        val convertChineseToTraditional: Boolean,
+        val apiEndpoint: String = "",
+        val apiKey: String = "",
+        val apiModel: String = "gpt-4o-mini",
+        val isInterim: Boolean = false,
+        val bypassOnlineCooldown: Boolean = false
+    )
+
+    suspend fun translate(req: RouteRequest): TranslationOutput {
+        val cleanText = req.text.trim()
+        if (cleanText.isEmpty()) {
+            return TranslationOutput("", req.sourceLanguage.code, "", 0f)
+        }
+
+        val targetBase = req.targetLanguage.code.lowercase().substringBefore('-')
+            .let { if (it == "cmn") "zh" else it }
+
+        // OpenCC shortcut ONLY when text is genuinely pure Chinese (never swallows Japanese kanji)
+        if (targetBase == "zh" && ScriptLanguageResolver.isPureChineseCandidate(cleanText, req.sourceLanguage)) {
+            val converted = if (req.targetLanguage == TargetLanguage.ZH_TW && req.convertChineseToTraditional) {
+                OpenCcResourceLoader.toTraditional(cleanText)
+            } else {
+                cleanText
+            }
+            return TranslationOutput(
+                translatedText = converted,
+                detectedSourceLanguageCode = "zh",
+                usedBackendLabel = if (req.targetLanguage == TargetLanguage.ZH_TW && req.convertChineseToTraditional) {
+                    "OpenCC 繁中轉換"
+                } else {
+                    "原語言直出"
+                },
+                detectedConfidence = if (req.sourceLanguage == CohereLanguage.ZH) 1.0f else 0.85f
+            )
+        }
+
+        val strongScript = ScriptLanguageResolver.detectByScript(cleanText)
+        if (strongScript != null && strongScript.code == targetBase) {
+            return TranslationOutput(
+                translatedText = cleanText,
+                detectedSourceLanguageCode = strongScript.code,
+                usedBackendLabel = "原語言直出",
+                detectedConfidence = strongScript.confidence
+            )
+        }
+
+        val slHint = computeGoogleSourceHint(cleanText, req.sourceLanguage, targetBase)
+
+        return when (req.backend) {
+            DesktopTranslatorBackend.CUSTOM_API -> {
+                val out = customApi.translate(
+                    text = cleanText,
+                    sourceLanguage = req.sourceLanguage,
+                    targetLanguage = req.targetLanguage,
+                    endpointUrl = req.apiEndpoint,
+                    apiKey = req.apiKey,
+                    modelName = req.apiModel
+                )
+                postProcessZhTw(out, req)
+            }
+            DesktopTranslatorBackend.APPLE_OFFLINE -> {
+                val srcForApple = if (slHint == "auto") "en" else slHint
+                try {
+                    val out = appleOffline.translate(cleanText, srcForApple, req.targetLanguage)
+                    postProcessZhTw(out, req)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Throwable) {
+                    // Graceful fallback to Google Direct if macOS < 26 or pack not downloaded
+                    val fallback = googleDirect.translate(cleanText, slHint, req.targetLanguage, req.isInterim)
+                    postProcessZhTw(fallback.copy(usedBackendLabel = "${fallback.usedBackendLabel}（Apple 離線備援回退）"), req)
+                }
+            }
+            DesktopTranslatorBackend.GOOGLE_DIRECT -> {
+                if (googleDirect.isInCooldown() && !req.bypassOnlineCooldown) {
+                    throw IllegalStateException("Google 線上直譯冷卻中，請稍後重試或切換至自訂 API / 本機模型")
+                }
+                val out = googleDirect.translate(cleanText, slHint, req.targetLanguage, req.isInterim)
+                postProcessZhTw(out, req)
+            }
+        }
+    }
+
+    private fun postProcessZhTw(out: TranslationOutput, req: RouteRequest): TranslationOutput {
+        return if (req.targetLanguage == TargetLanguage.ZH_TW && req.convertChineseToTraditional) {
+            out.copy(translatedText = OpenCcResourceLoader.toTraditional(out.translatedText))
+        } else {
+            out
+        }
+    }
+
+    override fun close() {
+        appleOffline.close()
+    }
+
+    companion object {
+        fun computeGoogleSourceHint(
+            text: String,
+            configuredSource: CohereLanguage,
+            targetBase: String
+        ): String {
+            val strongScript = ScriptLanguageResolver.detectByScript(text)
+            return when {
+                strongScript != null -> strongScript.code
+                configuredSource == CohereLanguage.AUTO -> "auto"
+                ScriptLanguageResolver.isPureLatinForNonLatinHint(text, configuredSource) -> "auto"
+                configuredSource.code == targetBase && targetBase != "zh" -> "auto"
+                else -> configuredSource.code
+            }
+        }
+    }
+}
