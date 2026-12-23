@@ -63,6 +63,15 @@ jobs:
       - name: Build Windows distributable & MSI installer
         run: ./gradlew -PdesktopOnly=true :desktop:createDistributable :desktop:packageMsi --no-daemon
 
+      - name: Print Windows jpackage logs on failure
+        if: failure()
+        shell: pwsh
+        run: |
+          Get-ChildItem -Path "desktop\build\compose\logs" -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object {
+            Write-Host "=== $($_.FullName) ==="
+            Get-Content $_.FullName
+          }
+
       - name: Verify helper and package Windows deliverables
         shell: pwsh
         run: |
@@ -159,6 +168,14 @@ jobs:
           rm -rf "$STAGE"
           hdiutil verify CohereTranscribe2-macOS-arm64.dmg
           ls -lh CohereTranscribe2-macOS-arm64.dmg
+
+      - name: Print macOS jpackage logs on failure
+        if: failure()
+        run: |
+          find desktop/build/compose/logs -type f 2>/dev/null | while read -r f; do
+            echo "=== $f ==="
+            cat "$f"
+          done
 
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v4

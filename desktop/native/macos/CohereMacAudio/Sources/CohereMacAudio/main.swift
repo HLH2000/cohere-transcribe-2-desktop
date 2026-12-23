@@ -1,7 +1,6 @@
 import Darwin
 import Foundation
 
-@main
 struct CohereMacAudioCLI {
     static func main() {
         signal(SIGPIPE, SIG_IGN)
@@ -149,3 +148,5 @@ struct CohereMacAudioCLI {
         FileHandle.standardError.write((usage + "\n").data(using: .utf8)!)
     }
 }
+
+CohereMacAudioCLI.main()

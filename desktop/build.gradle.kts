@@ -110,7 +110,7 @@ compose.desktop {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe, TargetFormat.Dmg)
             packageName = "CohereTranscribe2"
             packageVersion = "1.0.0"
-            description = "Cohere Transcribe 2.0 桌面版即時語音辨識與雙語翻譯字幕"
+            description = "Cohere Transcribe 2.0 Desktop Real-time Speech Recognition and Bilingual Subtitles"
             vendor = "Cohere Transcribe Local"
             appResourcesRootDir.set(project.layout.projectDirectory.dir("appResources"))
             includeAllModules = true

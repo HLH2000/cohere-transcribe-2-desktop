@@ -1,6 +1,6 @@
 import Foundation
 
-#if canImport(Translation)
+#if canImport(Translation) && compiler(>=6.2)
 import Translation
 #endif
 
@@ -9,7 +9,7 @@ import Translation
 /// Writes JSON lines on stdout: `{"id":1,"ok":true,"text":"..."}` or `{"supported":false}`.
 enum AppleTranslationBridge {
     static func runDaemon() async -> Int32 {
-        #if canImport(Translation)
+        #if canImport(Translation) && compiler(>=6.2)
         if #available(macOS 26.0, *) {
             writeJsonLine(["ready": true, "supported": true, "backend": "apple_translation_26"])
             var sessionCache: [String: TranslationSession] = [:]
