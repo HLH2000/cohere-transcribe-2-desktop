@@ -134,6 +134,11 @@ jobs:
             echo "ERROR: Broadcast extension binary unexpectedly large (>5 MB): $EXT_BYTES" >&2
             exit 1
           fi
+          echo "=== Main App Info.plist ==="
+          plutil -p "$APP/Info.plist"
+          echo "=== Broadcast Extension Info.plist ==="
+          plutil -p "$EXT/Info.plist"
+          plutil -extract NSExtension.NSExtensionPointIdentifier raw "$EXT/Info.plist"
           echo "=== Bundled VAD & OpenCC ==="
           ls -lh "$APP/silero_vad.onnx" "$APP/STCharacters.txt" "$APP/STPhrases.txt" "$APP/TWVariants.txt" "$APP/TWPhrases.txt"
 

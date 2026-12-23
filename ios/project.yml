@@ -36,10 +36,10 @@ targets:
         buildPhase: resources
       - path: Resources/opencc/TWPhrases.txt
         buildPhase: resources
-    info:
-      path: Resources/Info.plist
     settings:
       base:
+        INFOPLIST_FILE: Resources/Info.plist
+        GENERATE_INFOPLIST_FILE: "NO"
         PRODUCT_BUNDLE_IDENTIFIER: com.cohere.transcribe.ios
         PRODUCT_NAME: CohereTranscribeIOS
         SWIFT_OBJC_BRIDGING_HEADER: Sources/OrtBridge/CohereTranscribeIOS-Bridging-Header.h
@@ -96,10 +96,10 @@ targets:
         excludes:
           - Info.plist
       - path: Sources/Core/BroadcastPcmProtocol.swift
-    info:
-      path: Sources/BroadcastExtension/Info.plist
     settings:
       base:
+        INFOPLIST_FILE: Sources/BroadcastExtension/Info.plist
+        GENERATE_INFOPLIST_FILE: "NO"
         PRODUCT_BUNDLE_IDENTIFIER: com.cohere.transcribe.ios.broadcast
         PRODUCT_NAME: CohereBroadcastExtension
         APPLICATION_EXTENSION_API_ONLY: "YES"
