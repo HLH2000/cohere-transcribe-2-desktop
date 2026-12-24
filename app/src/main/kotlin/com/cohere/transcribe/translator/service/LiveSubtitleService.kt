@@ -617,6 +617,15 @@ class LiveSubtitleService : Service() {
             var txError: String? = null
 
             if (hub.prefs.autoTranslate && !stopFlag.get()) {
+                // Show recognized original immediately; translation fills in when ready
+                hub.updateLiveOverlayState {
+                    it.copy(
+                        interimOriginal = pending.displayTranscript,
+                        interimTranslated = "",
+                        statusText = "翻譯中..."
+                    )
+                }
+                overlay?.update(hub.liveOverlayState.value)
                 val txStartNs = System.nanoTime()
                 try {
                     val out = hub.translateText(
