@@ -688,25 +688,10 @@ class MlKitOfflineTranslator(private val context: Context) {
  */
 class GoogleDirectTranslator {
     private val baseClient = OkHttpClient.Builder()
-        .connectTimeout(1_500L, TimeUnit.MILLISECONDS)
-        .readTimeout(2_200L, TimeUnit.MILLISECONDS)
-        .callTimeout(2_600L, TimeUnit.MILLISECONDS)
-        .connectionPool(okhttp3.ConnectionPool(4, 5, TimeUnit.MINUTES))
-        .retryOnConnectionFailure(true)
+        .connectTimeout(2_000L, TimeUnit.MILLISECONDS)
+        .readTimeout(2_800L, TimeUnit.MILLISECONDS)
+        .callTimeout(3_500L, TimeUnit.MILLISECONDS)
         .build()
-
-    /** Opens TLS/HTTP2 connection ahead of the first subtitle so it doesn't pay handshake latency. */
-    fun prewarm() {
-        Thread {
-            try {
-                val url = "https://translate.googleapis.com/translate_a/single".toHttpUrl().newBuilder()
-                    .addQueryParameter("client", "gtx").addQueryParameter("sl", "en")
-                    .addQueryParameter("tl", "zh-TW").addQueryParameter("dt", "t")
-                    .addQueryParameter("q", "hi").build()
-                baseClient.newCall(Request.Builder().url(url).get().build()).execute().close()
-            } catch (_: Throwable) { }
-        }.start()
-    }
 
     private val interimClient = baseClient.newBuilder()
         .callTimeout(1_800L, TimeUnit.MILLISECONDS)
@@ -875,7 +860,7 @@ class GoogleDirectTranslator {
         private const val MAX_CACHE_ENTRIES = 256
         private const val MAX_CHUNK_CHARS = 280
         private const val RATE_LIMIT_COOLDOWN_MS = 30_000L
-        private const val IO_COOLDOWN_MS = 2_500L
+        private const val IO_COOLDOWN_MS = 6_000L
     }
 }
 

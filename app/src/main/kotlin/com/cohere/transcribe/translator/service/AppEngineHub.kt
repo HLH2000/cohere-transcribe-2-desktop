@@ -112,7 +112,7 @@ class AppEngineHub(context: Context) {
     val prefs = AppPreferences(appContext)
     val historyRepo = HistoryRepository(appContext)
     val mlKitTranslator = MlKitOfflineTranslator(appContext)
-    val googleDirectTranslator = GoogleDirectTranslator().also { it.prewarm() }
+    val googleDirectTranslator = GoogleDirectTranslator()
     val customApiTranslator = CustomApiTranslator()
 
     private val engineMutex = Mutex()
