@@ -56,6 +56,7 @@ object DesktopPlatform {
     }
 
     fun modelsRootDir(): File = File(appDataDir, "models").apply { mkdirs() }
+    fun translationModelsRootDir(): File = File(appDataDir, "translation-models").apply { mkdirs() }
     fun vadDir(): File = File(appDataDir, "vad").apply { mkdirs() }
 
     /**

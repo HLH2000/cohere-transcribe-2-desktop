@@ -109,7 +109,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe, TargetFormat.Dmg)
             packageName = "CohereTranscribe2"
-            packageVersion = "1.0.0"
+            packageVersion = "1.1.0"
             description = "Cohere Transcribe 2.0 Desktop Real-time Speech Recognition and Bilingual Subtitles"
             vendor = "Cohere Transcribe Local"
             appResourcesRootDir.set(project.layout.projectDirectory.dir("appResources"))
@@ -161,7 +161,7 @@ tasks.register<Jar>("packageWindowsFatJar") {
         attributes(
             "Main-Class" to "com.cohere.transcribe.desktop.MainKt",
             "Implementation-Title" to "Cohere Transcribe 2.0 Desktop (Windows x64)",
-            "Implementation-Version" to "1.0.0"
+            "Implementation-Version" to "1.1.0"
         )
     }
 
@@ -202,7 +202,7 @@ tasks.register<Jar>("packageMacOsArm64FatJar") {
         attributes(
             "Main-Class" to "com.cohere.transcribe.desktop.MainKt",
             "Implementation-Title" to "Cohere Transcribe 2.0 Desktop (macOS arm64)",
-            "Implementation-Version" to "1.0.0"
+            "Implementation-Version" to "1.1.0"
         )
     }
 

@@ -323,8 +323,9 @@ class DesktopLiveController(
     private suspend fun processInterimSnapshot(snapshot: SegmenterEvent.InterimSnapshot) {
         if (stopFlag.get() || isPaused.get() || !finalChannel.isEmpty) return
         val (configuredSource, effectiveSource) = resolveEffectiveSource()
+        val backend = hub.prefs.translatorBackend
         val canTranslate = hub.prefs.autoTranslate &&
-            hub.prefs.translatorBackend != DesktopTranslatorBackend.CUSTOM_API
+            (backend == DesktopTranslatorBackend.GOOGLE_DIRECT || backend == DesktopTranslatorBackend.APPLE_OFFLINE)
         val res = hub.transcribeAndTranslateDirect(
             samples = snapshot.samples,
             sourceLanguage = effectiveSource,
@@ -403,6 +404,14 @@ class DesktopLiveController(
             var txError: String? = null
 
             if (hub.prefs.autoTranslate && !stopFlag.get()) {
+                // Display recognized original transcript immediately while online/local translation runs
+                hub.updateLiveOverlayState {
+                    it.copy(
+                        interimOriginal = pending.displayTranscript,
+                        interimTranslated = "",
+                        statusText = "翻譯中..."
+                    )
+                }
                 val txStartNs = System.nanoTime()
                 try {
                     val out = hub.translateText(

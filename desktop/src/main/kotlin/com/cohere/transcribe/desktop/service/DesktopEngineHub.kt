@@ -24,6 +24,10 @@ import com.cohere.transcribe.desktop.model.LiveCaptureSource
 import com.cohere.transcribe.desktop.model.ModeLatencyStats
 import com.cohere.transcribe.desktop.platform.DesktopPlatform
 import com.cohere.transcribe.desktop.translate.DesktopTranslationRouter
+import com.cohere.transcribe.desktop.translate.LocalMtEngineSnapshot
+import com.cohere.transcribe.desktop.translate.LocalOnnxTranslationEngine
+import com.cohere.transcribe.desktop.translate.LocalTranslationModelDownloadManager
+import com.cohere.transcribe.desktop.translate.LocalTranslationModelVariant
 import com.cohere.transcribe.desktop.translate.OpenCcResourceLoader
 import com.cohere.transcribe.desktop.translate.TargetLanguage
 import com.cohere.transcribe.desktop.translate.TranslationOutput
@@ -109,6 +113,7 @@ class DesktopEngineHub(
     val prefs: DesktopPreferences = DesktopPreferences(),
     val historyRepo: DesktopHistoryRepository = DesktopHistoryRepository(),
     val downloadManager: DesktopModelDownloadManager = DesktopModelDownloadManager(),
+    val translationDownloadManager: LocalTranslationModelDownloadManager = LocalTranslationModelDownloadManager(),
     val translationRouter: DesktopTranslationRouter = DesktopTranslationRouter()
 ) : Closeable {
     private val engineMutex = Mutex()
@@ -124,6 +129,9 @@ class DesktopEngineHub(
 
     private val _engineSnapshot = MutableStateFlow(EngineSessionSnapshot())
     val engineSnapshot: StateFlow<EngineSessionSnapshot> = _engineSnapshot.asStateFlow()
+
+    val localMtSnapshot: StateFlow<LocalMtEngineSnapshot>
+        get() = translationRouter.localOnnx.snapshot
 
     private val _liveOverlayState = MutableStateFlow(LiveOverlayState(captureSource = prefs.liveCaptureSource))
     val liveOverlayState: StateFlow<LiveOverlayState> = _liveOverlayState.asStateFlow()
@@ -374,6 +382,25 @@ class DesktopEngineHub(
         }
     }
 
+    suspend fun loadTranslationModel(
+        variant: LocalTranslationModelVariant = prefs.selectedTranslationModelVariant,
+        threads: Int = prefs.numThreads
+    ): Result<LocalOnnxTranslationEngine> {
+        val result = translationRouter.localOnnx.loadModel(
+            variant = variant,
+            numThreads = threads,
+            customDirOverride = prefs.customTranslationModelDir
+        )
+        if (result.isSuccess) {
+            prefs.selectedTranslationModelVariant = variant
+        }
+        return result
+    }
+
+    suspend fun unloadTranslationModel() {
+        translationRouter.localOnnx.unloadModel()
+    }
+
     suspend fun translateText(
         text: String,
         sourceLanguage: CohereLanguage,
@@ -388,6 +415,8 @@ class DesktopEngineHub(
                 targetLanguage = targetLanguage,
                 backend = prefs.translatorBackend,
                 convertChineseToTraditional = prefs.convertChineseToTraditional,
+                localLlmEndpoint = prefs.localLlmEndpoint,
+                localLlmModel = prefs.localLlmModel,
                 apiEndpoint = prefs.apiEndpoint,
                 apiKey = prefs.apiKey,
                 apiModel = prefs.apiModel,

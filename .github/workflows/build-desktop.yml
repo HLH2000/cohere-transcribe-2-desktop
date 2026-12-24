@@ -89,8 +89,8 @@ jobs:
             Write-Error "No MSI produced"
             exit 1
           }
-          Copy-Item $msi.FullName "CohereTranscribe2-1.0.0.msi" -Force
-          Get-Item "CohereTranscribe2-Windows-x64-Portable.zip", "CohereTranscribe2-1.0.0.msi" | Format-Table Name, Length
+          Copy-Item $msi.FullName "CohereTranscribe2-1.1.0.msi" -Force
+          Get-Item "CohereTranscribe2-Windows-x64-Portable.zip", "CohereTranscribe2-1.1.0.msi" | Format-Table Name, Length
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
@@ -98,7 +98,7 @@ jobs:
           name: cohere-transcribe-windows-x64
           path: |
             CohereTranscribe2-Windows-x64-Portable.zip
-            CohereTranscribe2-1.0.0.msi
+            CohereTranscribe2-1.1.0.msi
 
   build-macos:
     name: macOS Apple Silicon (DMG)
@@ -184,7 +184,7 @@ jobs:
           path: CohereTranscribe2-macOS-arm64.dmg
 
   publish-release:
-    name: Publish GitHub Release v1.0.0
+    name: Publish GitHub Release v1.1.0
     needs: [ build-windows, build-macos ]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
@@ -199,34 +199,35 @@ jobs:
         run: |
           cd release-assets
           ls -lh
-          sha256sum CohereTranscribe2-macOS-arm64.dmg CohereTranscribe2-1.0.0.msi CohereTranscribe2-Windows-x64-Portable.zip > SHA256SUMS.txt
+          sha256sum CohereTranscribe2-macOS-arm64.dmg CohereTranscribe2-1.1.0.msi CohereTranscribe2-Windows-x64-Portable.zip > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Create or update GitHub Release v1.0.0
+      - name: Create or update GitHub Release v1.1.0
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd release-assets
-          if gh release view v1.0.0 --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload v1.0.0 \
+          if gh release view v1.1.0 --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload v1.1.0 \
               CohereTranscribe2-macOS-arm64.dmg \
-              CohereTranscribe2-1.0.0.msi \
+              CohereTranscribe2-1.1.0.msi \
               CohereTranscribe2-Windows-x64-Portable.zip \
               SHA256SUMS.txt \
               --repo "${{ github.repository }}" \
               --clobber
           else
-            gh release create v1.0.0 \
+            gh release create v1.1.0 \
               CohereTranscribe2-macOS-arm64.dmg \
-              CohereTranscribe2-1.0.0.msi \
+              CohereTranscribe2-1.1.0.msi \
               CohereTranscribe2-Windows-x64-Portable.zip \
               SHA256SUMS.txt \
               --repo "${{ github.repository }}" \
-              --title "Cohere Transcribe 2.0 Desktop v1.0.0 (macOS Apple Silicon + Windows x64)" \
-              --notes "雲端虛擬 macOS (macos-15 Apple Silicon) 與 Windows (windows-latest x64) 實機編譯打包版本，內含免裝 Java 的完整執行環境與原生系統音訊擷取工具。
+              --title "Cohere Transcribe 2.0 Desktop v1.1.0 (Local Offline ONNX + Ollama/LM Studio + Windows & macOS)" \
+              --notes "Desktop v1.1.0 新增完整本機離線翻譯與一鍵本機 LLM 串接，並移除 Google 線上直譯硬性冷卻阻斷：
 
-          - **CohereTranscribe2-macOS-arm64.dmg**：macOS Apple Silicon 安裝映像檔（內含 Swift Core Audio Process Tap / ScreenCaptureKit / AVAssetReader 工具與 ad-hoc 簽章 .app）。
-          - **CohereTranscribe2-1.0.0.msi**：Windows x64 安裝檔（內含 MSVC 編譯 WASAPI Loopback / Media Foundation 工具）。
-          - **CohereTranscribe2-Windows-x64-Portable.zip**：Windows x64 攜帶免安裝版。
-          - **SHA256SUMS.txt**：各檔案校驗碼。"
+          - **內建本機離線翻譯引擎（免網路、免安裝外部軟體）**：App 內可直接下載載入 Meta NLLB-200 Distilled 600M INT8（高精準推薦，約 870 MB）或 M2M100 418M INT8（極速輕量，約 610 MB），完整支援全部 15 種目標語言離線互譯與 OpenCC 台灣繁中詞彙轉換。
+          - **本機 Ollama / LM Studio 一鍵自動偵測**：自動掃描 127.0.0.1:11434 (Ollama) 與 127.0.0.1:1234 (LM Studio) 已安裝模型、支援一鍵選用並自動過濾 <think> 推理標籤。
+          - **智慧直譯 + 本機離線自動備援**：移除 Google 直譯冷卻卡頓、辨識完成即先顯示原文，且當網路異常或受限時自動無縫切換至已載入的本機離線模型。
+          - **CohereTranscribe2-1.1.0.msi / CohereTranscribe2-Windows-x64-Portable.zip**：Windows x64 安裝版與免安裝版。
+          - **CohereTranscribe2-macOS-arm64.dmg**：macOS Apple Silicon 安裝映像檔。"
           fi

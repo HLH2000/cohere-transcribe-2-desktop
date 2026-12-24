@@ -7,6 +7,8 @@ import com.cohere.transcribe.desktop.model.DesktopModelVariant
 import com.cohere.transcribe.desktop.model.LiveCaptureSource
 import com.cohere.transcribe.desktop.platform.DesktopPlatform
 import com.cohere.transcribe.desktop.translate.DesktopTranslatorBackend
+import com.cohere.transcribe.desktop.translate.LocalLlmServiceDetector
+import com.cohere.transcribe.desktop.translate.LocalTranslationModelVariant
 import com.cohere.transcribe.desktop.translate.TargetLanguage
 import org.json.JSONObject
 import java.io.File
@@ -130,6 +132,24 @@ class DesktopPreferences(
     var apiModel: String
         get() = getString("api_model", "gpt-4o-mini")
         set(value) = putString("api_model", value)
+
+    var selectedTranslationModelVariant: LocalTranslationModelVariant
+        get() = LocalTranslationModelVariant.fromId(
+            getString("translation_model_variant", LocalTranslationModelVariant.NLLB_200_DISTILLED_600M_INT8.id)
+        )
+        set(value) = putString("translation_model_variant", value.id)
+
+    var customTranslationModelDir: String
+        get() = getString("custom_translation_model_dir", "")
+        set(value) = putString("custom_translation_model_dir", value)
+
+    var localLlmEndpoint: String
+        get() = getString("local_llm_endpoint", LocalLlmServiceDetector.OLLAMA_CHAT_URL)
+        set(value) = putString("local_llm_endpoint", value.ifBlank { LocalLlmServiceDetector.OLLAMA_CHAT_URL })
+
+    var localLlmModel: String
+        get() = getString("local_llm_model", "")
+        set(value) = putString("local_llm_model", value)
 
     // Silero VAD v5 & live subtitle settings (v1.6.0 low-latency defaults)
     var vadThreshold: Float

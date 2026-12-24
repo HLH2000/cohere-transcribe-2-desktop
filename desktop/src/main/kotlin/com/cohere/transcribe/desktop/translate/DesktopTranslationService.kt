@@ -72,11 +72,34 @@ enum class TargetLanguage(
 
 enum class DesktopTranslatorBackend(
     val id: String,
-    val displayNameZh: String
+    val displayNameZh: String,
+    val shortBadgeZh: String
 ) {
-    GOOGLE_DIRECT("google_direct", "Google 智慧直譯（低延遲線上，推薦）"),
-    APPLE_OFFLINE("apple_offline", "Apple 原生離線翻譯（macOS 26+，免網路）"),
-    CUSTOM_API("custom_api", "自訂 API / 本機 Ollama / LM Studio");
+    GOOGLE_DIRECT(
+        id = "google_direct",
+        displayNameZh = "智慧直譯（Google 線上直譯 + 本機離線自動備援，推薦）",
+        shortBadgeZh = "智慧直譯"
+    ),
+    LOCAL_ONNX(
+        id = "local_onnx",
+        displayNameZh = "內建本機離線翻譯（NLLB / M2M100 ONNX • 15 語免網路、免裝軟體）",
+        shortBadgeZh = "本機 ONNX 離線"
+    ),
+    LOCAL_LLM(
+        id = "local_llm",
+        displayNameZh = "本機 Ollama / LM Studio（一鍵自動偵測本機 LLM）",
+        shortBadgeZh = "本機 LLM"
+    ),
+    APPLE_OFFLINE(
+        id = "apple_offline",
+        displayNameZh = "Apple 原生離線翻譯（macOS 26+，免網路）",
+        shortBadgeZh = "Apple 離線"
+    ),
+    CUSTOM_API(
+        id = "custom_api",
+        displayNameZh = "自訂遠端 OpenAI 相容 API",
+        shortBadgeZh = "自訂 API"
+    );
 
     companion object {
         fun fromId(id: String): DesktopTranslatorBackend {
@@ -85,9 +108,9 @@ enum class DesktopTranslatorBackend(
 
         fun listForHost(): List<DesktopTranslatorBackend> {
             return if (DesktopPlatform.currentOs == DesktopOs.MACOS) {
-                entries.toList()
+                listOf(GOOGLE_DIRECT, LOCAL_ONNX, LOCAL_LLM, APPLE_OFFLINE, CUSTOM_API)
             } else {
-                listOf(GOOGLE_DIRECT, CUSTOM_API)
+                listOf(GOOGLE_DIRECT, LOCAL_ONNX, LOCAL_LLM, CUSTOM_API)
             }
         }
     }
@@ -307,9 +330,15 @@ class DesktopGoogleDirectTranslator {
 
 class DesktopCustomApiTranslator {
     private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(45, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(35, TimeUnit.SECONDS)
         .build()
+
+    private val cacheLock = Any()
+    private val lruCache = object : LinkedHashMap<String, TranslationOutput>(128, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, TranslationOutput>?): Boolean =
+            size > 128
+    }
 
     suspend fun translate(
         text: String,
@@ -317,25 +346,33 @@ class DesktopCustomApiTranslator {
         targetLanguage: TargetLanguage,
         endpointUrl: String,
         apiKey: String,
-        modelName: String
+        modelName: String,
+        labelPrefix: String = "API"
     ): TranslationOutput = withContext(Dispatchers.IO) {
         val url = endpointUrl.trim()
         require(url.startsWith("http://") || url.startsWith("https://")) {
             "請在設定中填入有效的 API Endpoint URL"
         }
+        val effectiveModel = modelName.trim().ifBlank { "gpt-4o-mini" }
+        val cleanInput = text.trim()
+        val cacheKey = "$url|$effectiveModel|${targetLanguage.code}|$cleanInput"
+        synchronized(cacheLock) {
+            lruCache[cacheKey]?.let { return@withContext it }
+        }
+
         val messages = JSONArray().apply {
             put(
                 JSONObject()
                     .put("role", "system")
                     .put(
                         "content",
-                        "You are a professional translator. Translate the user's text faithfully into ${targetLanguage.displayNameZh} (${targetLanguage.code}). Output ONLY the translated text without explanations."
+                        "You are a real-time subtitle translator. Translate the user's text faithfully and naturally into ${targetLanguage.displayNameZh} (${targetLanguage.code}). Output ONLY the translated text without explanations, notes, or quotes."
                     )
             )
-            put(JSONObject().put("role", "user").put("content", text))
+            put(JSONObject().put("role", "user").put("content", cleanInput))
         }
         val payload = JSONObject()
-            .put("model", modelName.trim().ifBlank { "gpt-4o-mini" })
+            .put("model", effectiveModel)
             .put("messages", messages)
             .put("temperature", 0.1)
 
@@ -352,18 +389,24 @@ class DesktopCustomApiTranslator {
                 throw IllegalStateException("翻譯 API 錯誤 (HTTP ${resp.code}): ${bodyStr.take(200)}")
             }
             val translated = parseOpenAiCompatibleResponse(bodyStr)
-            TranslationOutput(
+            val output = TranslationOutput(
                 translatedText = translated,
                 detectedSourceLanguageCode = sourceLanguage.code,
-                usedBackendLabel = "API ($modelName)"
+                usedBackendLabel = "$labelPrefix ($effectiveModel)"
             )
+            if (translated.isNotBlank()) {
+                synchronized(cacheLock) {
+                    lruCache[cacheKey] = output
+                }
+            }
+            output
         }
     }
 
     companion object {
         fun parseOpenAiCompatibleResponse(bodyStr: String): String {
             val json = JSONObject(bodyStr)
-            return json.optJSONArray("choices")
+            val raw = json.optJSONArray("choices")
                 ?.optJSONObject(0)
                 ?.optJSONObject("message")
                 ?.optString("content")
@@ -380,6 +423,8 @@ class DesktopCustomApiTranslator {
                     ?.trim()
                     ?.takeIf { it.isNotEmpty() }
                 ?: throw IllegalStateException("無法解析翻譯 API 回傳內容")
+            return LocalLlmServiceDetector.cleanLlmTranslationOutput(raw)
+                .ifEmpty { raw }
         }
     }
 }
@@ -481,13 +526,25 @@ class AppleOfflineTranslatorBridge : Closeable {
  * - Pure-Chinese OpenCC shortcut (protects Japanese kanji sentences)
  * - Strong script override
  * - Decoupled `sl=auto` hint for Latin text under AUTO
- * - Optional Taiwan Traditional Chinese OpenCC conversion
+ * - Built-in Local ONNX 15-language offline model (`NLLB-200` / `M2M100`)
+ * - 1-click auto-discovered Local LLM (`Ollama` / `LM Studio`)
+ * - Automatic offline fallback when Google Direct is unreachable or rate-limited
  */
 class DesktopTranslationRouter(
     val googleDirect: DesktopGoogleDirectTranslator = DesktopGoogleDirectTranslator(),
+    val localOnnx: DesktopLocalOnnxTranslator = DesktopLocalOnnxTranslator(),
     val customApi: DesktopCustomApiTranslator = DesktopCustomApiTranslator(),
     val appleOffline: AppleOfflineTranslatorBridge = AppleOfflineTranslatorBridge()
 ) : Closeable {
+
+    @Volatile
+    private var cachedAutoLlmEndpoint: String = ""
+
+    @Volatile
+    private var cachedAutoLlmModel: String = ""
+
+    @Volatile
+    private var cachedAutoLlmProvider: String = "本機 LLM"
 
     data class RouteRequest(
         val text: String,
@@ -495,6 +552,8 @@ class DesktopTranslationRouter(
         val targetLanguage: TargetLanguage,
         val backend: DesktopTranslatorBackend,
         val convertChineseToTraditional: Boolean,
+        val localLlmEndpoint: String = LocalLlmServiceDetector.OLLAMA_CHAT_URL,
+        val localLlmModel: String = "",
         val apiEndpoint: String = "",
         val apiKey: String = "",
         val apiModel: String = "gpt-4o-mini",
@@ -543,6 +602,20 @@ class DesktopTranslationRouter(
         val slHint = computeGoogleSourceHint(cleanText, req.sourceLanguage, targetBase)
 
         return when (req.backend) {
+            DesktopTranslatorBackend.LOCAL_ONNX -> {
+                val out = localOnnx.translate(
+                    text = cleanText,
+                    sourceLanguage = req.sourceLanguage,
+                    targetLanguage = req.targetLanguage,
+                    convertChineseToTraditional = req.convertChineseToTraditional,
+                    isInterim = req.isInterim
+                )
+                postProcessZhTw(out, req)
+            }
+            DesktopTranslatorBackend.LOCAL_LLM -> {
+                val out = translateViaLocalLlm(cleanText, req)
+                postProcessZhTw(out, req)
+            }
             DesktopTranslatorBackend.CUSTOM_API -> {
                 val out = customApi.translate(
                     text = cleanText,
@@ -561,18 +634,138 @@ class DesktopTranslationRouter(
                     postProcessZhTw(out, req)
                 } catch (ce: CancellationException) {
                     throw ce
-                } catch (e: Throwable) {
-                    // Graceful fallback to Google Direct if macOS < 26 or pack not downloaded
+                } catch (_: Throwable) {
+                    if (localOnnx.isLoaded) {
+                        val localOut = localOnnx.translate(
+                            text = cleanText,
+                            sourceLanguage = req.sourceLanguage,
+                            targetLanguage = req.targetLanguage,
+                            convertChineseToTraditional = req.convertChineseToTraditional,
+                            isInterim = req.isInterim
+                        )
+                        return postProcessZhTw(
+                            localOut.copy(usedBackendLabel = "${localOut.usedBackendLabel}（Apple 離線備援）"),
+                            req
+                        )
+                    }
                     val fallback = googleDirect.translate(cleanText, slHint, req.targetLanguage, req.isInterim)
                     postProcessZhTw(fallback.copy(usedBackendLabel = "${fallback.usedBackendLabel}（Apple 離線備援回退）"), req)
                 }
             }
             DesktopTranslatorBackend.GOOGLE_DIRECT -> {
-                // No hard cooldown gate: always try Google (translate() retries once on transient failure)
-                val out = googleDirect.translate(cleanText, slHint, req.targetLanguage, req.isInterim)
-                postProcessZhTw(out, req)
+                try {
+                    val out = googleDirect.translate(cleanText, slHint, req.targetLanguage, req.isInterim)
+                    postProcessZhTw(out, req)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (googleErr: Throwable) {
+                    // Seamless automatic local fallback when Google is offline, slow, or rate-limited
+                    if (localOnnx.isLoaded) {
+                        runCatching {
+                            val localOut = localOnnx.translate(
+                                text = cleanText,
+                                sourceLanguage = req.sourceLanguage,
+                                targetLanguage = req.targetLanguage,
+                                convertChineseToTraditional = req.convertChineseToTraditional,
+                                isInterim = req.isInterim
+                            )
+                            return postProcessZhTw(
+                                localOut.copy(usedBackendLabel = "${localOut.usedBackendLabel}（離線備援）"),
+                                req
+                            )
+                        }
+                    }
+                    if (!req.isInterim && req.localLlmModel.isNotBlank()) {
+                        runCatching {
+                            val llmOut = translateViaLocalLlm(cleanText, req)
+                            return postProcessZhTw(
+                                llmOut.copy(usedBackendLabel = "${llmOut.usedBackendLabel}（本機備援）"),
+                                req
+                            )
+                        }
+                    }
+                    throw googleErr
+                }
             }
         }
+    }
+
+    private suspend fun translateViaLocalLlm(cleanText: String, req: RouteRequest): TranslationOutput {
+        val explicitEndpoint = req.localLlmEndpoint.trim()
+        val explicitModel = req.localLlmModel.trim()
+
+        if (explicitEndpoint.isNotEmpty() && explicitModel.isNotEmpty()) {
+            val labelPrefix = when {
+                explicitEndpoint.contains(":11434") -> "本機 Ollama"
+                explicitEndpoint.contains(":1234") -> "本機 LM Studio"
+                else -> "本機 LLM"
+            }
+            try {
+                return customApi.translate(
+                    text = cleanText,
+                    sourceLanguage = req.sourceLanguage,
+                    targetLanguage = req.targetLanguage,
+                    endpointUrl = explicitEndpoint,
+                    apiKey = "",
+                    modelName = explicitModel,
+                    labelPrefix = labelPrefix
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                // Fall through to live auto-discovery in case user switched between Ollama and LM Studio
+            }
+        }
+
+        if (cachedAutoLlmEndpoint.isNotEmpty() && cachedAutoLlmModel.isNotEmpty()) {
+            try {
+                return customApi.translate(
+                    text = cleanText,
+                    sourceLanguage = req.sourceLanguage,
+                    targetLanguage = req.targetLanguage,
+                    endpointUrl = cachedAutoLlmEndpoint,
+                    apiKey = "",
+                    modelName = cachedAutoLlmModel,
+                    labelPrefix = cachedAutoLlmProvider
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                cachedAutoLlmEndpoint = ""
+                cachedAutoLlmModel = ""
+            }
+        }
+
+        val discovered = LocalLlmServiceDetector.discoverAll().preferredService
+        if (discovered != null && discovered.isOnline && !discovered.recommendedModel.isNullOrBlank()) {
+            cachedAutoLlmEndpoint = discovered.chatCompletionsUrl
+            cachedAutoLlmModel = discovered.recommendedModel
+            cachedAutoLlmProvider = "本機 ${discovered.providerName}"
+            return customApi.translate(
+                text = cleanText,
+                sourceLanguage = req.sourceLanguage,
+                targetLanguage = req.targetLanguage,
+                endpointUrl = cachedAutoLlmEndpoint,
+                apiKey = "",
+                modelName = cachedAutoLlmModel,
+                labelPrefix = cachedAutoLlmProvider
+            )
+        }
+
+        if (localOnnx.isLoaded) {
+            val localOut = localOnnx.translate(
+                text = cleanText,
+                sourceLanguage = req.sourceLanguage,
+                targetLanguage = req.targetLanguage,
+                convertChineseToTraditional = req.convertChineseToTraditional,
+                isInterim = req.isInterim
+            )
+            return localOut.copy(usedBackendLabel = "${localOut.usedBackendLabel}（LLM 未啟動自動備援）")
+        }
+
+        throw IllegalStateException(
+            "未偵測到執行中的本機 Ollama (127.0.0.1:11434) 或 LM Studio (127.0.0.1:1234)，請先啟動服務並載入模型，或改用「內建本機離線翻譯」"
+        )
     }
 
     private fun postProcessZhTw(out: TranslationOutput, req: RouteRequest): TranslationOutput {
@@ -585,6 +778,7 @@ class DesktopTranslationRouter(
 
     override fun close() {
         appleOffline.close()
+        localOnnx.close()
     }
 
     companion object {

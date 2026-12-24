@@ -94,6 +94,10 @@ import com.cohere.transcribe.desktop.platform.DesktopPlatform
 import com.cohere.transcribe.desktop.service.DesktopEngineHub
 import com.cohere.transcribe.desktop.service.DesktopLiveController
 import com.cohere.transcribe.desktop.translate.DesktopTranslatorBackend
+import com.cohere.transcribe.desktop.translate.LocalLlmDiscoveryReport
+import com.cohere.transcribe.desktop.translate.LocalLlmServiceDetector
+import com.cohere.transcribe.desktop.translate.LocalTranslationDownloadProgress
+import com.cohere.transcribe.desktop.translate.LocalTranslationModelVariant
 import com.cohere.transcribe.desktop.translate.TargetLanguage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -128,12 +132,14 @@ fun DesktopMainScreen(
 ) {
     val scope = rememberCoroutineScope()
     val engineSnap by hub.engineSnapshot.collectAsState()
+    val localMtSnap by hub.localMtSnapshot.collectAsState()
     val liveState by hub.liveOverlayState.collectAsState()
     val history by hub.history.collectAsState()
     val sysStats by hub.systemAudioStats.collectAsState()
     val micStats by hub.micStats.collectAsState()
     val mediaStats by hub.mediaFileStats.collectAsState()
     val downloads by hub.downloadManager.progress.collectAsState()
+    val mtDownloads by hub.translationDownloadManager.progress.collectAsState()
 
     var selectedTab by remember { mutableStateOf(DesktopTab.LIVE) }
     var activeInputMode by remember { mutableStateOf(InputMode.SYSTEM_AUDIO) }
@@ -145,10 +151,17 @@ fun DesktopMainScreen(
     var autoTranslate by remember { mutableStateOf(hub.prefs.autoTranslate) }
     var convertTw by remember { mutableStateOf(hub.prefs.convertChineseToTraditional) }
     var translatorBackend by remember { mutableStateOf(hub.prefs.translatorBackend) }
+    var localLlmEndpoint by remember { mutableStateOf(hub.prefs.localLlmEndpoint) }
+    var localLlmModel by remember { mutableStateOf(hub.prefs.localLlmModel) }
+    var llmDiscovery by remember { mutableStateOf<LocalLlmDiscoveryReport?>(null) }
+    var isProbingLlm by remember { mutableStateOf(false) }
+    var isTestingTranslation by remember { mutableStateOf(false) }
+    var translationTestStatus by remember { mutableStateOf<String?>(null) }
     var apiEndpoint by remember { mutableStateOf(hub.prefs.apiEndpoint) }
     var apiKey by remember { mutableStateOf(hub.prefs.apiKey) }
     var apiModel by remember { mutableStateOf(hub.prefs.apiModel) }
     var customModelDir by remember { mutableStateOf(hub.prefs.customModelDir) }
+    var customMtModelDir by remember { mutableStateOf(hub.prefs.customTranslationModelDir) }
 
     var vadThreshold by remember { mutableStateOf(hub.prefs.vadThreshold) }
     var vadHangoverMs by remember { mutableStateOf(hub.prefs.vadHangoverMs) }
@@ -163,6 +176,7 @@ fun DesktopMainScreen(
     var inputDeviceId by remember { mutableStateOf(hub.prefs.preferredInputDeviceId) }
     var deviceCatalog by remember { mutableStateOf(AudioDeviceCatalog()) }
     var modelRevision by remember { mutableStateOf(0) }
+    var mtModelRevision by remember { mutableStateOf(0) }
     var mediaPathInput by remember { mutableStateOf("") }
     var mediaStatus by remember { mutableStateOf("") }
     var isProcessingMedia by remember { mutableStateOf(false) }
@@ -176,12 +190,39 @@ fun DesktopMainScreen(
         }
     }
 
+    fun probeLocalLlmServices(autoBindIfEmpty: Boolean = false) {
+        scope.launch {
+            isProbingLlm = true
+            try {
+                val report = LocalLlmServiceDetector.discoverAll()
+                llmDiscovery = report
+                val pref = report.preferredService
+                if (pref != null && pref.isOnline && !pref.recommendedModel.isNullOrBlank()) {
+                    if (autoBindIfEmpty && localLlmModel.isBlank()) {
+                        localLlmEndpoint = pref.chatCompletionsUrl
+                        localLlmModel = pref.recommendedModel
+                        hub.prefs.localLlmEndpoint = localLlmEndpoint
+                        hub.prefs.localLlmModel = localLlmModel
+                    }
+                }
+            } finally {
+                isProbingLlm = false
+            }
+        }
+    }
+
     LaunchedEffect(Unit) {
         refreshDevices()
-        // Auto-load preferred model if already downloaded on disk
+        probeLocalLlmServices(autoBindIfEmpty = true)
+        // Auto-load preferred speech model if already downloaded on disk
         val prefVariant = hub.prefs.selectedModelVariant
         if (engineSnap.activeVariant == null && prefVariant.isDownloaded(customDirOverride = hub.prefs.customModelDir)) {
             hub.loadModel(prefVariant, hub.prefs.executionProvider, hub.prefs.numThreads)
+        }
+        // Auto-load preferred built-in local ONNX translation model if already downloaded
+        val prefMtVariant = hub.prefs.selectedTranslationModelVariant
+        if (localMtSnap.activeVariant == null && prefMtVariant.isDownloaded(customDirOverride = hub.prefs.customTranslationModelDir)) {
+            hub.loadTranslationModel(prefMtVariant, hub.prefs.numThreads)
         }
     }
 
@@ -213,7 +254,7 @@ fun DesktopMainScreen(
                 )
                 Spacer(Modifier.height(6.dp))
 
-                // Model status pill
+                // Speech ASR Model status pill
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = if (engineSnap.activeVariant != null) Color(0x2210B981) else Color(0x22F59E0B),
@@ -222,9 +263,9 @@ fun DesktopMainScreen(
                     Column(modifier = Modifier.padding(10.dp)) {
                         Text(
                             text = when {
-                                engineSnap.isLoading -> "模型載入中..."
-                                engineSnap.activeVariant != null -> "● 已就緒"
-                                else -> "○ 尚未載入模型"
+                                engineSnap.isLoading -> "語音模型載入中..."
+                                engineSnap.activeVariant != null -> "● 語音辨識已就緒"
+                                else -> "○ 尚未載入語音模型"
                             },
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -234,6 +275,40 @@ fun DesktopMainScreen(
                             text = engineSnap.activeVariant?.displayNameZh?.substringAfter("2.0 ") ?: "點此下載／載入",
                             fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                // Translation engine status pill
+                val txReady = when (translatorBackend) {
+                    DesktopTranslatorBackend.LOCAL_ONNX -> localMtSnap.activeVariant != null
+                    DesktopTranslatorBackend.LOCAL_LLM -> localLlmModel.isNotBlank() || llmDiscovery?.anyOnline == true
+                    else -> autoTranslate
+                }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (txReady) Color(0x2238BDF8) else Color(0x2294A3B8),
+                    modifier = Modifier.fillMaxWidth().clickable { selectedTab = DesktopTab.SETTINGS }
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                        val badgeTitle = when {
+                            !autoTranslate -> "○ 自動翻譯已關閉"
+                            localMtSnap.isLoading -> "本機翻譯載入中..."
+                            translatorBackend == DesktopTranslatorBackend.LOCAL_ONNX ->
+                                if (localMtSnap.activeVariant != null) "● ${localMtSnap.activeVariant!!.shortBadgeZh}" else "○ 請下載本機翻譯模型"
+                            translatorBackend == DesktopTranslatorBackend.LOCAL_LLM ->
+                                if (localLlmModel.isNotBlank()) "● 本機 LLM ($localLlmModel)" else "● 本機 Ollama / LM Studio"
+                            translatorBackend == DesktopTranslatorBackend.GOOGLE_DIRECT && localMtSnap.activeVariant != null ->
+                                "● 智慧直譯 + 本機離線備援"
+                            else -> "● ${translatorBackend.shortBadgeZh}"
+                        }
+                        Text(
+                            text = badgeTitle,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = if (txReady) Color(0xFF7DD3FC) else MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -551,6 +626,109 @@ fun DesktopMainScreen(
                     onTranslatorBackendChanged = {
                         translatorBackend = it
                         hub.prefs.translatorBackend = it
+                        translationTestStatus = null
+                        if (it == DesktopTranslatorBackend.LOCAL_LLM) {
+                            probeLocalLlmServices(autoBindIfEmpty = true)
+                        }
+                    },
+                    mtModelRevision = mtModelRevision,
+                    mtActive = localMtSnap.activeVariant,
+                    mtProviderLabel = localMtSnap.activeLabel,
+                    isLoadingMt = localMtSnap.isLoading,
+                    mtLoadError = localMtSnap.loadError,
+                    mtDownloads = mtDownloads,
+                    customMtModelDir = customMtModelDir,
+                    onPickCustomMtModelDir = {
+                        pickDirectoryDialog()?.let { dir ->
+                            customMtModelDir = dir.absolutePath
+                            hub.prefs.customTranslationModelDir = dir.absolutePath
+                            mtModelRevision++
+                        }
+                    },
+                    onDownloadMtModel = { variant ->
+                        scope.launch {
+                            val res = hub.translationDownloadManager.downloadVariant(variant)
+                            mtModelRevision++
+                            res.fold(
+                                onSuccess = {
+                                    bannerMessage = "${variant.displayNameZh} 下載完成，正在自動載入..."
+                                    val loadRes = hub.loadTranslationModel(variant, numThreads)
+                                    bannerMessage = loadRes.fold(
+                                        onSuccess = { "${variant.displayNameZh} 已載入並就緒！" },
+                                        onFailure = { it.message ?: "翻譯模型載入失敗" }
+                                    )
+                                },
+                                onFailure = { bannerMessage = it.message ?: "翻譯模型下載失敗" }
+                            )
+                        }
+                    },
+                    onCancelMtDownload = { hub.translationDownloadManager.cancelDownload(it) },
+                    onDeleteMtModel = { variant ->
+                        scope.launch {
+                            if (localMtSnap.activeVariant == variant) {
+                                hub.unloadTranslationModel()
+                            }
+                            hub.translationDownloadManager.deleteVariantFiles(variant)
+                            mtModelRevision++
+                            bannerMessage = "已刪除 ${variant.displayNameZh} 本地檔"
+                        }
+                    },
+                    onLoadMtModel = { variant ->
+                        scope.launch {
+                            val res = hub.loadTranslationModel(variant, numThreads)
+                            bannerMessage = res.fold(
+                                onSuccess = { "已載入本機翻譯模型：${variant.displayNameZh}" },
+                                onFailure = { it.message ?: "本機翻譯模型載入失敗" }
+                            )
+                        }
+                    },
+                    onUnloadMtModel = {
+                        scope.launch {
+                            hub.unloadTranslationModel()
+                            bannerMessage = "已卸載本機翻譯模型"
+                        }
+                    },
+                    localLlmEndpoint = localLlmEndpoint,
+                    onLocalLlmEndpointChanged = {
+                        localLlmEndpoint = it
+                        hub.prefs.localLlmEndpoint = it
+                    },
+                    localLlmModel = localLlmModel,
+                    onLocalLlmModelChanged = {
+                        localLlmModel = it
+                        hub.prefs.localLlmModel = it
+                    },
+                    llmDiscovery = llmDiscovery,
+                    isProbingLlm = isProbingLlm,
+                    onProbeLocalLlm = { probeLocalLlmServices(autoBindIfEmpty = true) },
+                    isTestingTranslation = isTestingTranslation,
+                    translationTestStatus = translationTestStatus,
+                    onTestTranslation = {
+                        scope.launch {
+                            isTestingTranslation = true
+                            translationTestStatus = "正在測試翻譯（目標：${targetLang.displayNameZh}）..."
+                            val sampleSrc = if (targetLang == TargetLanguage.EN) CohereLanguage.ZH else CohereLanguage.EN
+                            val sampleText = if (targetLang == TargetLanguage.EN) {
+                                "今天天氣很好，即時本機翻譯測試成功。"
+                            } else {
+                                "Hello, how are you today? Real-time local translation is ready."
+                            }
+                            val t0 = System.nanoTime()
+                            try {
+                                val out = hub.translateText(
+                                    text = sampleText,
+                                    sourceLanguage = sampleSrc,
+                                    targetLanguage = targetLang,
+                                    bypassOnlineCooldown = true
+                                )
+                                val ms = max(1L, (System.nanoTime() - t0) / 1_000_000L)
+                                translationTestStatus = "✓ 測試成功 (${LatencyFormatter.formatMs(ms)} • ${out.usedBackendLabel})：${out.translatedText}"
+                            } catch (e: Exception) {
+                                translationTestStatus = "✗ 測試失敗：${e.message}"
+                            } finally {
+                                isTestingTranslation = false
+                            }
+                        }
                     },
                     apiEndpoint = apiEndpoint,
                     onApiEndpointChanged = {
@@ -1124,6 +1302,29 @@ private fun ModelsAndSettingsPane(
     onConvertTwChanged: (Boolean) -> Unit,
     translatorBackend: DesktopTranslatorBackend,
     onTranslatorBackendChanged: (DesktopTranslatorBackend) -> Unit,
+    mtModelRevision: Int,
+    mtActive: LocalTranslationModelVariant?,
+    mtProviderLabel: String,
+    isLoadingMt: Boolean,
+    mtLoadError: String?,
+    mtDownloads: Map<LocalTranslationModelVariant, LocalTranslationDownloadProgress>,
+    customMtModelDir: String,
+    onPickCustomMtModelDir: () -> Unit,
+    onDownloadMtModel: (LocalTranslationModelVariant) -> Unit,
+    onCancelMtDownload: (LocalTranslationModelVariant) -> Unit,
+    onDeleteMtModel: (LocalTranslationModelVariant) -> Unit,
+    onLoadMtModel: (LocalTranslationModelVariant) -> Unit,
+    onUnloadMtModel: () -> Unit,
+    localLlmEndpoint: String,
+    onLocalLlmEndpointChanged: (String) -> Unit,
+    localLlmModel: String,
+    onLocalLlmModelChanged: (String) -> Unit,
+    llmDiscovery: LocalLlmDiscoveryReport?,
+    isProbingLlm: Boolean,
+    onProbeLocalLlm: () -> Unit,
+    isTestingTranslation: Boolean,
+    translationTestStatus: String?,
+    onTestTranslation: () -> Unit,
     apiEndpoint: String,
     onApiEndpointChanged: (String) -> Unit,
     apiKey: String,
@@ -1156,7 +1357,7 @@ private fun ModelsAndSettingsPane(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Text("Cohere Transcribe 2.0 模型管理", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text("Cohere Transcribe 2.0 語音辨識模型管理", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         if (engineLoadError != null) {
             Text("提示：$engineLoadError", fontSize = 12.sp, color = Color(0xFFFDE68A))
         }
@@ -1222,6 +1423,266 @@ private fun ModelsAndSettingsPane(
             }
         }
 
+        // Translation Backend + Local LLM + Test
+        SectionCard("翻譯引擎設定（支援純離線本機模型與本機 Ollama / LM Studio）") {
+            SettingSwitch("自動翻譯", autoTranslate, onAutoTranslateChanged)
+            SettingSwitch("繁體中文自動套用台灣慣用詞（OpenCC，不影響日文）", convertTw, onConvertTwChanged)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("翻譯引擎：", fontSize = 13.sp)
+                Box(Modifier.weight(1f)) {
+                    DropdownSelector(
+                        label = translatorBackend.displayNameZh,
+                        items = DesktopTranslatorBackend.listForHost().map { it.displayNameZh to it },
+                        onSelected = onTranslatorBackendChanged
+                    )
+                }
+                OutlinedButton(
+                    enabled = !isTestingTranslation,
+                    onClick = onTestTranslation
+                ) {
+                    Text(if (isTestingTranslation) "測試中..." else "測試翻譯", fontSize = 12.sp)
+                }
+            }
+
+            if (translationTestStatus != null) {
+                val isErr = translationTestStatus.startsWith("✗")
+                Text(
+                    text = translationTestStatus,
+                    fontSize = 12.sp,
+                    color = if (isErr) MaterialTheme.colorScheme.error else Color(0xFF34D399)
+                )
+            }
+
+            when (translatorBackend) {
+                DesktopTranslatorBackend.GOOGLE_DIRECT -> {
+                    Text(
+                        text = if (mtActive != null) {
+                            "● 已啟用雙重保障：Google 線上直譯優先，網路異常或受限時自動無縫切換至「${mtActive.displayNameZh}」本機離線翻譯。"
+                        } else {
+                            "提示：可於下方下載「內建本機離線翻譯模型」，當網路斷線或 Google 壅塞時將自動接手離線備援。"
+                        },
+                        fontSize = 12.sp,
+                        color = if (mtActive != null) Color(0xFF34D399) else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                DesktopTranslatorBackend.LOCAL_ONNX -> {
+                    Text(
+                        text = if (mtActive != null) {
+                            "● 純離線模式運作中：${mtActive.displayNameZh}（$mtProviderLabel）• 支援全部 15 種目標語言，完全不傳送任何網路資料。"
+                        } else {
+                            "⚠ 尚未載入本機離線翻譯模型，請在下方「內建本機離線翻譯模型」點擊「下載」（下載完成後將自動載入）。"
+                        },
+                        fontSize = 12.sp,
+                        color = if (mtActive != null) Color(0xFF34D399) else Color(0xFFFBBF24)
+                    )
+                }
+
+                DesktopTranslatorBackend.LOCAL_LLM -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        val services = llmDiscovery?.services.orEmpty()
+                        if (services.isEmpty()) {
+                            Text("尚未掃描本機 LLM 服務", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        } else {
+                            services.forEach { svc ->
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (svc.isOnline) Color(0x2210B981) else Color(0x2264748B)
+                                ) {
+                                    Text(
+                                        text = if (svc.isOnline) {
+                                            "● ${svc.providerName} 已連線 (${svc.models.size} 個模型)"
+                                        } else {
+                                            "○ ${svc.providerName} 未啟動"
+                                        },
+                                        fontSize = 11.sp,
+                                        color = if (svc.isOnline) Color(0xFF34D399) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.weight(1f))
+                        OutlinedButton(enabled = !isProbingLlm, onClick = onProbeLocalLlm) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (isProbingLlm) "偵測中..." else "自動偵測 Ollama / LM Studio", fontSize = 12.sp)
+                        }
+                    }
+
+                    val discoveredModelChoices = remember(llmDiscovery) {
+                        llmDiscovery?.services.orEmpty()
+                            .filter { it.isOnline }
+                            .flatMap { svc ->
+                                svc.models.map { model ->
+                                    "${svc.providerName} • $model" to (svc.chatCompletionsUrl to model)
+                                }
+                            }
+                    }
+
+                    if (discoveredModelChoices.isNotEmpty()) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("已偵測本機模型：", fontSize = 12.sp)
+                            DropdownSelector(
+                                label = localLlmModel.ifBlank { "點此一鍵選擇已安裝模型" },
+                                items = discoveredModelChoices,
+                                onSelected = { (url, model) ->
+                                    onLocalLlmEndpointChanged(url)
+                                    onLocalLlmModelChanged(model)
+                                }
+                            )
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = {
+                            onLocalLlmEndpointChanged(LocalLlmServiceDetector.OLLAMA_CHAT_URL)
+                        }) { Text("套用 Ollama (11434)", fontSize = 12.sp) }
+                        OutlinedButton(onClick = {
+                            onLocalLlmEndpointChanged(LocalLlmServiceDetector.LM_STUDIO_CHAT_URL)
+                        }) { Text("套用 LM Studio (1234)", fontSize = 12.sp) }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedTextField(
+                            value = localLlmEndpoint,
+                            onValueChange = onLocalLlmEndpointChanged,
+                            label = { Text("本機 Endpoint URL") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1.4f)
+                        )
+                        OutlinedTextField(
+                            value = localLlmModel,
+                            onValueChange = onLocalLlmModelChanged,
+                            label = { Text("本機模型名稱（留空則自動選用首選模型）") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                DesktopTranslatorBackend.APPLE_OFFLINE -> {
+                    Text(
+                        "使用 macOS 原生離線翻譯框架（若系統版本不支援，將自動回退至本機 ONNX 或線上直譯）。",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                DesktopTranslatorBackend.CUSTOM_API -> {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = {
+                            onApiEndpointChanged("https://api.openai.com/v1/chat/completions")
+                            if (apiModel.isBlank()) onApiModelChanged("gpt-4o-mini")
+                        }) { Text("OpenAI 預設", fontSize = 12.sp) }
+                        OutlinedButton(onClick = {
+                            onApiEndpointChanged(LocalLlmServiceDetector.OLLAMA_CHAT_URL)
+                        }) { Text("Ollama 11434", fontSize = 12.sp) }
+                        OutlinedButton(onClick = {
+                            onApiEndpointChanged(LocalLlmServiceDetector.LM_STUDIO_CHAT_URL)
+                        }) { Text("LM Studio 1234", fontSize = 12.sp) }
+                    }
+                    OutlinedTextField(
+                        value = apiEndpoint,
+                        onValueChange = onApiEndpointChanged,
+                        label = { Text("API Endpoint（OpenAI 相容 /v1/chat/completions）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedTextField(
+                            value = apiModel,
+                            onValueChange = onApiModelChanged,
+                            label = { Text("模型名稱") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = apiKey,
+                            onValueChange = onApiKeyChanged,
+                            label = { Text("API Key（本機服務可留空）") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Built-in Local ONNX 15-Language Offline Translation Model Management
+        Text(
+            "內建本機離線翻譯模型（支援全部 15 種目標語言 • 免網路、免裝外部軟體）",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold
+        )
+        if (mtLoadError != null) {
+            Text("翻譯模型提示：$mtLoadError", fontSize = 12.sp, color = Color(0xFFFDE68A))
+        }
+
+        LocalTranslationModelVariant.entries.forEach { variant ->
+            val downloaded = remember(mtModelRevision, customMtModelDir) {
+                variant.isDownloaded(customDirOverride = customMtModelDir)
+            }
+            val dp = mtDownloads[variant]
+            val isLoaded = mtActive == variant
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(variant.displayNameZh, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            Text(
+                                if (isLoaded) "${variant.subtitleZh} • 目前已載入：$mtProviderLabel" else variant.subtitleZh,
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (!variant.isBuiltInDownload && customMtModelDir.isNotBlank()) {
+                                Text(customMtModelDir, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                        if (!variant.isBuiltInDownload) {
+                            OutlinedButton(onClick = onPickCustomMtModelDir) { Text("選擇資料夾") }
+                            Spacer(Modifier.width(8.dp))
+                        } else if (!downloaded && dp?.isDownloading != true) {
+                            Button(onClick = { onDownloadMtModel(variant) }) {
+                                Text("下載 (${LatencyFormatter.formatBytes(variant.totalApproxBytes)})")
+                            }
+                        }
+                        if (dp?.isDownloading == true) {
+                            OutlinedButton(onClick = { onCancelMtDownload(variant) }) { Text("取消") }
+                        }
+                        if (downloaded) {
+                            if (isLoaded) {
+                                OutlinedButton(onClick = onUnloadMtModel) { Text("卸載") }
+                            } else {
+                                Button(enabled = !isLoadingMt, onClick = { onLoadMtModel(variant) }) {
+                                    Text(if (isLoadingMt) "載入中..." else "載入")
+                                }
+                            }
+                            if (variant.isBuiltInDownload) {
+                                Spacer(Modifier.width(8.dp))
+                                TextButton(onClick = { onDeleteMtModel(variant) }) {
+                                    Text("刪除", color = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                        }
+                    }
+                    if (dp?.isDownloading == true) {
+                        LinearProgressIndicator(progress = { dp.progressFraction }, modifier = Modifier.fillMaxWidth())
+                        Text(
+                            "${dp.currentFileName} • ${(dp.progressFraction * 100).roundToInt()}% • ${LatencyFormatter.formatBytes(dp.speedBytesPerSec)}/s",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else if (dp?.error != null) {
+                        Text(dp.error, fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+        }
+
         // Inference & Execution Provider
         SectionCard("推論與硬體加速") {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1245,45 +1706,6 @@ private fun ModelsAndSettingsPane(
                 onValueChange = { onThreadsChanged(it.roundToInt().coerceIn(1, 16)) },
                 valueRange = 1f..16f
             )
-        }
-
-        // Translation Backend
-        SectionCard("翻譯設定") {
-            SettingSwitch("自動翻譯", autoTranslate, onAutoTranslateChanged)
-            SettingSwitch("繁體中文自動套用台灣慣用詞（OpenCC，不影響日文）", convertTw, onConvertTwChanged)
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("翻譯引擎：", fontSize = 13.sp)
-                DropdownSelector(
-                    label = translatorBackend.displayNameZh,
-                    items = DesktopTranslatorBackend.listForHost().map { it.displayNameZh to it },
-                    onSelected = onTranslatorBackendChanged
-                )
-            }
-            if (translatorBackend == DesktopTranslatorBackend.CUSTOM_API) {
-                OutlinedTextField(
-                    value = apiEndpoint,
-                    onValueChange = onApiEndpointChanged,
-                    label = { Text("API Endpoint（如 Ollama: http://127.0.0.1:11434/v1/chat/completions）") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = apiModel,
-                        onValueChange = onApiModelChanged,
-                        label = { Text("模型名稱") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = apiKey,
-                        onValueChange = onApiKeyChanged,
-                        label = { Text("API Key（本機 Ollama 可留空）") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
         }
 
         // VAD & Low-latency Presets + Opt-in Anti-rewrite Toggles
