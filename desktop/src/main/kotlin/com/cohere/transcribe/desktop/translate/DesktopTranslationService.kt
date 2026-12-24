@@ -187,8 +187,9 @@ class DesktopGoogleDirectTranslator {
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: IOException) {
-            tripCooldown(IO_COOLDOWN_MS)
-            throw e
+            // One immediate retry on a fresh connection (transient timeout / stale socket)
+            if (isInterim) throw e
+            executeChunked(client, normalizedText, usedSl, targetLanguage)
         }
 
         if (
@@ -280,8 +281,8 @@ class DesktopGoogleDirectTranslator {
     companion object {
         private const val MAX_CACHE_ENTRIES = 256
         private const val MAX_CHUNK_CHARS = 280
-        private const val RATE_LIMIT_COOLDOWN_MS = 30_000L
-        private const val IO_COOLDOWN_MS = 6_000L
+        private const val RATE_LIMIT_COOLDOWN_MS = 1_500L
+        private const val IO_COOLDOWN_MS = 0L
 
         internal fun normalizeSlParam(code: String): String {
             val c = code.trim().lowercase()
@@ -567,9 +568,7 @@ class DesktopTranslationRouter(
                 }
             }
             DesktopTranslatorBackend.GOOGLE_DIRECT -> {
-                if (googleDirect.isInCooldown() && !req.bypassOnlineCooldown) {
-                    throw IllegalStateException("Google 線上直譯冷卻中，請稍後重試或切換至自訂 API / 本機模型")
-                }
+                // No hard cooldown gate: always try Google (translate() retries once on transient failure)
                 val out = googleDirect.translate(cleanText, slHint, req.targetLanguage, req.isInterim)
                 postProcessZhTw(out, req)
             }
