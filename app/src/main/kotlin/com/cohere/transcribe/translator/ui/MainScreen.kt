@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.cohere.transcribe.translator.model.CohereModelVariant
 import com.cohere.transcribe.translator.model.QwenLlmModelVariant
+import com.cohere.transcribe.translator.translate.TranslatorBackend
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -82,6 +83,7 @@ fun MainScreen(
                         ModelStatusPill(
                             variant = state.activeLoadedVariant,
                             qwenVariant = state.activeLoadedQwenVariant,
+                            translatorBackend = state.translatorBackend,
                             isLoading = state.isLoadingModel || state.isLoadingQwenModel,
                             onClick = { selectedTab = 2 },
                             modifier = Modifier.padding(end = 12.dp)
@@ -165,6 +167,9 @@ fun MainScreen(
                     onDeleteQwenModel = viewModel::deleteQwenModel,
                     onImportLocalQwenGguf = onPickLocalQwenGguf,
                     onTestQwenTranslation = viewModel::testQwenTranslation,
+                    onDownloadBergamotPair = viewModel::downloadBergamotPair,
+                    onDeleteBergamotPair = viewModel::deleteBergamotPair,
+                    onTestBergamotTranslation = viewModel::testBergamotTranslation,
                     onTranscriptModeSelected = viewModel::setTranscriptMode,
                     onExecutionProviderSelected = viewModel::setExecutionProvider,
                     onNumThreadsChanged = viewModel::setNumThreads,
@@ -189,6 +194,7 @@ fun MainScreen(
                     onRefreshModels = {
                         viewModel.refreshDownloadedState()
                         viewModel.refreshMlKitModels()
+                        viewModel.refreshBergamotPairs()
                     }
                 )
             }
@@ -200,6 +206,7 @@ fun MainScreen(
 private fun ModelStatusPill(
     variant: CohereModelVariant?,
     qwenVariant: QwenLlmModelVariant?,
+    translatorBackend: TranslatorBackend,
     isLoading: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -210,14 +217,18 @@ private fun ModelStatusPill(
         variant == CohereModelVariant.CUSTOM_LOCAL -> "本地模型"
         else -> "未載入"
     }
-    val qwenSuffix = when (qwenVariant) {
-        QwenLlmModelVariant.QWEN_3_5_0_8B_Q4_K_M -> " • Q3.5 0.8B"
-        QwenLlmModelVariant.QWEN_3_5_2B_Q4_K_M -> " • Q3.5 2B"
-        QwenLlmModelVariant.QWEN_3_5_4B_Q4_K_M -> " • Q3.5 4B"
-        QwenLlmModelVariant.CUSTOM_GGUF -> " • GGUF"
-        null -> ""
+    val txSuffix = when {
+        translatorBackend == TranslatorBackend.BERGAMOT_MARIAN -> " • Bergamot"
+        qwenVariant == QwenLlmModelVariant.LFM_2_5_350M_Q4_K_M -> " • LFM2.5"
+        qwenVariant == QwenLlmModelVariant.GEMMA_3_270M_IT_Q4_K_M -> " • Gemma3"
+        qwenVariant == QwenLlmModelVariant.QWEN_3_0_6B_Q4_K_M -> " • Q3 0.6B"
+        qwenVariant == QwenLlmModelVariant.QWEN_3_5_0_8B_Q4_K_M -> " • Q3.5 0.8B"
+        qwenVariant == QwenLlmModelVariant.QWEN_3_5_2B_Q4_K_M -> " • Q3.5 2B"
+        qwenVariant == QwenLlmModelVariant.QWEN_3_5_4B_Q4_K_M -> " • Q3.5 4B"
+        qwenVariant == QwenLlmModelVariant.CUSTOM_GGUF -> " • GGUF"
+        else -> ""
     }
-    val label = if (isLoading) "載入中" else asrLabel + qwenSuffix
+    val label = if (isLoading) "載入中" else asrLabel + txSuffix
     val dotColor = when {
         isLoading -> MaterialTheme.colorScheme.primary
         variant != null -> Color(0xFF10B981)

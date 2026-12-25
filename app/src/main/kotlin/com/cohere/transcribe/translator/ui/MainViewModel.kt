@@ -130,6 +130,10 @@ data class MainUiState(
     val qwenDownloadProgressMap: Map<QwenLlmModelVariant, QwenDownloadProgress> = emptyMap(),
     val isTestingQwen: Boolean = false,
     val qwenTestResult: String? = null,
+    val installedBergamotPairs: Set<String> = emptySet(),
+    val downloadingBergamotPairs: Map<String, String> = emptyMap(),
+    val isTestingBergamot: Boolean = false,
+    val bergamotTestResult: String? = null,
     val downloadedMlKitLanguages: List<String> = emptyList(),
     val downloadingMlKitLanguages: Set<String> = emptySet(),
     val history: List<HistoryItem> = emptyList()
@@ -273,7 +277,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
+            hub.bergamotTranslator.installedPairs.collect { pairs ->
+                _uiState.update { it.copy(installedBergamotPairs = pairs) }
+            }
+        }
+        viewModelScope.launch {
+            hub.bergamotTranslator.downloadingPairs.collect { map ->
+                _uiState.update { it.copy(downloadingBergamotPairs = map) }
+            }
+        }
+        viewModelScope.launch {
             refreshMlKitModels()
+            refreshBergamotPairs()
         }
 
         // Automatically load selected model if already downloaded and not already loaded
@@ -548,8 +563,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (err !is CancellationException) {
                     _uiState.update {
                         it.copy(
-                            statusMessage = "Qwen3.5 模型下載失敗",
-                            errorBanner = err.message ?: "Qwen3.5 模型下載失敗"
+                            statusMessage = "${variant.shortBadgeZh} 模型下載失敗",
+                            errorBanner = err.message ?: "${variant.shortBadgeZh} 模型下載失敗"
                         )
                     }
                 } else {
@@ -585,8 +600,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }.onFailure { err ->
                 _uiState.update {
                     it.copy(
-                        errorBanner = "Qwen3.5 載入失敗：${err.message}",
-                        statusMessage = "Qwen3.5 載入失敗"
+                        errorBanner = "${variant.shortBadgeZh} 載入失敗：${err.message}",
+                        statusMessage = "${variant.shortBadgeZh} 載入失敗"
                     )
                 }
             }
@@ -599,7 +614,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update {
                 it.copy(
                     qwenTestResult = null,
-                    statusMessage = "已卸載 Qwen3.5 模型並釋放記憶體"
+                    statusMessage = "已卸載本機 LLM 模型並釋放記憶體"
                 )
             }
         }
@@ -643,8 +658,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun testQwenTranslation() {
-        if (!hub.qwenTranslator.isLoaded) {
-            _uiState.update { it.copy(qwenTestResult = "✗ 請先下載並載入任一款 Qwen3.5 模型") }
+        val active = hub.qwenSnapshot.value.activeVariant
+        if (!hub.qwenTranslator.isLoaded || active == null) {
+            _uiState.update { it.copy(qwenTestResult = "✗ 請先下載並載入任一款本機 LLM 模型") }
             return
         }
         val state = _uiState.value
@@ -652,10 +668,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val sampleText = if (state.targetLanguage == TargetLanguage.EN) {
             "今天天氣很好，本機即時字幕翻譯測試成功。"
         } else {
-            "Hello, how are you today? Real-time local translation is ready."
+            "The president says he's not so"
         }
         viewModelScope.launch {
-            _uiState.update { it.copy(isTestingQwen = true, qwenTestResult = "翻譯測試中...") }
+            _uiState.update { it.copy(isTestingQwen = true, qwenTestResult = "${active.shortBadgeZh} 翻譯測試中...") }
             val t0 = System.nanoTime()
             try {
                 val out = hub.qwenTranslator.translate(
@@ -681,6 +697,85 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         isTestingQwen = false,
                         qwenTestResult = "✗ 測試失敗：${e.message}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun refreshBergamotPairs() {
+        viewModelScope.launch {
+            val pairs = hub.bergamotTranslator.refreshInstalledPairs()
+            _uiState.update { it.copy(installedBergamotPairs = pairs) }
+        }
+    }
+
+    fun downloadBergamotPair(source: String, target: String) {
+        val label = com.cohere.transcribe.translator.translate.BergamotLanguageRouter.displayLabel(source, target)
+        viewModelScope.launch {
+            _uiState.update { it.copy(statusMessage = "正在下載 MarianMT / Bergamot ($label)...", errorBanner = null) }
+            val result = hub.bergamotTranslator.downloadPair(source, target)
+            result.onSuccess {
+                _uiState.update { it.copy(statusMessage = "MarianMT / Bergamot ($label) 已就緒") }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        statusMessage = "Bergamot 模型下載失敗",
+                        errorBanner = err.message ?: "Bergamot 模型下載失敗"
+                    )
+                }
+            }
+        }
+    }
+
+    fun deleteBergamotPair(source: String, target: String) {
+        viewModelScope.launch {
+            val ok = hub.bergamotTranslator.deletePair(source, target)
+            if (ok) {
+                _uiState.update { it.copy(statusMessage = "已移除 Bergamot 語言包：$source → $target") }
+            }
+        }
+    }
+
+    fun testBergamotTranslation() {
+        val state = _uiState.value
+        val sampleSrc = if (state.targetLanguage == TargetLanguage.EN) CohereLanguage.ZH else CohereLanguage.EN
+        val detectedCode = if (sampleSrc == CohereLanguage.ZH) {
+            if ("zh-Hant->en" in state.installedBergamotPairs) "zh-Hant" else "zh-Hans"
+        } else {
+            "en"
+        }
+        val sampleText = if (state.targetLanguage == TargetLanguage.EN) {
+            "今天天氣很好，MarianMT 離線翻譯測試成功。"
+        } else {
+            "The president says he's not so"
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isTestingBergamot = true, bergamotTestResult = "MarianMT / Bergamot 測試中（首次可能需下載語言包）...") }
+            val t0 = System.nanoTime()
+            try {
+                val out = hub.bergamotTranslator.translate(
+                    text = sampleText,
+                    sourceHint = sampleSrc,
+                    targetLanguage = state.targetLanguage,
+                    detectedCode = detectedCode,
+                    detectedConfidence = 1.0f,
+                    allowDownload = true,
+                    convertTraditional = state.convertChineseToTraditional,
+                    toTraditionalFn = hub.mlKitTranslator::toTraditionalChinese
+                )
+                val ms = max(1L, (System.nanoTime() - t0) / 1_000_000L)
+                _uiState.update {
+                    it.copy(
+                        isTestingBergamot = false,
+                        bergamotTestResult = "✓ 測試成功 (${LatencyFormatter.formatMs(ms)} • ${out.usedBackendLabel})：${out.translatedText}"
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isTestingBergamot = false,
+                        bergamotTestResult = "✗ 測試失敗：${e.message}"
                     )
                 }
             }

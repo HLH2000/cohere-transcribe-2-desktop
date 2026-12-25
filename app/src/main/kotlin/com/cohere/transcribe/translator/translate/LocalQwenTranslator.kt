@@ -3,6 +3,7 @@ package com.cohere.transcribe.translator.translate
 import android.content.Context
 import com.cohere.transcribe.core.CohereLanguage
 import com.cohere.transcribe.core.ScriptLanguageResolver
+import com.cohere.transcribe.translator.model.LlmPromptFamily
 import com.cohere.transcribe.translator.model.QwenLlmModelVariant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -33,13 +34,14 @@ data class QwenSessionSnapshot(
 )
 
 /**
- * Pure-Kotlin prompt builder and output sanitizer for Qwen3.5 non-thinking subtitle translation.
+ * Pure-Kotlin prompt builder and output sanitizer for Qwen3 / Qwen3.5, LFM2.5, and Gemma 3
+ * subtitle translation.
  */
 object QwenPromptHelper {
     private val THINK_BLOCK_REGEX = Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE)
     private val UNCLOSED_THINK_REGEX = Regex("<think>[\\s\\S]*$", RegexOption.IGNORE_CASE)
-    private val SPECIAL_TAIL_REGEX = Regex("<\\|im_start\\|>[\\s\\S]*$")
-    private val SPECIAL_TOKENS_REGEX = Regex("<\\|(?:im_end|endoftext|end)\\|>")
+    private val SPECIAL_TAIL_REGEX = Regex("(?:<\\|im_start\\|>|<start_of_turn>)[\\s\\S]*$")
+    private val SPECIAL_TOKENS_REGEX = Regex("<\\|(?:im_end|endoftext|end|startoftext)\\|>|<end_of_turn>|<eos>|<bos>")
     private val MULTI_NL_REGEX = Regex("\\n{2,}")
     private val LINE_BREAK_REGEX = Regex("[\\r\\n]+")
     private val MULTI_SPACE_REGEX = Regex(" {2,}")
@@ -80,17 +82,73 @@ object QwenPromptHelper {
         CohereLanguage.AR -> "Arabic"
     }
 
+    fun detectPromptFamily(
+        architecture: String?,
+        chatTemplate: String?,
+        fileName: String
+    ): LlmPromptFamily {
+        val arch = architecture.orEmpty().lowercase()
+        val tpl = chatTemplate.orEmpty().lowercase()
+        val name = fileName.lowercase()
+        return when {
+            arch.contains("gemma") || tpl.contains("<start_of_turn>") || name.contains("gemma") ->
+                LlmPromptFamily.GEMMA_TURN
+            arch.contains("lfm") || name.contains("lfm") ->
+                LlmPromptFamily.CHATML_PLAIN
+            arch.contains("qwen3") || tpl.contains("<think>") || name.contains("qwen3") ->
+                LlmPromptFamily.QWEN_NON_THINKING
+            else -> LlmPromptFamily.CHATML_PLAIN
+        }
+    }
+
+    fun stopStringsForFamily(family: LlmPromptFamily): Array<String> = when (family) {
+        LlmPromptFamily.GEMMA_TURN -> arrayOf("<end_of_turn>", "<eos>", "<start_of_turn>")
+        LlmPromptFamily.QWEN_NON_THINKING, LlmPromptFamily.CHATML_PLAIN ->
+            arrayOf("<|im_end|>", "<|endoftext|>", "<|im_start|>")
+    }
+
     /**
-     * Formats the exact Qwen3.5 ChatML non-thinking template (`<think>\n\n</think>\n\n`)
-     * with a concise system prompt and protection against contradicting non-Latin hints.
+     * Formats a source-language-invariant translation prompt for the target model family.
+     * Note: BOS tokens (`<|startoftext|>`, `<bos>`) are omitted intentionally because `llama.cpp`
+     * prepends BOS automatically when required by model metadata.
      */
     fun buildNonThinkingTranslationPrompt(
         text: String,
         sourceHint: CohereLanguage,
         targetLanguage: TargetLanguage,
-        strictRetry: Boolean = false
+        strictRetry: Boolean = false,
+        promptFamily: LlmPromptFamily = LlmPromptFamily.QWEN_NON_THINKING
     ): String {
         val targetDesc = targetLanguageEnglishName(targetLanguage)
+        val cleanText = text.trim()
+
+        if (promptFamily == LlmPromptFamily.GEMMA_TURN) {
+            val gemmaTarget = when (targetLanguage) {
+                TargetLanguage.ZH_TW, TargetLanguage.ZH_CN -> "Chinese"
+                else -> targetDesc
+            }
+            val escapedText = cleanText.replace('"', '\'')
+            return buildString {
+                append("<start_of_turn>user\n")
+                if (strictRetry) {
+                    append("Translate the following sentence into ")
+                    append(gemmaTarget)
+                    append(". Do not copy the original text: \"")
+                    append(escapedText)
+                    append("\"")
+                } else {
+                    append("Translate the text \"")
+                    append(escapedText)
+                    append("\" into ")
+                    append(gemmaTarget)
+                    append(".")
+                }
+                append("<end_of_turn>\n<start_of_turn>model\nThe ")
+                append(gemmaTarget)
+                append(" translation is:\n\n")
+            }
+        }
+
         val systemInstruction = when {
             strictRetry && targetLanguage == TargetLanguage.ZH_TW ->
                 "你是專業字幕翻譯員。請將以下句子完整翻譯成現代白話的台灣繁體中文，嚴禁保留英文、日文或韓文原文，只輸出中文譯文。"
@@ -110,10 +168,12 @@ object QwenPromptHelper {
             append(systemInstruction)
             append("<|im_end|>\n")
             append("<|im_start|>user\n")
-            append(text.trim())
+            append(cleanText)
             append("<|im_end|>\n")
             append("<|im_start|>assistant\n")
-            append("<think>\n\n</think>\n\n")
+            if (promptFamily == LlmPromptFamily.QWEN_NON_THINKING) {
+                append("<think>\n\n</think>\n\n")
+            }
         }
     }
 
@@ -160,22 +220,41 @@ object QwenPromptHelper {
                 cleaned = firstParagraph
             }
         }
-        return cleaned
+        cleaned = cleaned
             .replace(LINE_BREAK_REGEX, " ")
             .replace(MULTI_SPACE_REGEX, " ")
             .trim()
+        if (cleaned.startsWith("**") && cleaned.endsWith("**") && cleaned.length > 4) {
+            val inner = cleaned.substring(2, cleaned.length - 2)
+            if (!inner.contains("**")) {
+                cleaned = inner.trim()
+            }
+        }
+        cleaned = when {
+            cleaned.length > 2 && cleaned.startsWith('"') && cleaned.endsWith('"') &&
+                cleaned.indexOf('"', 1) == cleaned.length - 1 ->
+                cleaned.substring(1, cleaned.length - 1).trim()
+            cleaned.length > 2 && cleaned.startsWith('“') && cleaned.endsWith('”') &&
+                cleaned.indexOf('”', 1) == cleaned.length - 1 ->
+                cleaned.substring(1, cleaned.length - 1).trim()
+            else -> cleaned
+        }
+        return cleaned
     }
 }
 
 /**
- * Low-level `llama.cpp` session wrapping a single loaded Qwen3.5 GGUF model.
+ * Low-level `llama.cpp` session wrapping a single loaded GGUF model (LFM2.5, Gemma 3, Qwen3, Qwen3.5, or custom).
  */
 class QwenLlamaSession(
     val modelFile: File,
     val numThreads: Int,
-    val label: String
+    val label: String,
+    val promptFamily: LlmPromptFamily = LlmPromptFamily.QWEN_NON_THINKING,
+    autoDetectFamily: Boolean = false
 ) : Closeable {
     private val model: LlamaModel
+    val effectivePromptFamily: LlmPromptFamily
 
     @Volatile
     private var closed = false
@@ -201,6 +280,12 @@ class QwenLlamaSession(
             .setReasoningBudget(0)
             .skipWarmup()
         model = LlamaModel(params)
+        effectivePromptFamily = if (autoDetectFamily) {
+            val meta = runCatching { model.getModelMeta() }.getOrNull()
+            QwenPromptHelper.detectPromptFamily(meta?.architecture, meta?.chatTemplate, modelFile.name)
+        } else {
+            promptFamily
+        }
     }
 
     fun translateChunk(
@@ -221,9 +306,11 @@ class QwenLlamaSession(
             text = clean,
             sourceHint = sourceHint,
             targetLanguage = targetLanguage,
-            strictRetry = strictRetry
+            strictRetry = strictRetry,
+            promptFamily = effectivePromptFamily
         )
         val maxTokens = QwenPromptHelper.computeMaxTokens(clean, targetLanguage)
+        val stops = QwenPromptHelper.stopStringsForFamily(effectivePromptFamily)
         val inferParams = InferenceParameters(prompt)
             .withCachePrompt(usePromptCache && !strictRetry)
             .withNPredict(maxTokens)
@@ -232,8 +319,8 @@ class QwenLlamaSession(
             .withRepeatPenalty(1.05f)
             .withRepeatLastN(32)
             .withTMaxPredictMs(if (isInterim) 2_000 else 10_000)
-            // Do NOT include "\n\n" here: a leading blank line after </think>\n\n would abort at token 1
-            .withStopStrings("<|im_end|>", "<|endoftext|>", "<|im_start|>")
+            // Do NOT include "\n\n" here: a leading blank line after assistant tag would abort at token 1
+            .withStopStrings(*stops)
 
         val rawBuf = StringBuilder(clean.length * 2)
         var lastEmittedLen = 0
@@ -306,8 +393,8 @@ class QwenLlamaSession(
 }
 
 /**
- * Thread-safe manager and LRU-cached offline translator backed by Qwen3.5 (0.8B / 2B / 4B) GGUF
- * models running on-device via `net.ladenthin:llama-android` (`llama.cpp` ARMv8/ARMv9 NEON/i8mm).
+ * Thread-safe manager and LRU-cached offline translator backed by LFM2.5-350M / Gemma 3 270M /
+ * Qwen3-0.6B / Qwen3.5 GGUF models running on-device via `net.ladenthin:llama-android` (`llama.cpp`).
  */
 class LocalQwenTranslator(private val context: Context) : Closeable {
     private val loadMutex = Mutex()
@@ -350,7 +437,9 @@ class LocalQwenTranslator(private val context: Context) : Closeable {
                 QwenLlamaSession(
                     modelFile = modelFile,
                     numThreads = safeThreads,
-                    label = "${variant.shortBadgeZh}（${safeThreads}T）"
+                    label = "${variant.shortBadgeZh}（${safeThreads}T）",
+                    promptFamily = variant.promptFamily,
+                    autoDetectFamily = (variant == QwenLlmModelVariant.CUSTOM_GGUF)
                 )
             }
             session = created
@@ -363,11 +452,11 @@ class LocalQwenTranslator(private val context: Context) : Closeable {
             )
             Result.success(warningNotice)
         } catch (oom: OutOfMemoryError) {
-            val msg = "記憶體不足，無法載入 ${variant.shortBadgeZh}。建議改用 Qwen3.5 0.8B 或搭配 Cohere Nano 模型。"
+            val msg = "記憶體不足，無法載入 ${variant.shortBadgeZh}。建議改用 LFM2.5 350M / Qwen3 0.6B 或搭配 Cohere Nano 模型。"
             _snapshot.value = QwenSessionSnapshot(isLoading = false, loadError = msg)
             Result.failure(IllegalStateException(msg, oom))
         } catch (t: Throwable) {
-            val msg = t.message?.takeIf { it.isNotBlank() } ?: "Qwen3.5 模型載入失敗"
+            val msg = t.message?.takeIf { it.isNotBlank() } ?: "${variant.shortBadgeZh} 模型載入失敗"
             _snapshot.value = QwenSessionSnapshot(isLoading = false, loadError = msg)
             Result.failure(t)
         }
@@ -394,7 +483,7 @@ class LocalQwenTranslator(private val context: Context) : Closeable {
         onPartialTranslation: ((String) -> Unit)? = null
     ): TranslationOutput = withContext(Dispatchers.Default) {
         val current = session
-            ?: throw IllegalStateException("尚未載入 Qwen3.5 本機模型，請至「設定 → 本機 Qwen3.5 離線翻譯模型」下載並載入")
+            ?: throw IllegalStateException("尚未載入本機 LLM 模型，請至「設定 → 本機離線 LLM 翻譯模型」下載並載入")
         val clean = text.trim()
         if (clean.isEmpty()) {
             return@withContext TranslationOutput("", sourceHint.code, current.label, 0f)
@@ -505,7 +594,7 @@ class LocalQwenTranslator(private val context: Context) : Closeable {
             throw CancellationException("翻譯已取消")
         }
         if (combined.isBlank()) {
-            throw IllegalStateException("Qwen3.5 未回傳譯文（可能超時或輸入過短）")
+            throw IllegalStateException("${current.label} 未回傳譯文（可能超時或輸入過短）")
         }
 
         val output = TranslationOutput(

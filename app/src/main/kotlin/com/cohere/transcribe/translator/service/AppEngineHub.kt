@@ -23,6 +23,7 @@ import com.cohere.transcribe.translator.model.LatencyMeasurement
 import com.cohere.transcribe.translator.model.LiveCaptureSource
 import com.cohere.transcribe.translator.model.ModeLatencyStats
 import com.cohere.transcribe.translator.model.QwenLlmModelVariant
+import com.cohere.transcribe.translator.translate.BergamotMarianTranslator
 import com.cohere.transcribe.translator.translate.CustomApiTranslator
 import com.cohere.transcribe.translator.translate.GoogleDirectTranslator
 import com.cohere.transcribe.translator.translate.LocalQwenTranslator
@@ -119,6 +120,7 @@ class AppEngineHub(context: Context) {
     val googleDirectTranslator = GoogleDirectTranslator()
     val customApiTranslator = CustomApiTranslator()
     val qwenTranslator = LocalQwenTranslator(appContext)
+    val bergamotTranslator = BergamotMarianTranslator(appContext)
 
     private val engineMutex = Mutex()
     private val historySaveMutex = Mutex()
@@ -154,6 +156,7 @@ class AppEngineHub(context: Context) {
     init {
         bgIoScope.launch {
             mlKitTranslator.refreshDownloadedModels()
+            bergamotTranslator.refreshInstalledPairs()
         }
     }
 
@@ -581,7 +584,7 @@ class AppEngineHub(context: Context) {
                         } else {
                             null
                         }
-                        onStatus?.invoke("${qwenSnapshot.value.activeVariant?.shortBadgeZh ?: "Qwen3.5"} 離線備援翻譯中...")
+                        onStatus?.invoke("${qwenSnapshot.value.activeVariant?.shortBadgeZh ?: "本機 LLM"} 離線備援翻譯中...")
                         val qwenOut = qwenTranslator.translate(
                             text = cleanText,
                             sourceHint = effectiveHintForQwen,
@@ -603,8 +606,33 @@ class AppEngineHub(context: Context) {
                     } catch (ce: CancellationException) {
                         throw ce
                     } catch (_: Throwable) {
-                        // Fall through to ML Kit Offline backup
+                        // Fall through to Bergamot / ML Kit Offline backup
                     }
+                }
+
+                // Prefer already-installed Bergamot/MarianMT route (zero download, instant local NMT)
+                try {
+                    val detectedForBergamot = mlKitTranslator.detectLanguageWithConfidence(cleanText, sourceLanguage)
+                    if (bergamotTranslator.hasLocalRouteInstalled(detectedForBergamot.code, targetLanguage)) {
+                        val bergamotOut = bergamotTranslator.translate(
+                            text = cleanText,
+                            sourceHint = sourceLanguage,
+                            targetLanguage = targetLanguage,
+                            detectedCode = detectedForBergamot.code,
+                            detectedConfidence = detectedForBergamot.confidence,
+                            allowDownload = false,
+                            convertTraditional = convertTw,
+                            toTraditionalFn = mlKitTranslator::toTraditionalChinese,
+                            onStatus = onStatus
+                        )
+                        if (!bergamotOut.isDownloadingModel && bergamotOut.translatedText.isNotBlank()) {
+                            return bergamotOut.copy(usedBackendLabel = "${bergamotOut.usedBackendLabel}（離線備援）")
+                        }
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    // Fall through to ML Kit Offline backup
                 }
 
                 try {
@@ -628,6 +656,45 @@ class AppEngineHub(context: Context) {
                     }
                     throw offlineErr
                 }
+            }
+            TranslatorBackend.BERGAMOT_MARIAN -> {
+                if (cleanText.isEmpty()) {
+                    return TranslationOutput("", sourceLanguage.code, "MarianMT / Bergamot", 0f)
+                }
+                if (targetBase == "zh" && ScriptLanguageResolver.isPureChineseCandidate(cleanText, sourceLanguage)) {
+                    val result = if (targetLanguage == TargetLanguage.ZH_TW && convertTw) {
+                        mlKitTranslator.toTraditionalChinese(cleanText)
+                    } else {
+                        cleanText
+                    }
+                    return TranslationOutput(
+                        translatedText = result,
+                        detectedSourceLanguageCode = "zh",
+                        usedBackendLabel = if (targetLanguage == TargetLanguage.ZH_TW && convertTw) "OpenCC 繁中轉換" else "原語言直出",
+                        detectedConfidence = if (sourceLanguage == CohereLanguage.ZH) 1.0f else 0.85f
+                    )
+                }
+                val strongScript = ScriptLanguageResolver.detectByScript(cleanText)
+                if (strongScript != null && strongScript.code == targetBase) {
+                    return TranslationOutput(
+                        translatedText = cleanText,
+                        detectedSourceLanguageCode = strongScript.code,
+                        usedBackendLabel = "原語言直出",
+                        detectedConfidence = strongScript.confidence
+                    )
+                }
+                val detected = mlKitTranslator.detectLanguageWithConfidence(cleanText, sourceLanguage)
+                bergamotTranslator.translate(
+                    text = cleanText,
+                    sourceHint = sourceLanguage,
+                    targetLanguage = targetLanguage,
+                    detectedCode = detected.code,
+                    detectedConfidence = detected.confidence,
+                    allowDownload = allowModelDownload,
+                    convertTraditional = convertTw,
+                    toTraditionalFn = mlKitTranslator::toTraditionalChinese,
+                    onStatus = onStatus
+                )
             }
             TranslatorBackend.MLKIT_OFFLINE -> {
                 mlKitTranslator.translate(
@@ -815,6 +882,7 @@ class AppEngineHub(context: Context) {
         runCatching { engine?.close() }
         engine = null
         runCatching { qwenTranslator.close() }
+        runCatching { bergamotTranslator.close() }
         mlKitTranslator.close()
     }
 }

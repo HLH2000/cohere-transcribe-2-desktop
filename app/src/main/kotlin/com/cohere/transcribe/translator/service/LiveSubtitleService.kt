@@ -344,6 +344,10 @@ class LiveSubtitleService : Service() {
             serviceScope.launch(Dispatchers.IO) {
                 hub.mlKitTranslator.warmUp(hub.prefs.sourceLanguage, hub.prefs.targetLanguage)
             }
+        } else if (hub.prefs.translatorBackend == TranslatorBackend.BERGAMOT_MARIAN) {
+            serviceScope.launch(Dispatchers.IO) {
+                hub.bergamotTranslator.refreshInstalledPairs()
+            }
         }
 
         translationJob = serviceScope.launch(Dispatchers.IO) {
@@ -628,7 +632,7 @@ class LiveSubtitleService : Service() {
 
             if (hub.prefs.autoTranslate && !stopFlag.get()) {
                 val isLocalQwen = hub.prefs.translatorBackend == TranslatorBackend.LOCAL_QWEN
-                val qwenBadge = hub.qwenSnapshot.value.activeVariant?.shortBadgeZh ?: "Qwen3.5"
+                val qwenBadge = hub.qwenSnapshot.value.activeVariant?.shortBadgeZh ?: "本機 LLM"
                 if (isLocalQwen) {
                     hub.updateLiveOverlayState {
                         it.copy(

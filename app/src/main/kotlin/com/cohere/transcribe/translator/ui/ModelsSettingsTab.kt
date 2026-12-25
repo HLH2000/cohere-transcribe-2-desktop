@@ -55,6 +55,7 @@ import com.cohere.transcribe.core.TranscriptMode
 import com.cohere.transcribe.translator.model.CohereModelVariant
 import com.cohere.transcribe.translator.model.ExecutionProviderMode
 import com.cohere.transcribe.translator.model.QwenLlmModelVariant
+import com.cohere.transcribe.translator.translate.BergamotLanguageRouter
 import com.cohere.transcribe.translator.translate.TranslatorBackend
 import kotlin.math.roundToInt
 
@@ -74,6 +75,9 @@ fun ModelsSettingsTab(
     onDeleteQwenModel: (QwenLlmModelVariant) -> Unit,
     onImportLocalQwenGguf: () -> Unit,
     onTestQwenTranslation: () -> Unit,
+    onDownloadBergamotPair: (String, String) -> Unit,
+    onDeleteBergamotPair: (String, String) -> Unit,
+    onTestBergamotTranslation: () -> Unit,
     onTranscriptModeSelected: (TranscriptMode) -> Unit,
     onExecutionProviderSelected: (ExecutionProviderMode) -> Unit,
     onNumThreadsChanged: (Int) -> Unit,
@@ -330,13 +334,66 @@ fun ModelsSettingsTab(
                 }
 
                 when (state.translatorBackend) {
+                    TranslatorBackend.BERGAMOT_MARIAN -> {
+                        Text(
+                            text = "Mozilla Firefox Translations（MarianMT / Bergamot）原生 ARM64 I8MM 引擎，約 21–55 MB／語向，支援經英文中轉（如日 → 英 → 繁中）。點選語言包可預先下載或移除（英 ↔ 繁中已內建索引）：",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OutlinedButton(
+                            onClick = onTestBergamotTranslation,
+                            enabled = !state.isTestingBergamot
+                        ) {
+                            Text(if (state.isTestingBergamot) "測試／下載中..." else "測試 MarianMT / Bergamot 翻譯")
+                        }
+                        if (state.bergamotTestResult != null) {
+                            Text(
+                                text = state.bergamotTestResult,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (state.bergamotTestResult.startsWith("✗")) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.secondary
+                                }
+                            )
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            BergamotLanguageRouter.CURATED_PAIRS.forEach { spec ->
+                                val isInstalled = spec.key in state.installedBergamotPairs
+                                val dlStatus = state.downloadingBergamotPairs[spec.key]
+                                FilterChip(
+                                    selected = isInstalled,
+                                    enabled = dlStatus == null,
+                                    onClick = {
+                                        if (isInstalled) {
+                                            onDeleteBergamotPair(spec.source, spec.target)
+                                        } else {
+                                            onDownloadBergamotPair(spec.source, spec.target)
+                                        }
+                                    },
+                                    label = {
+                                        Text(
+                                            when {
+                                                dlStatus != null -> dlStatus
+                                                isInstalled -> "✓ ${spec.labelZh} ×"
+                                                else -> "↓ ${spec.labelZh} (${spec.approxSizeMb}MB)"
+                                            }
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                    }
                     TranslatorBackend.LOCAL_QWEN -> {
                         val activeQwen = state.activeLoadedQwenVariant
                         Text(
                             text = if (activeQwen != null) {
-                                "● 純離線 LLM 運作中：${activeQwen.displayNameZh}（${state.activeQwenLabel}）。完全不傳送任何網路資料；建議即時字幕優先使用 0.8B 或 2B。"
+                                "● 純離線 LLM 運作中：${activeQwen.displayNameZh}（${state.activeQwenLabel}）。完全不傳送任何網路資料；建議即時字幕優先使用 LFM2.5 / Qwen3 / Qwen3.5 0.8B。"
                             } else {
-                                "⚠ 尚未載入 Qwen3.5 模型，請在下方「本機 Qwen3.5 離線翻譯模型」下載或匯入 .gguf 並點擊「載入」。"
+                                "⚠ 尚未載入本機 LLM 模型，請在下方下載或匯入 .gguf 並點擊「載入」。"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = if (activeQwen != null) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
@@ -346,7 +403,7 @@ fun ModelsSettingsTab(
                                 onClick = onTestQwenTranslation,
                                 enabled = !state.isTestingQwen && !state.isLoadingQwenModel
                             ) {
-                                Text(if (state.isTestingQwen) "測試中..." else "測試本機 Qwen3.5 翻譯")
+                                Text(if (state.isTestingQwen) "測試中..." else "測試本機 ${activeQwen.shortBadgeZh} 翻譯")
                             }
                         }
                         if (state.qwenTestResult != null) {
@@ -365,9 +422,9 @@ fun ModelsSettingsTab(
                         Text(
                             text = if (state.translatorBackend == TranslatorBackend.HYBRID_DIRECT) {
                                 if (state.activeLoadedQwenVariant != null) {
-                                    "優先使用 Google 線上直譯；斷網時優先切換已載入的 ${state.activeLoadedQwenVariant.shortBadgeZh}，其次使用下列 ML Kit 離線包："
+                                    "優先使用 Google 線上直譯；斷網時優先切換已載入的 ${state.activeLoadedQwenVariant.shortBadgeZh}，其次使用已安裝的 Bergamot 或 ML Kit 離線包："
                                 } else {
-                                    "優先使用 Google 線上直譯（日/韓/混語不走英文中繼、無需等下載）。以下離線語言包或下方已載入的 Qwen3.5 供斷網時自動備援："
+                                    "優先使用 Google 線上直譯（日/韓/混語不走英文中繼、無需等下載）。斷網時會自動備援已安裝的 Bergamot、LLM 或下列 ML Kit 離線包："
                                 }
                             } else {
                                 "純離線模式（約 30 MB / 語言；英文內建）。點擊可立即下載或移除："
@@ -438,9 +495,9 @@ fun ModelsSettingsTab(
             }
         }
 
-        // Section 2.5: Local Qwen3.5 Offline LLM Models (0.8B / 2B / 4B / Custom GGUF)
+        // Section 2.5: Local Offline LLM Models (LFM2.5 / Gemma 3 / Qwen3 / Qwen3.5 / Custom GGUF)
         Text(
-            text = "本機 Qwen3.5 離線翻譯模型（0.8B / 2B / 4B）",
+            text = "本機離線 LLM 翻譯模型（LFM2.5 / Gemma 3 / Qwen3 / Qwen3.5）",
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.padding(top = 4.dp)

@@ -27,3 +27,7 @@
 
 # llama.cpp JNI bindings (also shipped in llama-android AAR consumer rules)
 -keep class net.ladenthin.llama.** { *; }
+
+# Foxlet Bergamot / MarianMT JNI bindings
+-keep class io.github.yinvoker.foxlet.** { *; }
+-keep class kotlin.coroutines.jvm.internal.SpillingKt { *; }
