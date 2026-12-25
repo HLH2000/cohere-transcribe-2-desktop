@@ -1,0 +1,65 @@
+{
+  "name": "Cohere Transcribe 2.0 (iOS / iPadOS)",
+  "identifier": "com.cohere.transcribe.ios.repo",
+  "subtitle": "離線 Cohere Transcribe 2.0 語音辨識 + MarianMT 即時雙語字幕",
+  "description": "支援 Feather、ESign、SideStore、AltStore 一鍵匯入下載與更新（含完整版與單包相容版）。",
+  "website": "https://github.com/HLH2000/cohere-transcribe-2-desktop",
+  "iconURL": "https://raw.githubusercontent.com/HLH2000/cohere-transcribe-2-desktop/main/ios/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
+  "apps": [
+    {
+      "name": "Cohere 2.0 字幕 (完整版 • 含螢幕廣播)",
+      "bundleIdentifier": "com.cohere.transcribe.ios",
+      "developerName": "Cohere Transcribe Local",
+      "subtitle": "本機離線語音辨識 + MarianMT 極速翻譯 + 跨 App 螢幕廣播",
+      "localizedDescription": "內建 Cohere Transcribe 2.0 (ONNX Runtime) 與 MarianMT INT8 離線神經翻譯，支援跨 App ReplayKit 螢幕廣播、PiP 懸浮字幕、麥克風即時翻譯與影片檔案離線轉錄。需使用支援 Wildcard / App Extensions 的簽章憑證。",
+      "iconURL": "https://raw.githubusercontent.com/HLH2000/cohere-transcribe-2-desktop/main/ios/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
+      "tintColor": "#38BDF8",
+      "versions": [
+        {
+          "version": "1.1.0",
+          "buildVersion": "2",
+          "date": "2026-12-25",
+          "localizedDescription": "扶正 MarianMT INT8 ONNX 主力離線翻譯、Accelerate SIMD 加速、串流逐詞預覽、動態相容第三方簽章工具重寫 Extension Bundle ID。",
+          "downloadURL": "https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/download/v1.1.0-ios/CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa",
+          "size": 11089266,
+          "minOSVersion": "18.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSMicrophoneUsageDescription": "用於即時麥克風語音辨識與雙語翻譯字幕",
+          "NSPhotoLibraryUsageDescription": "用於從相簿選取影片進行離線語音轉錄與雙語翻譯",
+          "NSLocalNetworkUsageDescription": "用於接收本機 ReplayKit 螢幕廣播音訊串流（僅限 127.0.0.1）"
+        }
+      }
+    },
+    {
+      "name": "Cohere 2.0 字幕 (單包相容版 • 免 Extension)",
+      "bundleIdentifier": "com.cohere.transcribe.ios.single",
+      "developerName": "Cohere Transcribe Local",
+      "subtitle": "單一 App 憑證專用（麥克風即時字幕 + 影片轉錄 + MarianMT）",
+      "localizedDescription": "專為不支援 App Extension（.appex）的單一 App ID 憑證或網頁簽章服務打造，保留完整本機 Cohere Transcribe 2.0 語音辨識、MarianMT INT8 離線翻譯、OpenCC 繁中轉換、麥克風即時字幕與相簿／檔案影片轉錄。",
+      "iconURL": "https://raw.githubusercontent.com/HLH2000/cohere-transcribe-2-desktop/main/ios/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
+      "tintColor": "#10B981",
+      "versions": [
+        {
+          "version": "1.1.0",
+          "buildVersion": "2",
+          "date": "2026-12-25",
+          "localizedDescription": "單包相容版（移除 PlugIns/CohereBroadcastExtension.appex），確保任何單一 App 簽章憑證皆可一次安裝成功。",
+          "downloadURL": "https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/download/v1.1.0-ios/CohereTranscribe2-iOS-iPadOS-SingleApp-NoExt-unsigned.ipa",
+          "size": 10950000,
+          "minOSVersion": "18.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSMicrophoneUsageDescription": "用於即時麥克風語音辨識與雙語翻譯字幕",
+          "NSPhotoLibraryUsageDescription": "用於從相簿選取影片進行離線語音轉錄與雙語翻譯"
+        }
+      }
+    }
+  ]
+}

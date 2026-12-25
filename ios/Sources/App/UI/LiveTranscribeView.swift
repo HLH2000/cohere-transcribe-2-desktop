@@ -233,22 +233,26 @@ struct LiveTranscribeView: View {
                 .buttonStyle(.bordered)
             }
 
-            HStack(spacing: 12) {
-                BroadcastPickerRepresentable(
-                    preferredExtension: (Bundle.main.bundleIdentifier.map { "\($0).broadcast" }) ?? "com.cohere.transcribe.ios.broadcast"
-                )
-                .frame(width: 48, height: 48)
-                .background(Color.white.opacity(0.08))
-                .cornerRadius(12)
+            if let extBundleId = Self.resolvedBroadcastExtensionBundleId() {
+                HStack(spacing: 12) {
+                    BroadcastPickerRepresentable(preferredExtension: extBundleId)
+                        .frame(width: 48, height: 48)
+                        .background(Color.white.opacity(0.08))
+                        .cornerRadius(12)
 
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("3. 點擊左側圓形圖示開始「螢幕廣播」")
-                        .font(.caption.weight(.semibold))
-                        .foregroundColor(.white)
-                    Text("選擇「Cohere 2.0 音訊廣播」即可即時擷取其他 App 音訊（DRM 影音／通話受系統保護時請改用麥克風模式；iPad 建議搭配 Split View）。")
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("3. 點擊左側圓形圖示開始「螢幕廣播」")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.white)
+                        Text("選擇「Cohere 2.0 音訊廣播」即可即時擷取其他 App 音訊（DRM 影音／通話受系統保護時請改用麥克風模式；iPad 建議搭配 Split View）。")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
                 }
+            } else {
+                Text("目前為單包相容版（不含螢幕廣播延伸模組）：可直接使用「麥克風即時」或「影片／音檔」模式，或改以支援 App Extension 的憑證安裝完整版 IPA。")
+                    .font(.caption2)
+                    .foregroundColor(.orange)
             }
             if !pipManager.statusMessage.isEmpty {
                 Text(pipManager.statusMessage)
@@ -470,6 +474,29 @@ struct LiveTranscribeView: View {
         .padding(.vertical, 8)
         .background(Color.white.opacity(0.05))
         .cornerRadius(8)
+    }
+
+    private static func resolvedBroadcastExtensionBundleId() -> String? {
+        guard let plugInsURL = Bundle.main.builtInPlugInsURL,
+              let entries = try? FileManager.default.contentsOfDirectory(
+                  at: plugInsURL,
+                  includingPropertiesForKeys: nil,
+                  options: [.skipsHiddenFiles]
+              ) else {
+            return nil
+        }
+        for url in entries where url.pathExtension == "appex" {
+            guard let extBundle = Bundle(url: url),
+                  let extId = extBundle.bundleIdentifier, !extId.isEmpty else {
+                continue
+            }
+            let nsExt = extBundle.object(forInfoDictionaryKey: "NSExtension") as? [String: Any]
+            let pointId = nsExt?["NSExtensionPointIdentifier"] as? String
+            if pointId == "com.apple.broadcast-services-upload" || url.lastPathComponent.contains("Broadcast") {
+                return extId
+            }
+        }
+        return nil
     }
 }
 

@@ -142,15 +142,28 @@ jobs:
           echo "=== Bundled VAD & OpenCC ==="
           ls -lh "$APP/silero_vad.onnx" "$APP/STCharacters.txt" "$APP/STPhrases.txt" "$APP/TWVariants.txt" "$APP/TWPhrases.txt"
 
-      - name: Package unsigned arm64 IPA and clean Xcode source archive
+      - name: Package unsigned arm64 IPAs (Full + SingleApp-NoExt) and clean Xcode source archive
         run: |
           APP="ios/build/DeviceDerivedData/Build/Products/Release-iphoneos/CohereTranscribeIOS.app"
-          rm -rf Payload CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip
+          rm -rf Payload PayloadNoExt \
+            CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa \
+            CohereTranscribe2-iOS-iPadOS-SingleApp-NoExt-unsigned.ipa \
+            CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip
+
+          # 1. Full IPA (Main App + ReplayKit Broadcast Extension)
           mkdir -p Payload
           cp -R "$APP" Payload/
           zip -qry CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa Payload
           rm -rf Payload
 
+          # 2. Single-App IPA without PlugIns/ for single-App-ID certificates & web signers that reject .appex
+          mkdir -p PayloadNoExt
+          cp -R "$APP" PayloadNoExt/
+          rm -rf PayloadNoExt/CohereTranscribeIOS.app/PlugIns
+          (cd PayloadNoExt && mkdir -p Payload && mv CohereTranscribeIOS.app Payload/ && zip -qry "$OLDPWD/CohereTranscribe2-iOS-iPadOS-SingleApp-NoExt-unsigned.ipa" Payload)
+          rm -rf PayloadNoExt
+
+          # 3. Clean XcodeGen source archive
           STAGE="$(mktemp -d)"
           mkdir -p "$STAGE/ios"
           rsync -a \
@@ -161,7 +174,10 @@ jobs:
           (cd "$STAGE" && zip -qry "$OLDPWD/CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip" ios)
           rm -rf "$STAGE"
 
-          ls -lh CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip
+          ls -lh \
+            CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa \
+            CohereTranscribe2-iOS-iPadOS-SingleApp-NoExt-unsigned.ipa \
+            CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip
 
       - name: Upload iOS / iPadOS artifacts
         uses: actions/upload-artifact@v4
@@ -169,6 +185,7 @@ jobs:
           name: cohere-transcribe-ios-ipados
           path: |
             CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa
+            CohereTranscribe2-iOS-iPadOS-SingleApp-NoExt-unsigned.ipa
             CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip
 
   publish-ios-release:
@@ -187,7 +204,10 @@ jobs:
         run: |
           cd release-assets
           ls -lh
-          sha256sum CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip > SHA256SUMS.txt
+          sha256sum \
+            CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa \
+            CohereTranscribe2-iOS-iPadOS-SingleApp-NoExt-unsigned.ipa \
+            CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Create or update GitHub Release v1.1.0-ios
@@ -198,6 +218,7 @@ jobs:
           if gh release view v1.1.0-ios --repo "${{ github.repository }}" >/dev/null 2>&1; then
             gh release upload v1.1.0-ios \
               CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa \
+              CohereTranscribe2-iOS-iPadOS-SingleApp-NoExt-unsigned.ipa \
               CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip \
               SHA256SUMS.txt \
               --repo "${{ github.repository }}" \
@@ -205,6 +226,7 @@ jobs:
           else
             gh release create v1.1.0-ios \
               CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa \
+              CohereTranscribe2-iOS-iPadOS-SingleApp-NoExt-unsigned.ipa \
               CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip \
               SHA256SUMS.txt \
               --repo "${{ github.repository }}" \
@@ -215,6 +237,7 @@ jobs:
           - **原生扶正 MarianMT INT8 ONNX（預設主力離線翻譯）**：直接在裝置端透過 \`onnxruntime.xcframework\` 執行 6 層極速 MarianMT 模型（英→中、中→英、多語→英、英→多語、日→英、韓→英，單包約 110 MB），支援自動英文樞紐、OpenCC 台灣繁中與記憶體吃緊自動釋放。
           - **Qwen3.5 雙模型推薦（0.8B / 2B）與資源提示**：於自訂 API / 本機 LLM 設定提供 \`qwen3.5:0.8b\`、\`qwen3.5:2b\` 快速按鈕、自動清除 \`<think>\` 推理標籤，並明確標示「高準確度・很吃運算資源」。
           - **ASR 與字幕產出全面加速**：導入 Accelerate \`vDSP_maxvi\` SIMD argmax、可重用 Mel 特徵緩衝、串流逐詞預覽（\`onPartialText\`）、預覽 token 上限 48 與 750ms/600ms 緊湊觸發節奏。
-          - **CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa**：arm64 未簽章封裝（含主 App 與輕量 ReplayKit 螢幕廣播 Extension），可用 Sideloadly / AltStore / SideStore / TrollStore 重簽安裝。
+          - **CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa**：完整版（含 ReplayKit 跨 App 螢幕廣播 Extension），適用於支援 Wildcard / App Extensions 的簽章工具（Sideloadly / SideStore / Feather / KravaSign / Signulous）。
+          - **CohereTranscribe2-iOS-iPadOS-SingleApp-NoExt-unsigned.ipa**：單包相容版（不含 Extension），適用於僅支援單一 App ID 憑證的網頁或裝置端簽章工具，完整支援麥克風即時字幕、相簿／檔案轉錄與 MarianMT 離線翻譯。
           - **CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip**：完整 XcodeGen 原始碼專案包（含 Silero VAD v5 與 OpenCC 字典）。"
           fi
