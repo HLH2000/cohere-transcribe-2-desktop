@@ -55,11 +55,15 @@ public struct LiveSubtitleState: Equatable, Sendable {
 public final class IOSEngineHub: ObservableObject {
     public let prefs = IOSPreferences()
     public let downloadManager = IOSModelDownloadManager()
+    public let marianTranslator = IOSMarianOnnxTranslator()
     public let appleTranslator = AppleTranslationCoordinator()
     public let pipManager = PiPSubtitleManager()
     public let historyRepo = IOSHistoryRepository()
 
-    public private(set) lazy var translationRouter = IOSTranslationRouter(appleCoordinator: appleTranslator)
+    public private(set) lazy var translationRouter = IOSTranslationRouter(
+        appleCoordinator: appleTranslator,
+        marianTranslator: marianTranslator
+    )
     public private(set) lazy var liveController = IOSLiveController(hub: self)
 
     @Published public var loadedEngine: CohereTranscribeEngine?
@@ -95,7 +99,8 @@ public final class IOSEngineHub: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.memoryWarningBanner = "系統記憶體吃緊！若目前使用 Full 2.1B，建議切換至 Nano 450M INT8 以避免閃退。"
+                self?.marianTranslator.evictAllSessions()
+                self?.memoryWarningBanner = "系統記憶體吃緊！已自動釋放閒置翻譯快取；若使用 Full 2.1B 建議改用 Nano 450M INT8。"
             }
         }
     }

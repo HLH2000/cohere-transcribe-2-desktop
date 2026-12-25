@@ -98,6 +98,8 @@ import com.cohere.transcribe.desktop.translate.LocalLlmDiscoveryReport
 import com.cohere.transcribe.desktop.translate.LocalLlmServiceDetector
 import com.cohere.transcribe.desktop.translate.LocalTranslationDownloadProgress
 import com.cohere.transcribe.desktop.translate.LocalTranslationModelVariant
+import com.cohere.transcribe.desktop.translate.MarianDownloadProgress
+import com.cohere.transcribe.desktop.translate.MarianModelPack
 import com.cohere.transcribe.desktop.translate.TargetLanguage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -133,6 +135,8 @@ fun DesktopMainScreen(
     val scope = rememberCoroutineScope()
     val engineSnap by hub.engineSnapshot.collectAsState()
     val localMtSnap by hub.localMtSnapshot.collectAsState()
+    val installedMarianPacks by hub.marianTranslator.installedPacks.collectAsState()
+    val marianDownloads by hub.marianTranslator.downloadProgress.collectAsState()
     val liveState by hub.liveOverlayState.collectAsState()
     val history by hub.history.collectAsState()
     val sysStats by hub.systemAudioStats.collectAsState()
@@ -214,12 +218,19 @@ fun DesktopMainScreen(
     LaunchedEffect(Unit) {
         refreshDevices()
         probeLocalLlmServices(autoBindIfEmpty = true)
+        hub.marianTranslator.refreshInstalledPacks()
         // Auto-load preferred speech model if already downloaded on disk
         val prefVariant = hub.prefs.selectedModelVariant
         if (engineSnap.activeVariant == null && prefVariant.isDownloaded(customDirOverride = hub.prefs.customModelDir)) {
             hub.loadModel(prefVariant, hub.prefs.executionProvider, hub.prefs.numThreads)
         }
-        // Auto-load preferred built-in local ONNX translation model if already downloaded
+        // Pre-warm MarianMT if packs are installed
+        if (hub.marianTranslator.hasAnyInstalledPack) {
+            scope.launch(Dispatchers.IO) {
+                hub.marianTranslator.warmUp(hub.prefs.sourceLanguage, hub.prefs.targetLanguage, hub.prefs.numThreads)
+            }
+        }
+        // Auto-load preferred NLLB/M2M100 model if already downloaded
         val prefMtVariant = hub.prefs.selectedTranslationModelVariant
         if (localMtSnap.activeVariant == null && prefMtVariant.isDownloaded(customDirOverride = hub.prefs.customTranslationModelDir)) {
             hub.loadTranslationModel(prefMtVariant, hub.prefs.numThreads)
@@ -283,6 +294,7 @@ fun DesktopMainScreen(
 
                 // Translation engine status pill
                 val txReady = when (translatorBackend) {
+                    DesktopTranslatorBackend.MARIAN_MT -> installedMarianPacks.isNotEmpty()
                     DesktopTranslatorBackend.LOCAL_ONNX -> localMtSnap.activeVariant != null
                     DesktopTranslatorBackend.LOCAL_LLM -> localLlmModel.isNotBlank() || llmDiscovery?.anyOnline == true
                     else -> autoTranslate
@@ -296,12 +308,16 @@ fun DesktopMainScreen(
                         val badgeTitle = when {
                             !autoTranslate -> "○ 自動翻譯已關閉"
                             localMtSnap.isLoading -> "本機翻譯載入中..."
+                            translatorBackend == DesktopTranslatorBackend.MARIAN_MT ->
+                                if (installedMarianPacks.isNotEmpty()) "● MarianMT (${installedMarianPacks.size} 語言包)" else "○ 請下載 MarianMT 語言包"
                             translatorBackend == DesktopTranslatorBackend.LOCAL_ONNX ->
-                                if (localMtSnap.activeVariant != null) "● ${localMtSnap.activeVariant!!.shortBadgeZh}" else "○ 請下載本機翻譯模型"
+                                if (localMtSnap.activeVariant != null) "● ${localMtSnap.activeVariant!!.shortBadgeZh}" else "○ 請下載 NLLB/M2M100"
                             translatorBackend == DesktopTranslatorBackend.LOCAL_LLM ->
-                                if (localLlmModel.isNotBlank()) "● 本機 LLM ($localLlmModel)" else "● 本機 Ollama / LM Studio"
+                                if (localLlmModel.isNotBlank()) "● Qwen LLM ($localLlmModel)" else "● 本機 Qwen LLM"
+                            translatorBackend == DesktopTranslatorBackend.GOOGLE_DIRECT && installedMarianPacks.isNotEmpty() ->
+                                "● 智慧直譯 + MarianMT 備援"
                             translatorBackend == DesktopTranslatorBackend.GOOGLE_DIRECT && localMtSnap.activeVariant != null ->
-                                "● 智慧直譯 + 本機離線備援"
+                                "● 智慧直譯 + NLLB 備援"
                             else -> "● ${translatorBackend.shortBadgeZh}"
                         }
                         Text(
@@ -629,6 +645,28 @@ fun DesktopMainScreen(
                         translationTestStatus = null
                         if (it == DesktopTranslatorBackend.LOCAL_LLM) {
                             probeLocalLlmServices(autoBindIfEmpty = true)
+                        } else if (it == DesktopTranslatorBackend.MARIAN_MT) {
+                            scope.launch(Dispatchers.IO) {
+                                hub.marianTranslator.warmUp(sourceLang, targetLang, numThreads)
+                            }
+                        }
+                    },
+                    installedMarianPacks = installedMarianPacks,
+                    marianDownloads = marianDownloads,
+                    onDownloadMarianPack = { pack ->
+                        scope.launch {
+                            val res = hub.marianTranslator.downloadPack(pack)
+                            bannerMessage = res.fold(
+                                onSuccess = { "${pack.displayNameZh} 下載完成，已就緒！" },
+                                onFailure = { it.message ?: "MarianMT 下載失敗" }
+                            )
+                        }
+                    },
+                    onCancelMarianDownload = { hub.marianTranslator.cancelDownload(it) },
+                    onDeleteMarianPack = { pack ->
+                        scope.launch {
+                            hub.marianTranslator.deletePack(pack)
+                            bannerMessage = "已移除 ${pack.shortBadgeZh}"
                         }
                     },
                     mtModelRevision = mtModelRevision,
@@ -1302,6 +1340,11 @@ private fun ModelsAndSettingsPane(
     onConvertTwChanged: (Boolean) -> Unit,
     translatorBackend: DesktopTranslatorBackend,
     onTranslatorBackendChanged: (DesktopTranslatorBackend) -> Unit,
+    installedMarianPacks: Set<MarianModelPack>,
+    marianDownloads: Map<MarianModelPack, MarianDownloadProgress>,
+    onDownloadMarianPack: (MarianModelPack) -> Unit,
+    onCancelMarianDownload: (MarianModelPack) -> Unit,
+    onDeleteMarianPack: (MarianModelPack) -> Unit,
     mtModelRevision: Int,
     mtActive: LocalTranslationModelVariant?,
     mtProviderLabel: String,
@@ -1424,7 +1467,7 @@ private fun ModelsAndSettingsPane(
         }
 
         // Translation Backend + Local LLM + Test
-        SectionCard("翻譯引擎設定（支援純離線本機模型與本機 Ollama / LM Studio）") {
+        SectionCard("翻譯引擎設定（主力推薦 MarianMT 極速離線 • 可選 Qwen3.5 高精度 LLM）") {
             SettingSwitch("自動翻譯", autoTranslate, onAutoTranslateChanged)
             SettingSwitch("繁體中文自動套用台灣慣用詞（OpenCC，不影響日文）", convertTw, onConvertTwChanged)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1454,24 +1497,39 @@ private fun ModelsAndSettingsPane(
             }
 
             when (translatorBackend) {
-                DesktopTranslatorBackend.GOOGLE_DIRECT -> {
+                DesktopTranslatorBackend.MARIAN_MT -> {
                     Text(
-                        text = if (mtActive != null) {
-                            "● 已啟用雙重保障：Google 線上直譯優先，網路異常或受限時自動無縫切換至「${mtActive.displayNameZh}」本機離線翻譯。"
+                        text = if (installedMarianPacks.isNotEmpty()) {
+                            "● 主力極速離線運作中：已安裝 ${installedMarianPacks.size} 個 MarianMT INT8 語言包（6 層輕量神經網路，毫秒級出字、免網路且支援即時預覽翻譯）。"
                         } else {
-                            "提示：可於下方下載「內建本機離線翻譯模型」，當網路斷線或 Google 壅塞時將自動接手離線備援。"
+                            "⚠ 尚未下載 MarianMT 語言包，請在下方「MarianMT 極速離線翻譯（主力推薦）」先下載「英文 → 中文」與「中文 → 英文」（各約 114 MB）。"
                         },
                         fontSize = 12.sp,
-                        color = if (mtActive != null) Color(0xFF34D399) else MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (installedMarianPacks.isNotEmpty()) Color(0xFF34D399) else Color(0xFFFBBF24)
+                    )
+                }
+
+                DesktopTranslatorBackend.GOOGLE_DIRECT -> {
+                    Text(
+                        text = when {
+                            installedMarianPacks.isNotEmpty() ->
+                                "● 已啟用雙重保障：Google 線上直譯優先，網路異常或受限時自動無縫切換至「MarianMT INT8」極速離線翻譯。"
+                            mtActive != null ->
+                                "● 已啟用雙重保障：Google 線上直譯優先，網路異常或受限時自動無縫切換至「${mtActive.displayNameZh}」本機離線翻譯。"
+                            else ->
+                                "提示：可於下方下載「MarianMT 極速離線語言包」，當網路斷線或 Google 壅塞時將自動接手離線備援。"
+                        },
+                        fontSize = 12.sp,
+                        color = if (installedMarianPacks.isNotEmpty() || mtActive != null) Color(0xFF34D399) else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
 
                 DesktopTranslatorBackend.LOCAL_ONNX -> {
                     Text(
                         text = if (mtActive != null) {
-                            "● 純離線模式運作中：${mtActive.displayNameZh}（$mtProviderLabel）• 支援全部 15 種目標語言，完全不傳送任何網路資料。"
+                            "● 15 語單包離線模式運作中：${mtActive.displayNameZh}（$mtProviderLabel）• 支援含韓文輸出在內的全部 15 種目標語言。"
                         } else {
-                            "⚠ 尚未載入本機離線翻譯模型，請在下方「內建本機離線翻譯模型」點擊「下載」（下載完成後將自動載入）。"
+                            "⚠ 尚未載入 NLLB / M2M100 模型，請在下方下載並載入（若日常以英／中／日／歐語為主，優先推薦更快的 MarianMT）。"
                         },
                         fontSize = 12.sp,
                         color = if (mtActive != null) Color(0xFF34D399) else Color(0xFFFBBF24)
@@ -1479,6 +1537,39 @@ private fun ModelsAndSettingsPane(
                 }
 
                 DesktopTranslatorBackend.LOCAL_LLM -> {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = Color(0x28F59E0B),
+                        border = BorderStroke(1.dp, Color(0x66F59E0B)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "⚠ 效能與運算資源提醒：Qwen3.5 LLM 翻譯語意最自然、準確度最高，但推論非常消耗 CPU / GPU 算力與記憶體，筆電使用時風扇噪音與耗電明顯高於 MarianMT。日常極速字幕優先推薦 MarianMT，追求高精度譯文再切換本機 Qwen3.5。",
+                            fontSize = 11.5.sp,
+                            color = Color(0xFFFDE68A),
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("精選 2 款 Qwen 推薦：", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        LocalLlmServiceDetector.RECOMMENDED_QWEN_MODELS.forEach { (modelTag, labelZh) ->
+                            FilterChip(
+                                selected = localLlmModel.equals(modelTag, ignoreCase = true),
+                                onClick = {
+                                    onLocalLlmModelChanged(modelTag)
+                                    if (localLlmEndpoint.isBlank()) {
+                                        onLocalLlmEndpointChanged(LocalLlmServiceDetector.OLLAMA_CHAT_URL)
+                                    }
+                                },
+                                label = { Text(labelZh, fontSize = 11.sp) }
+                            )
+                        }
+                    }
+
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -1557,7 +1648,7 @@ private fun ModelsAndSettingsPane(
                         OutlinedTextField(
                             value = localLlmModel,
                             onValueChange = onLocalLlmModelChanged,
-                            label = { Text("本機模型名稱（留空則自動選用首選模型）") },
+                            label = { Text("本機模型名稱（建議 qwen3.5:0.8b 或 qwen3.5:2b）") },
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
@@ -1566,7 +1657,7 @@ private fun ModelsAndSettingsPane(
 
                 DesktopTranslatorBackend.APPLE_OFFLINE -> {
                     Text(
-                        "使用 macOS 原生離線翻譯框架（若系統版本不支援，將自動回退至本機 ONNX 或線上直譯）。",
+                        "使用 macOS 原生離線翻譯框架（若系統版本不支援，將自動回退至 MarianMT 或線上直譯）。",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1612,9 +1703,55 @@ private fun ModelsAndSettingsPane(
             }
         }
 
-        // Built-in Local ONNX 15-Language Offline Translation Model Management
+        // Promoted Primary Offline Engine: MarianMT INT8 ONNX
         Text(
-            "內建本機離線翻譯模型（支援全部 15 種目標語言 • 免網路、免裝外部軟體）",
+            "MarianMT 極速離線翻譯（主力推薦 • 6 層 INT8 ONNX、約 110 MB／包、免網路）",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold
+        )
+        MarianModelPack.entries.forEach { pack ->
+            val installed = pack in installedMarianPacks
+            val dp = marianDownloads[pack]
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(pack.displayNameZh, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            Text(
+                                if (installed) "${pack.subtitleZh} • ● 已安裝就緒（自動常駐熱快取）" else pack.subtitleZh,
+                                fontSize = 12.sp,
+                                color = if (installed) Color(0xFF34D399) else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (dp?.isDownloading == true) {
+                            OutlinedButton(onClick = { onCancelMarianDownload(pack) }) { Text("取消") }
+                        } else if (!installed) {
+                            Button(onClick = { onDownloadMarianPack(pack) }) {
+                                Text("下載 (${LatencyFormatter.formatBytes(pack.totalApproxBytes)})")
+                            }
+                        } else {
+                            TextButton(onClick = { onDeleteMarianPack(pack) }) {
+                                Text("移除", color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                    if (dp?.isDownloading == true) {
+                        LinearProgressIndicator(progress = { dp.progressFraction }, modifier = Modifier.fillMaxWidth())
+                        Text(
+                            "${dp.currentFileName} • ${(dp.progressFraction * 100).roundToInt()}% • ${LatencyFormatter.formatBytes(dp.speedBytesPerSec)}/s",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else if (dp?.error != null) {
+                        Text(dp.error, fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+        }
+
+        // Optional Full 15-Language Single-Pack Local ONNX Translation Model Management (NLLB / M2M100)
+        Text(
+            "進階選用：NLLB-200 / M2M100 全 15 語單包模型（含韓文輸出 • 較佔空間）",
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold
         )

@@ -133,6 +133,9 @@ class DesktopEngineHub(
     val localMtSnapshot: StateFlow<LocalMtEngineSnapshot>
         get() = translationRouter.localOnnx.snapshot
 
+    val marianTranslator
+        get() = translationRouter.marianTranslator
+
     private val _liveOverlayState = MutableStateFlow(LiveOverlayState(captureSource = prefs.liveCaptureSource))
     val liveOverlayState: StateFlow<LiveOverlayState> = _liveOverlayState.asStateFlow()
 
@@ -237,8 +240,8 @@ class DesktopEngineHub(
             softSplitMs = softSplit,
             hardSplitMs = hardSplit,
             preRollMs = 192,
-            interimIntervalMs = 1_000,
-            minInterimMs = 800,
+            interimIntervalMs = 750,
+            minInterimMs = 600,
             enableInterim = prefs.liveInterimEnabled,
             enableStrictVadFilter = prefs.enableStrictVadFilter
         )
@@ -421,7 +424,8 @@ class DesktopEngineHub(
                 apiKey = prefs.apiKey,
                 apiModel = prefs.apiModel,
                 isInterim = isInterim,
-                bypassOnlineCooldown = bypassOnlineCooldown
+                bypassOnlineCooldown = bypassOnlineCooldown,
+                numThreads = prefs.numThreads
             )
         )
     }
@@ -431,6 +435,7 @@ class DesktopEngineHub(
         sourceLanguage: CohereLanguage = prefs.sourceLanguage,
         transcriptMode: TranscriptMode = prefs.transcriptMode,
         convertTraditional: Boolean = prefs.convertChineseToTraditional,
+        maxTokensCap: Int? = null,
         onPartialText: ((String) -> Unit)? = null,
         onFirstToken: ((Long) -> Unit)? = null,
         onChunkProgress: ((Int, Int) -> Unit)? = null,
@@ -448,7 +453,8 @@ class DesktopEngineHub(
                 isCancelled = isCancelled,
                 onFirstToken = onFirstToken,
                 onChunkProgress = onChunkProgress,
-                enableRepetitionGuard = useRepGuard
+                enableRepetitionGuard = useRepGuard,
+                maxTokensCap = maxTokensCap
             )
         }
         val cleanRaw = if (useSanitizer) TranscriptSanitizer.clean(asrResult.text) else asrResult.text.trim()
@@ -487,6 +493,7 @@ class DesktopEngineHub(
             sourceLanguage = sourceLanguage,
             transcriptMode = transcriptMode,
             convertTraditional = convertTraditional,
+            maxTokensCap = if (isInterim) 48 else null,
             onPartialText = onPartialText,
             onFirstToken = onFirstToken,
             onChunkProgress = onChunkProgress,

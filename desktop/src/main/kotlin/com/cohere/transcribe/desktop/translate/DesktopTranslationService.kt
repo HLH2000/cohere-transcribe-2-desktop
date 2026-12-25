@@ -75,20 +75,25 @@ enum class DesktopTranslatorBackend(
     val displayNameZh: String,
     val shortBadgeZh: String
 ) {
+    MARIAN_MT(
+        id = "marian_mt",
+        displayNameZh = "MarianMT 離線神經翻譯（主力推薦 • 極速免網路、約 110 MB）",
+        shortBadgeZh = "MarianMT 離線"
+    ),
     GOOGLE_DIRECT(
         id = "google_direct",
-        displayNameZh = "智慧直譯（Google 線上直譯 + 本機離線自動備援，推薦）",
+        displayNameZh = "智慧直譯（Google 線上直譯 + MarianMT 離線自動備援）",
         shortBadgeZh = "智慧直譯"
-    ),
-    LOCAL_ONNX(
-        id = "local_onnx",
-        displayNameZh = "內建本機離線翻譯（NLLB / M2M100 ONNX • 15 語免網路、免裝軟體）",
-        shortBadgeZh = "本機 ONNX 離線"
     ),
     LOCAL_LLM(
         id = "local_llm",
-        displayNameZh = "本機 Ollama / LM Studio（一鍵自動偵測本機 LLM）",
-        shortBadgeZh = "本機 LLM"
+        displayNameZh = "本機 Qwen LLM（Ollama / LM Studio • 高準確度、很吃運算資源）",
+        shortBadgeZh = "Qwen LLM"
+    ),
+    LOCAL_ONNX(
+        id = "local_onnx",
+        displayNameZh = "NLLB / M2M100 全語系離線模型（15 語單包 • 含韓文輸出）",
+        shortBadgeZh = "NLLB / M2M100"
     ),
     APPLE_OFFLINE(
         id = "apple_offline",
@@ -103,14 +108,14 @@ enum class DesktopTranslatorBackend(
 
     companion object {
         fun fromId(id: String): DesktopTranslatorBackend {
-            return entries.firstOrNull { it.id == id } ?: GOOGLE_DIRECT
+            return entries.firstOrNull { it.id == id } ?: MARIAN_MT
         }
 
         fun listForHost(): List<DesktopTranslatorBackend> {
             return if (DesktopPlatform.currentOs == DesktopOs.MACOS) {
-                listOf(GOOGLE_DIRECT, LOCAL_ONNX, LOCAL_LLM, APPLE_OFFLINE, CUSTOM_API)
+                listOf(MARIAN_MT, GOOGLE_DIRECT, LOCAL_LLM, LOCAL_ONNX, APPLE_OFFLINE, CUSTOM_API)
             } else {
-                listOf(GOOGLE_DIRECT, LOCAL_ONNX, LOCAL_LLM, CUSTOM_API)
+                listOf(MARIAN_MT, GOOGLE_DIRECT, LOCAL_LLM, LOCAL_ONNX, CUSTOM_API)
             }
         }
     }
@@ -531,6 +536,7 @@ class AppleOfflineTranslatorBridge : Closeable {
  * - Automatic offline fallback when Google Direct is unreachable or rate-limited
  */
 class DesktopTranslationRouter(
+    val marianTranslator: DesktopMarianTranslator = DesktopMarianTranslator(),
     val googleDirect: DesktopGoogleDirectTranslator = DesktopGoogleDirectTranslator(),
     val localOnnx: DesktopLocalOnnxTranslator = DesktopLocalOnnxTranslator(),
     val customApi: DesktopCustomApiTranslator = DesktopCustomApiTranslator(),
@@ -558,7 +564,8 @@ class DesktopTranslationRouter(
         val apiKey: String = "",
         val apiModel: String = "gpt-4o-mini",
         val isInterim: Boolean = false,
-        val bypassOnlineCooldown: Boolean = false
+        val bypassOnlineCooldown: Boolean = false,
+        val numThreads: Int = DesktopPlatform.cpuCores.coerceIn(4, 8)
     )
 
     suspend fun translate(req: RouteRequest): TranslationOutput {
@@ -602,6 +609,37 @@ class DesktopTranslationRouter(
         val slHint = computeGoogleSourceHint(cleanText, req.sourceLanguage, targetBase)
 
         return when (req.backend) {
+            DesktopTranslatorBackend.MARIAN_MT -> {
+                try {
+                    val out = marianTranslator.translate(
+                        text = cleanText,
+                        sourceLanguage = req.sourceLanguage,
+                        targetLanguage = req.targetLanguage,
+                        convertChineseToTraditional = req.convertChineseToTraditional,
+                        isInterim = req.isInterim,
+                        numThreads = req.numThreads
+                    )
+                    postProcessZhTw(out, req)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (marianErr: Throwable) {
+                    // Seamless fallback to loaded NLLB/M2M100 (e.g., ->ko where MarianMT has no en-ko pack)
+                    if (localOnnx.isLoaded) {
+                        val fallback = localOnnx.translate(
+                            text = cleanText,
+                            sourceLanguage = req.sourceLanguage,
+                            targetLanguage = req.targetLanguage,
+                            convertChineseToTraditional = req.convertChineseToTraditional,
+                            isInterim = req.isInterim
+                        )
+                        return postProcessZhTw(
+                            fallback.copy(usedBackendLabel = "${fallback.usedBackendLabel}（MarianMT 備援）"),
+                            req
+                        )
+                    }
+                    throw marianErr
+                }
+            }
             DesktopTranslatorBackend.LOCAL_ONNX -> {
                 val out = localOnnx.translate(
                     text = cleanText,
@@ -635,6 +673,22 @@ class DesktopTranslationRouter(
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (_: Throwable) {
+                    if (marianTranslator.hasAnyInstalledPack) {
+                        runCatching {
+                            val mOut = marianTranslator.translate(
+                                text = cleanText,
+                                sourceLanguage = req.sourceLanguage,
+                                targetLanguage = req.targetLanguage,
+                                convertChineseToTraditional = req.convertChineseToTraditional,
+                                isInterim = req.isInterim,
+                                numThreads = req.numThreads
+                            )
+                            return postProcessZhTw(
+                                mOut.copy(usedBackendLabel = "${mOut.usedBackendLabel}（Apple 離線備援）"),
+                                req
+                            )
+                        }
+                    }
                     if (localOnnx.isLoaded) {
                         val localOut = localOnnx.translate(
                             text = cleanText,
@@ -659,7 +713,23 @@ class DesktopTranslationRouter(
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (googleErr: Throwable) {
-                    // Seamless automatic local fallback when Google is offline, slow, or rate-limited
+                    // Seamless automatic local fallback: MarianMT first (fastest), then NLLB/M2M100, then Local LLM
+                    if (marianTranslator.hasAnyInstalledPack) {
+                        runCatching {
+                            val mOut = marianTranslator.translate(
+                                text = cleanText,
+                                sourceLanguage = req.sourceLanguage,
+                                targetLanguage = req.targetLanguage,
+                                convertChineseToTraditional = req.convertChineseToTraditional,
+                                isInterim = req.isInterim,
+                                numThreads = req.numThreads
+                            )
+                            return postProcessZhTw(
+                                mOut.copy(usedBackendLabel = "${mOut.usedBackendLabel}（離線備援）"),
+                                req
+                            )
+                        }
+                    }
                     if (localOnnx.isLoaded) {
                         runCatching {
                             val localOut = localOnnx.translate(
@@ -752,6 +822,20 @@ class DesktopTranslationRouter(
             )
         }
 
+        if (marianTranslator.hasAnyInstalledPack) {
+            runCatching {
+                val mOut = marianTranslator.translate(
+                    text = cleanText,
+                    sourceLanguage = req.sourceLanguage,
+                    targetLanguage = req.targetLanguage,
+                    convertChineseToTraditional = req.convertChineseToTraditional,
+                    isInterim = req.isInterim,
+                    numThreads = req.numThreads
+                )
+                return mOut.copy(usedBackendLabel = "${mOut.usedBackendLabel}（LLM 未啟動自動備援）")
+            }
+        }
+
         if (localOnnx.isLoaded) {
             val localOut = localOnnx.translate(
                 text = cleanText,
@@ -764,7 +848,7 @@ class DesktopTranslationRouter(
         }
 
         throw IllegalStateException(
-            "未偵測到執行中的本機 Ollama (127.0.0.1:11434) 或 LM Studio (127.0.0.1:1234)，請先啟動服務並載入模型，或改用「內建本機離線翻譯」"
+            "未偵測到執行中的本機 Ollama (127.0.0.1:11434) 或 LM Studio (127.0.0.1:1234)，請先啟動服務並載入 Qwen3.5 模型，或改用「MarianMT 離線神經翻譯」"
         )
     }
 
@@ -778,6 +862,7 @@ class DesktopTranslationRouter(
 
     override fun close() {
         appleOffline.close()
+        marianTranslator.close()
         localOnnx.close()
     }
 

@@ -153,9 +153,10 @@ class CohereTranscribeEngine(
     private val zeroCacheBufferSize: Int
     private val zeroCacheDirectBuffer: FloatBuffer
     private var logitsScratch: FloatArray
-    private val zeroOffsetBuf = LongArray(1)
-    private val singleTokenBuf = LongArray(1)
-    private val scalarOffsetBuf = LongArray(1)
+    private var melDirectBuffer: FloatBuffer = ByteBuffer.allocateDirect(0).order(ByteOrder.nativeOrder()).asFloatBuffer()
+    private val zeroOffsetDirectBuf: LongBuffer = ByteBuffer.allocateDirect(8).order(ByteOrder.nativeOrder()).asLongBuffer()
+    private val singleTokenDirectBuf: LongBuffer = ByteBuffer.allocateDirect(8).order(ByteOrder.nativeOrder()).asLongBuffer()
+    private val scalarOffsetDirectBuf: LongBuffer = ByteBuffer.allocateDirect(8).order(ByteOrder.nativeOrder()).asLongBuffer()
     private val singleTokenShape = longArrayOf(1L, 1L)
     private val scalarOffsetShape = LongArray(0)
     private val decInputMap = HashMap<String, OnnxTensor>(8)
@@ -264,7 +265,8 @@ class CohereTranscribeEngine(
         isCancelled: (() -> Boolean)? = null,
         onFirstToken: ((firstTokenLatencyMs: Long) -> Unit)? = null,
         onChunkProgress: ((completedChunks: Int, totalChunks: Int) -> Unit)? = null,
-        enableRepetitionGuard: Boolean = false
+        enableRepetitionGuard: Boolean = false,
+        maxTokensCap: Int? = null
     ): TranscriptionResult = synchronized(lock) {
         check(!closed) { "CohereTranscribeEngine has already been closed" }
         val startNs = System.nanoTime()
@@ -299,7 +301,7 @@ class CohereTranscribeEngine(
             if (isCancelled?.invoke() == true) break
 
             val featStartNs = System.nanoTime()
-            val mel = featureExtractor.extract(chunk)
+            val mel = featureExtractor.extractReusingBuffers(chunk)
             featureTimeNs += (System.nanoTime() - featStartNs)
             if (!mel.hasSignal || mel.numFrames < 2) {
                 onChunkProgress?.invoke(chunkIdx + 1, chunks.size)
@@ -330,7 +332,8 @@ class CohereTranscribeEngine(
                     null
                 },
                 isCancelled = isCancelled,
-                enableRepetitionGuard = enableRepetitionGuard
+                enableRepetitionGuard = enableRepetitionGuard,
+                maxTokensCap = maxTokensCap
             )
 
             encoderTimeNs += chunkMetrics.encoderTimeNs
@@ -381,7 +384,8 @@ class CohereTranscribeEngine(
         onFirstToken: ((Long) -> Unit)?,
         onPartialTokens: ((List<Int>) -> Unit)?,
         isCancelled: (() -> Boolean)?,
-        enableRepetitionGuard: Boolean
+        enableRepetitionGuard: Boolean,
+        maxTokensCap: Int? = null
     ): ChunkDecodeResult {
         val melShape = longArrayOf(1L, mel.numMels.toLong(), mel.numFrames.toLong())
         var encResult: OrtSession.Result? = null
@@ -391,11 +395,20 @@ class CohereTranscribeEngine(
         var firstTokenRecorded = !captureFirstToken
 
         try {
-            // 1. Run Encoder once per chunk to produce cross-attention K/V tensors
+            // 1. Run Encoder once per chunk using reusable direct native buffer (eliminates JNI heap copy)
             val encStartNs = System.nanoTime()
+            if (melDirectBuffer.capacity() < mel.data.size) {
+                melDirectBuffer = ByteBuffer
+                    .allocateDirect(mel.data.size * 4)
+                    .order(ByteOrder.nativeOrder())
+                    .asFloatBuffer()
+            }
+            melDirectBuffer.clear()
+            melDirectBuffer.put(mel.data)
+            melDirectBuffer.flip()
             encResult = OnnxTensor.createTensor(
                 env,
-                FloatBuffer.wrap(mel.data),
+                melDirectBuffer,
                 melShape
             ).use { melTensor ->
                 encoderSession.run(mapOf(encoderInputName to melTensor))
@@ -420,8 +433,10 @@ class CohereTranscribeEngine(
             val initVBuf = zeroCacheDirectBuffer.duplicate().apply { clear() }
             val initK = OnnxTensor.createTensor(env, initKBuf, cacheShape)
             val initV = OnnxTensor.createTensor(env, initVBuf, cacheShape)
-            zeroOffsetBuf[0] = 0L
-            val initOffset = OnnxTensor.createTensor(env, LongBuffer.wrap(zeroOffsetBuf), scalarOffsetShape)
+            zeroOffsetDirectBuf.clear()
+            zeroOffsetDirectBuf.put(0L)
+            zeroOffsetDirectBuf.flip()
+            val initOffset = OnnxTensor.createTensor(env, zeroOffsetDirectBuf, scalarOffsetShape)
 
             try {
                 decInputMap.clear()
@@ -446,9 +461,10 @@ class CohereTranscribeEngine(
             val vocabSize = logitsShape[2].toInt()
             nextId = argmaxAtLastPosition(prefillLogits.floatBuffer, seqLen - 1, vocabSize)
 
-            // Token budget mirrors sherpa-onnx v2 decoder
+            // Token budget mirrors sherpa-onnx v2 decoder (optionally capped for ultra-fast interim snapshots)
             val rawBudget = max(32, (mel.numFrames / 100.0 * 12.0).toInt())
-            val maxNewTokens = min(rawBudget, maxSeqLen - promptIds.size).coerceAtLeast(1)
+            val cappedBudget = if (maxTokensCap != null && maxTokensCap > 0) min(rawBudget, maxTokensCap) else rawBudget
+            val maxNewTokens = min(cappedBudget, maxSeqLen - promptIds.size).coerceAtLeast(1)
 
             val outputIds = ArrayList<Int>(min(maxNewTokens, 128))
             var currentOffset = promptIds.size.toLong()
@@ -481,17 +497,21 @@ class CohereTranscribeEngine(
                 val selfK = prevResult.get(1) as OnnxTensor
                 val selfV = prevResult.get(2) as OnnxTensor
 
-                singleTokenBuf[0] = nextId.toLong()
-                scalarOffsetBuf[0] = currentOffset
+                singleTokenDirectBuf.clear()
+                singleTokenDirectBuf.put(nextId.toLong())
+                singleTokenDirectBuf.flip()
+                scalarOffsetDirectBuf.clear()
+                scalarOffsetDirectBuf.put(currentOffset)
+                scalarOffsetDirectBuf.flip()
 
                 val stepTokenTensor = OnnxTensor.createTensor(
                     env,
-                    LongBuffer.wrap(singleTokenBuf),
+                    singleTokenDirectBuf,
                     singleTokenShape
                 )
                 val stepOffsetTensor = OnnxTensor.createTensor(
                     env,
-                    LongBuffer.wrap(scalarOffsetBuf),
+                    scalarOffsetDirectBuf,
                     scalarOffsetShape
                 )
 

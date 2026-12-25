@@ -5,7 +5,8 @@ NS_ASSUME_NONNULL_BEGIN
 typedef NS_ENUM(NSInteger, CohereOrtElementType) {
     CohereOrtElementTypeUnknown = 0,
     CohereOrtElementTypeFloat32 = 1,
-    CohereOrtElementTypeInt64 = 7
+    CohereOrtElementTypeInt64 = 7,
+    CohereOrtElementTypeBool = 9
 };
 
 typedef NS_ENUM(NSInteger, CohereOrtProvider) {
@@ -31,6 +32,11 @@ typedef NS_ENUM(NSInteger, CohereOrtProvider) {
                                        shape:(NSArray<NSNumber *> *)shape
                                        error:(NSError * _Nullable * _Nullable)error
     NS_SWIFT_NAME(init(int64Data:shape:));
+
++ (nullable instancetype)tensorWithBoolData:(NSData *)data
+                                      shape:(NSArray<NSNumber *> *)shape
+                                      error:(NSError * _Nullable * _Nullable)error
+    NS_SWIFT_NAME(init(boolData:shape:));
 
 @end
 

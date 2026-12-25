@@ -1,4 +1,5 @@
 import Foundation
+import Accelerate
 
 public struct ModelPaths: Equatable, Sendable {
     public let encoderURL: URL
@@ -235,7 +236,8 @@ public final class CohereTranscribeEngine {
         isCancelled: (() -> Bool)? = nil,
         onFirstToken: ((Int64) -> Void)? = nil,
         onChunkProgress: ((Int, Int) -> Void)? = nil,
-        enableRepetitionGuard: Bool = false
+        enableRepetitionGuard: Bool = false,
+        maxTokensCap: Int? = nil
     ) throws -> TranscriptionResult {
         lock.lock()
         defer { lock.unlock() }
@@ -309,7 +311,8 @@ public final class CohereTranscribeEngine {
                     }
                 },
                 isCancelled: isCancelled,
-                enableRepetitionGuard: enableRepetitionGuard
+                enableRepetitionGuard: enableRepetitionGuard,
+                maxTokensCap: maxTokensCap
             )
 
             encoderTimeNs += metrics.encoderNs
@@ -354,7 +357,8 @@ public final class CohereTranscribeEngine {
         onFirstToken: ((Int64) -> Void)?,
         onPartialTokens: (([Int]) -> Void)?,
         isCancelled: (() -> Bool)?,
-        enableRepetitionGuard: Bool
+        enableRepetitionGuard: Bool,
+        maxTokensCap: Int?
     ) throws -> (tokenIds: [Int], encoderNs: UInt64, decoderNs: UInt64) {
         let encStart = DispatchTime.now().uptimeNanoseconds
         let melData = mel.data.withUnsafeBufferPointer { Data(buffer: $0) }
@@ -410,7 +414,8 @@ public final class CohereTranscribeEngine {
         var nextId = argmax(ptr: prefillPtr, position: max(0, seqLen - 1), vocabSize: vocabSize)
 
         let rawBudget = max(32, Int(Double(mel.numFrames) / 100.0 * 12.0))
-        let maxNewTokens = max(1, min(rawBudget, maxSeqLen - promptIds.count))
+        let cappedBudget = maxTokensCap.map { min(rawBudget, max(8, $0)) } ?? rawBudget
+        let maxNewTokens = max(1, min(cappedBudget, maxSeqLen - promptIds.count))
         var outputIds: [Int] = []
         outputIds.reserveCapacity(min(maxNewTokens, 128))
         var currentOffset = Int64(promptIds.count)
@@ -472,17 +477,12 @@ public final class CohereTranscribeEngine {
     }
 
     private func argmax(ptr: UnsafePointer<Float>, position: Int, vocabSize: Int) -> Int {
-        let base = position * vocabSize
-        var bestIdx = 0
-        var bestVal = -Float.infinity
-        for v in 0..<vocabSize {
-            let val = ptr[base + v]
-            if val > bestVal {
-                bestVal = val
-                bestIdx = v
-            }
-        }
-        return bestIdx
+        guard vocabSize > 0 else { return 0 }
+        let basePtr = ptr.advanced(by: position * vocabSize)
+        var maxVal: Float = -Float.infinity
+        var maxIdx: vDSP_Length = 0
+        vDSP_maxvi(basePtr, 1, &maxVal, &maxIdx, vDSP_Length(vocabSize))
+        return Int(maxIdx)
     }
 
     public func close() {

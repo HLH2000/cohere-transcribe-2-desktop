@@ -6,12 +6,6 @@
 # Cohere core inference library
 -keep class com.cohere.transcribe.core.** { *; }
 
-# Google ML Kit Translate & Language ID
--keep class com.google.mlkit.** { *; }
--keep class com.google.android.gms.** { *; }
--keep class com.google.android.odml.** { *; }
--dontwarn com.google.mlkit.**
--dontwarn com.google.android.gms.**
 -dontwarn org.checkerframework.**
 -dontwarn javax.annotation.**
 

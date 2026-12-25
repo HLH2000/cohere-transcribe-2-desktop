@@ -1,6 +1,7 @@
 import Foundation
 
 public enum IOSTranslatorBackend: String, CaseIterable, Identifiable, Codable, Sendable {
+    case marianMt = "marian_mt"
     case hybridDirect = "google_direct"
     case appleOffline = "apple_offline"
     case customApi = "custom_api"
@@ -9,14 +10,15 @@ public enum IOSTranslatorBackend: String, CaseIterable, Identifiable, Codable, S
 
     public var displayNameZh: String {
         switch self {
-        case .hybridDirect: return "混合智慧直譯（Google 線上 + Apple 離線備援）"
+        case .marianMt: return "MarianMT 離線神經翻譯（主力推薦 • 極速免網路）"
+        case .hybridDirect: return "混合智慧直譯（Google 線上 + MarianMT / Apple 備援）"
         case .appleOffline: return "Apple 原生離線翻譯（iOS 18+ 免網路）"
-        case .customApi: return "自訂 API / Ollama / LM Studio"
+        case .customApi: return "自訂 API / Qwen3.5 LLM（高準確度・很吃運算資源）"
         }
     }
 
     public static func fromId(_ id: String) -> IOSTranslatorBackend {
-        allCases.first(where: { $0.rawValue == id }) ?? .hybridDirect
+        allCases.first(where: { $0.rawValue == id }) ?? .marianMt
     }
 }
 
@@ -122,7 +124,7 @@ public final class IOSPreferences: ObservableObject {
         self.cpuAllowSpinning = defaults.object(forKey: "cpu_allow_spinning") as? Bool ?? false
         self.autoTranslate = defaults.object(forKey: "auto_translate") as? Bool ?? true
         self.convertChineseToTraditional = defaults.object(forKey: "zh_to_tw") as? Bool ?? true
-        self.translatorBackend = IOSTranslatorBackend.fromId(defaults.string(forKey: "translator_backend") ?? "google_direct")
+        self.translatorBackend = IOSTranslatorBackend.fromId(defaults.string(forKey: "translator_backend") ?? "marian_mt")
         self.apiEndpoint = defaults.string(forKey: "api_endpoint") ?? "https://api.openai.com/v1/chat/completions"
         self.apiKey = defaults.string(forKey: "api_key") ?? ""
         self.apiModel = defaults.string(forKey: "api_model") ?? "gpt-4o-mini"
@@ -150,8 +152,8 @@ public final class IOSPreferences: ObservableObject {
             softSplitMs: softMs,
             hardSplitMs: vadHardSplitMs,
             preRollMs: 192,
-            interimIntervalMs: 1_000,
-            minInterimMs: 800,
+            interimIntervalMs: 750,
+            minInterimMs: 600,
             enableInterim: liveInterimEnabled,
             enableStrictVadFilter: enableStrictVadFilter
         )

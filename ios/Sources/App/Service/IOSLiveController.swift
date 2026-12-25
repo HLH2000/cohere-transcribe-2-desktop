@@ -89,6 +89,14 @@ public final class IOSLiveController {
                 : "麥克風即時辨識中..."
         )
 
+        if hub.prefs.translatorBackend == .marianMt || hub.prefs.translatorBackend == .hybridDirect {
+            hub.marianTranslator.warmUp(
+                sourceHint: hub.prefs.sourceLanguage,
+                targetLanguage: hub.prefs.targetLanguage,
+                numThreads: hub.prefs.numThreads
+            )
+        }
+
         if mode == .systemAudio {
             broadcastRx.start(
                 onSamples: { [weak self] samples in
@@ -256,6 +264,7 @@ public final class IOSLiveController {
         let mode = hub.prefs.transcriptMode
         let repGuard = hub.prefs.enableRepetitionGuard
         let sanitizer = hub.prefs.enableTranscriptSanitizer
+        let threads = hub.prefs.numThreads
 
         guard let res = try? engine.transcribe(
             audioSamples: samples,
@@ -268,16 +277,17 @@ public final class IOSLiveController {
                 self.stateLock.unlock()
                 return cancel
             },
-            enableRepetitionGuard: repGuard
+            enableRepetitionGuard: repGuard,
+            maxTokensCap: 48
         ) else { return }
 
         let display = sanitizer ? TranscriptSanitizer.clean(res.text) : res.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !display.isEmpty else { return }
 
-        let canTranslate = hub.prefs.autoTranslate && hub.prefs.translatorBackend != .customApi
+        let backend = hub.prefs.translatorBackend
+        let canTranslate = hub.prefs.autoTranslate && backend != .customApi && (backend != .marianMt || hub.marianTranslator.hasAnyInstalledPack)
         let targetLang = hub.prefs.targetLanguage
         let convertZhTw = hub.prefs.convertChineseToTraditional
-        let backend = hub.prefs.translatorBackend
 
         Task { @MainActor [weak self] in
             guard let self, self.hub.liveState.isRunning else { return }
@@ -291,7 +301,8 @@ public final class IOSLiveController {
                         targetLanguage: targetLang,
                         backend: backend,
                         convertChineseToTraditional: convertZhTw,
-                        isInterim: true
+                        isInterim: true,
+                        numThreads: threads
                     )
                 ) {
                     txText = out.translatedText
@@ -324,12 +335,25 @@ public final class IOSLiveController {
         let apiEndpoint = hub.prefs.apiEndpoint
         let apiKey = hub.prefs.apiKey
         let apiModel = hub.prefs.apiModel
+        let threads = hub.prefs.numThreads
         let captureMode = activeMode
 
+        var lastPartialNs: UInt64 = 0
         guard let asrRes = try? engine.transcribe(
             audioSamples: samples,
             language: effective,
             mode: transcriptMode,
+            onPartialText: { [weak self] partial in
+                let now = DispatchTime.now().uptimeNanoseconds
+                let trimmed = partial.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty && now - lastPartialNs >= 80_000_000 {
+                    lastPartialNs = now
+                    Task { @MainActor [weak self] in
+                        guard let self, self.hub.liveState.isRunning else { return }
+                        self.hub.liveState.interimOriginal = trimmed
+                    }
+                }
+            },
             isCancelled: { [weak self] in
                 guard let self else { return true }
                 self.stateLock.lock()
@@ -361,6 +385,10 @@ public final class IOSLiveController {
 
         Task { @MainActor [weak self] in
             guard let self, self.hub.liveState.isRunning else { return }
+            self.hub.liveState.interimOriginal = display
+            if autoTranslate {
+                self.hub.liveState.statusText = "翻譯中..."
+            }
             var translated = ""
             var detectedCode = configured.code
             var detectedConf: Float = configured != .auto ? 1.0 : 0.0
@@ -381,7 +409,8 @@ public final class IOSLiveController {
                             apiEndpoint: apiEndpoint,
                             apiKey: apiKey,
                             apiModel: apiModel,
-                            isInterim: false
+                            isInterim: false,
+                            numThreads: threads
                         )
                     )
                     translateMs = max(Int64(1), Int64((DispatchTime.now().uptimeNanoseconds - txStart) / 1_000_000))

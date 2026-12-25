@@ -38,8 +38,14 @@ class AppPreferences(context: Context) {
             }
             if (schema < 4) {
                 val curBackend = prefs.getString(KEY_TRANSLATOR_BACKEND, null)
-                if (curBackend == null || curBackend == TranslatorBackend.MLKIT_OFFLINE.id) {
-                    editor.putString(KEY_TRANSLATOR_BACKEND, TranslatorBackend.HYBRID_DIRECT.id)
+                if (curBackend == null || curBackend == "mlkit_offline") {
+                    editor.putString(KEY_TRANSLATOR_BACKEND, TranslatorBackend.BERGAMOT_MARIAN.id)
+                }
+            }
+            if (schema < 5) {
+                val curBackend = prefs.getString(KEY_TRANSLATOR_BACKEND, null)
+                if (curBackend == null || curBackend == "mlkit_offline") {
+                    editor.putString(KEY_TRANSLATOR_BACKEND, TranslatorBackend.BERGAMOT_MARIAN.id)
                 }
             }
             editor.putInt(KEY_PREF_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION)
@@ -95,7 +101,7 @@ class AppPreferences(context: Context) {
 
     var translatorBackend: TranslatorBackend
         get() = TranslatorBackend.fromId(
-            prefs.getString(KEY_TRANSLATOR_BACKEND, TranslatorBackend.HYBRID_DIRECT.id).orEmpty()
+            prefs.getString(KEY_TRANSLATOR_BACKEND, TranslatorBackend.BERGAMOT_MARIAN.id).orEmpty()
         )
         set(value) = prefs.edit().putString(KEY_TRANSLATOR_BACKEND, value.id).apply()
 
@@ -166,7 +172,7 @@ class AppPreferences(context: Context) {
         set(value) = prefs.edit().putFloat(KEY_OVERLAY_FONT_SIZE, value.coerceIn(14f, 24f)).apply()
 
     companion object {
-        private const val CURRENT_SCHEMA_VERSION = 4
+        private const val CURRENT_SCHEMA_VERSION = 5
         private const val KEY_PREF_SCHEMA_VERSION = "pref_schema_version"
         private const val KEY_MODEL_VARIANT = "model_variant"
         private const val KEY_SOURCE_LANG = "source_lang"

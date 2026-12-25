@@ -27,7 +27,7 @@ import com.cohere.transcribe.translator.translate.BergamotMarianTranslator
 import com.cohere.transcribe.translator.translate.CustomApiTranslator
 import com.cohere.transcribe.translator.translate.GoogleDirectTranslator
 import com.cohere.transcribe.translator.translate.LocalQwenTranslator
-import com.cohere.transcribe.translator.translate.MlKitOfflineTranslator
+import com.cohere.transcribe.translator.translate.OpenCcAssetHelper
 import com.cohere.transcribe.translator.translate.QwenSessionSnapshot
 import com.cohere.transcribe.translator.translate.TargetLanguage
 import com.cohere.transcribe.translator.translate.TranslationOutput
@@ -116,7 +116,7 @@ class AppEngineHub(context: Context) {
     val appContext: Context = context.applicationContext
     val prefs = AppPreferences(appContext)
     val historyRepo = HistoryRepository(appContext)
-    val mlKitTranslator = MlKitOfflineTranslator(appContext)
+    val openCcHelper = OpenCcAssetHelper(appContext)
     val googleDirectTranslator = GoogleDirectTranslator()
     val customApiTranslator = CustomApiTranslator()
     val qwenTranslator = LocalQwenTranslator(appContext)
@@ -155,7 +155,6 @@ class AppEngineHub(context: Context) {
 
     init {
         bgIoScope.launch {
-            mlKitTranslator.refreshDownloadedModels()
             bergamotTranslator.refreshInstalledPairs()
         }
     }
@@ -245,8 +244,8 @@ class AppEngineHub(context: Context) {
             softSplitMs = softSplit,
             hardSplitMs = hardSplit,
             preRollMs = 192,
-            interimIntervalMs = 1_000,
-            minInterimMs = 800,
+            interimIntervalMs = 750,
+            minInterimMs = 600,
             enableInterim = prefs.liveInterimEnabled,
             enableStrictVadFilter = prefs.enableStrictVadFilter
         )
@@ -381,11 +380,11 @@ class AppEngineHub(context: Context) {
     ): Result<String?> {
         val hw = DimensityHardwareProfile.inspect(appContext)
         val ramWarning = when {
-            variant == QwenLlmModelVariant.QWEN_3_5_4B_Q4_K_M && hw.totalRamGb < 10.5 ->
-                "提示：此裝置記憶體為 %.1f GB，Qwen3.5 4B 同時搭配語音辨識可能較吃緊；若閃退建議改用 2B 或 0.8B。".format(hw.totalRamGb)
-            variant == QwenLlmModelVariant.QWEN_3_5_4B_Q4_K_M &&
+            variant == QwenLlmModelVariant.QWEN_3_5_2B_Q4_K_M && hw.totalRamGb < 7.5 ->
+                "提醒：此裝置記憶體為 %.1f GB，Qwen3.5 2B 翻譯準確但很吃運算與記憶體；若卡頓建議改用 MarianMT 或 Qwen3.5 0.8B。".format(hw.totalRamGb)
+            variant == QwenLlmModelVariant.QWEN_3_5_2B_Q4_K_M &&
                 engineSnapshot.value.activeVariant == CohereModelVariant.COHERE_2_FULL_INT8 ->
-                "提示：目前同時載入 Cohere Full 2.1B 與 Qwen3.5 4B，建議將語音模型切回 Nano 450M 以保留足夠記憶體。"
+                "提醒：目前同時載入 Cohere Full 2.1B 與 Qwen3.5 2B（很吃運算與記憶體），建議語音改用 Nano 450M 或翻譯改用 MarianMT。"
             else -> null
         }
         val result = qwenTranslator.loadModel(variant, threads, warningNotice = ramWarning)
@@ -414,13 +413,13 @@ class AppEngineHub(context: Context) {
         val cleanText = text.trim()
         val targetBase = targetLanguage.code.lowercase().substringBefore('-').let { if (it == "cmn") "zh" else it }
         return when (backend) {
-            TranslatorBackend.LOCAL_QWEN -> {
+            TranslatorBackend.BERGAMOT_MARIAN -> {
                 if (cleanText.isEmpty()) {
-                    return TranslationOutput("", sourceLanguage.code, qwenSnapshot.value.activeVariant?.shortBadgeZh ?: "Qwen3.5", 0f)
+                    return TranslationOutput("", sourceLanguage.code, "MarianMT / Bergamot", 0f)
                 }
                 if (targetBase == "zh" && ScriptLanguageResolver.isPureChineseCandidate(cleanText, sourceLanguage)) {
                     val result = if (targetLanguage == TargetLanguage.ZH_TW && convertTw) {
-                        mlKitTranslator.toTraditionalChinese(cleanText)
+                        openCcHelper.toTraditionalChinese(cleanText)
                     } else {
                         cleanText
                     }
@@ -440,7 +439,46 @@ class AppEngineHub(context: Context) {
                         detectedConfidence = strongScript.confidence
                     )
                 }
-                val detected = mlKitTranslator.detectLanguageWithConfidence(cleanText, sourceLanguage)
+                val detected = openCcHelper.detectLanguageWithConfidence(cleanText, sourceLanguage)
+                bergamotTranslator.translate(
+                    text = cleanText,
+                    sourceHint = sourceLanguage,
+                    targetLanguage = targetLanguage,
+                    detectedCode = detected.code,
+                    detectedConfidence = detected.confidence,
+                    allowDownload = allowModelDownload,
+                    convertTraditional = convertTw,
+                    toTraditionalFn = openCcHelper::toTraditionalChinese,
+                    onStatus = onStatus
+                )
+            }
+            TranslatorBackend.LOCAL_QWEN -> {
+                if (cleanText.isEmpty()) {
+                    return TranslationOutput("", sourceLanguage.code, qwenSnapshot.value.activeVariant?.shortBadgeZh ?: "Qwen3.5", 0f)
+                }
+                if (targetBase == "zh" && ScriptLanguageResolver.isPureChineseCandidate(cleanText, sourceLanguage)) {
+                    val result = if (targetLanguage == TargetLanguage.ZH_TW && convertTw) {
+                        openCcHelper.toTraditionalChinese(cleanText)
+                    } else {
+                        cleanText
+                    }
+                    return TranslationOutput(
+                        translatedText = result,
+                        detectedSourceLanguageCode = "zh",
+                        usedBackendLabel = if (targetLanguage == TargetLanguage.ZH_TW && convertTw) "OpenCC 繁中轉換" else "原語言直出",
+                        detectedConfidence = if (sourceLanguage == CohereLanguage.ZH) 1.0f else 0.85f
+                    )
+                }
+                val strongScript = ScriptLanguageResolver.detectByScript(cleanText)
+                if (strongScript != null && strongScript.code == targetBase) {
+                    return TranslationOutput(
+                        translatedText = cleanText,
+                        detectedSourceLanguageCode = strongScript.code,
+                        usedBackendLabel = "原語言直出",
+                        detectedConfidence = strongScript.confidence
+                    )
+                }
+                val detected = openCcHelper.detectLanguageWithConfidence(cleanText, sourceLanguage)
                 if (detected.code == targetBase && detected.confidence >= 0.80f && targetBase != "zh") {
                     return TranslationOutput(
                         translatedText = cleanText,
@@ -453,7 +491,7 @@ class AppEngineHub(context: Context) {
                 val wrappedPartial: ((String) -> Unit)? = if (onPartialTranslation != null) {
                     { partial ->
                         val formatted = if (targetLanguage == TargetLanguage.ZH_TW && convertTw) {
-                            mlKitTranslator.toTraditionalChinese(partial)
+                            openCcHelper.toTraditionalChinese(partial)
                         } else {
                             partial
                         }
@@ -475,7 +513,7 @@ class AppEngineHub(context: Context) {
                     onPartialTranslation = wrappedPartial
                 )
                 if (targetLanguage == TargetLanguage.ZH_TW && convertTw) {
-                    qwenOut.copy(translatedText = mlKitTranslator.toTraditionalChinese(qwenOut.translatedText))
+                    qwenOut.copy(translatedText = openCcHelper.toTraditionalChinese(qwenOut.translatedText))
                 } else {
                     qwenOut
                 }
@@ -490,7 +528,7 @@ class AppEngineHub(context: Context) {
                     modelName = prefs.apiModel
                 )
                 if (targetLanguage == TargetLanguage.ZH_TW && convertTw) {
-                    rawOut.copy(translatedText = mlKitTranslator.toTraditionalChinese(rawOut.translatedText))
+                    rawOut.copy(translatedText = openCcHelper.toTraditionalChinese(rawOut.translatedText))
                 } else {
                     rawOut
                 }
@@ -501,7 +539,7 @@ class AppEngineHub(context: Context) {
                 }
                 if (targetBase == "zh" && ScriptLanguageResolver.isPureChineseCandidate(cleanText, sourceLanguage)) {
                     val result = if (targetLanguage == TargetLanguage.ZH_TW && convertTw) {
-                        mlKitTranslator.toTraditionalChinese(cleanText)
+                        openCcHelper.toTraditionalChinese(cleanText)
                     } else {
                         cleanText
                     }
@@ -530,7 +568,7 @@ class AppEngineHub(context: Context) {
                     else -> sourceLanguage.code
                 }
                 if (strongScript == null && sourceLanguage != CohereLanguage.AUTO && slHint == targetBase && targetBase != "zh") {
-                    val autoDetected = mlKitTranslator.detectLanguageWithConfidence(cleanText, CohereLanguage.AUTO)
+                    val autoDetected = openCcHelper.detectLanguageWithConfidence(cleanText, CohereLanguage.AUTO)
                     if (autoDetected.code == targetBase && autoDetected.confidence >= 0.80f) {
                         return TranslationOutput(
                             translatedText = cleanText,
@@ -555,7 +593,7 @@ class AppEngineHub(context: Context) {
                             isInterim = isInterim
                         )
                         return if (targetLanguage == TargetLanguage.ZH_TW && convertTw) {
-                            onlineOut.copy(translatedText = mlKitTranslator.toTraditionalChinese(onlineOut.translatedText))
+                            onlineOut.copy(translatedText = openCcHelper.toTraditionalChinese(onlineOut.translatedText))
                         } else {
                             onlineOut
                         }
@@ -568,142 +606,76 @@ class AppEngineHub(context: Context) {
                     onlineFailed = true
                 }
 
-                if (qwenTranslator.isLoaded && !isInterim) {
-                    try {
-                        val detected = mlKitTranslator.detectLanguageWithConfidence(cleanText, sourceLanguage)
-                        val effectiveHintForQwen = resolveQwenSourceHint(cleanText, sourceLanguage, detected.code, detected.confidence)
-                        val wrappedPartial: ((String) -> Unit)? = if (onPartialTranslation != null) {
-                            { partial ->
-                                val formatted = if (targetLanguage == TargetLanguage.ZH_TW && convertTw) {
-                                    mlKitTranslator.toTraditionalChinese(partial)
-                                } else {
-                                    partial
-                                }
-                                onPartialTranslation(formatted)
-                            }
-                        } else {
-                            null
-                        }
-                        onStatus?.invoke("${qwenSnapshot.value.activeVariant?.shortBadgeZh ?: "本機 LLM"} 離線備援翻譯中...")
-                        val qwenOut = qwenTranslator.translate(
-                            text = cleanText,
-                            sourceHint = effectiveHintForQwen,
-                            targetLanguage = targetLanguage,
-                            isInterim = false,
-                            detectedSourceOverride = detected.code,
-                            detectedConfidenceOverride = detected.confidence,
-                            onPartialTranslation = wrappedPartial
-                        )
-                        val finalText = if (targetLanguage == TargetLanguage.ZH_TW && convertTw) {
-                            mlKitTranslator.toTraditionalChinese(qwenOut.translatedText)
-                        } else {
-                            qwenOut.translatedText
-                        }
-                        return qwenOut.copy(
-                            translatedText = finalText,
-                            usedBackendLabel = "${qwenOut.usedBackendLabel}（離線備援）"
-                        )
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (_: Throwable) {
-                        // Fall through to Bergamot / ML Kit Offline backup
-                    }
-                }
-
-                // Prefer already-installed Bergamot/MarianMT route (zero download, instant local NMT)
+                // Primary offline fallback: MarianMT / Bergamot (fast, lightweight, zero ML Kit)
+                val detectedForOffline = openCcHelper.detectLanguageWithConfidence(cleanText, sourceLanguage)
                 try {
-                    val detectedForBergamot = mlKitTranslator.detectLanguageWithConfidence(cleanText, sourceLanguage)
-                    if (bergamotTranslator.hasLocalRouteInstalled(detectedForBergamot.code, targetLanguage)) {
-                        val bergamotOut = bergamotTranslator.translate(
-                            text = cleanText,
-                            sourceHint = sourceLanguage,
-                            targetLanguage = targetLanguage,
-                            detectedCode = detectedForBergamot.code,
-                            detectedConfidence = detectedForBergamot.confidence,
-                            allowDownload = false,
-                            convertTraditional = convertTw,
-                            toTraditionalFn = mlKitTranslator::toTraditionalChinese,
-                            onStatus = onStatus
-                        )
-                        if (!bergamotOut.isDownloadingModel && bergamotOut.translatedText.isNotBlank()) {
-                            return bergamotOut.copy(usedBackendLabel = "${bergamotOut.usedBackendLabel}（離線備援）")
-                        }
-                    }
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (_: Throwable) {
-                    // Fall through to ML Kit Offline backup
-                }
-
-                try {
-                    val offlineOut = mlKitTranslator.translate(
+                    val bergamotOut = bergamotTranslator.translate(
                         text = cleanText,
                         sourceHint = sourceLanguage,
                         targetLanguage = targetLanguage,
+                        detectedCode = detectedForOffline.code,
+                        detectedConfidence = detectedForOffline.confidence,
                         allowDownload = allowModelDownload,
+                        convertTraditional = convertTw,
+                        toTraditionalFn = openCcHelper::toTraditionalChinese,
                         onStatus = onStatus
                     )
-                    if (!offlineOut.isDownloadingModel) {
-                        offlineOut.copy(usedBackendLabel = "${offlineOut.usedBackendLabel}（離線備援）")
-                    } else {
-                        offlineOut
+                    if (!bergamotOut.isDownloadingModel && bergamotOut.translatedText.isNotBlank()) {
+                        return bergamotOut.copy(usedBackendLabel = "${bergamotOut.usedBackendLabel}（離線備援）")
+                    }
+                    if (bergamotOut.isDownloadingModel && !qwenTranslator.isLoaded) {
+                        return bergamotOut
                     }
                 } catch (ce: CancellationException) {
                     throw ce
-                } catch (offlineErr: Throwable) {
-                    if (onlineFailed) {
-                        throw IllegalStateException("線上翻譯暫時無法連線，離線備援失敗：${offlineErr.message}", offlineErr)
+                } catch (bergamotErr: Throwable) {
+                    if (!qwenTranslator.isLoaded) {
+                        if (onlineFailed) {
+                            throw IllegalStateException("線上翻譯暫時無法連線，MarianMT 備援失敗：${bergamotErr.message}", bergamotErr)
+                        }
+                        throw bergamotErr
                     }
-                    throw offlineErr
                 }
-            }
-            TranslatorBackend.BERGAMOT_MARIAN -> {
-                if (cleanText.isEmpty()) {
-                    return TranslationOutput("", sourceLanguage.code, "MarianMT / Bergamot", 0f)
-                }
-                if (targetBase == "zh" && ScriptLanguageResolver.isPureChineseCandidate(cleanText, sourceLanguage)) {
-                    val result = if (targetLanguage == TargetLanguage.ZH_TW && convertTw) {
-                        mlKitTranslator.toTraditionalChinese(cleanText)
+
+                // Secondary offline fallback: loaded Qwen3.5 LLM (when already resident in RAM)
+                if (qwenTranslator.isLoaded && !isInterim) {
+                    val effectiveHintForQwen = resolveQwenSourceHint(
+                        cleanText, sourceLanguage, detectedForOffline.code, detectedForOffline.confidence
+                    )
+                    val wrappedPartial: ((String) -> Unit)? = if (onPartialTranslation != null) {
+                        { partial ->
+                            val formatted = if (targetLanguage == TargetLanguage.ZH_TW && convertTw) {
+                                openCcHelper.toTraditionalChinese(partial)
+                            } else {
+                                partial
+                            }
+                            onPartialTranslation(formatted)
+                        }
                     } else {
-                        cleanText
+                        null
                     }
-                    return TranslationOutput(
-                        translatedText = result,
-                        detectedSourceLanguageCode = "zh",
-                        usedBackendLabel = if (targetLanguage == TargetLanguage.ZH_TW && convertTw) "OpenCC 繁中轉換" else "原語言直出",
-                        detectedConfidence = if (sourceLanguage == CohereLanguage.ZH) 1.0f else 0.85f
+                    onStatus?.invoke("${qwenSnapshot.value.activeVariant?.shortBadgeZh ?: "Qwen3.5"} 離線備援翻譯中...")
+                    val qwenOut = qwenTranslator.translate(
+                        text = cleanText,
+                        sourceHint = effectiveHintForQwen,
+                        targetLanguage = targetLanguage,
+                        isInterim = false,
+                        detectedSourceOverride = detectedForOffline.code,
+                        detectedConfidenceOverride = detectedForOffline.confidence,
+                        onPartialTranslation = wrappedPartial
+                    )
+                    val finalText = if (targetLanguage == TargetLanguage.ZH_TW && convertTw) {
+                        openCcHelper.toTraditionalChinese(qwenOut.translatedText)
+                    } else {
+                        qwenOut.translatedText
+                    }
+                    return qwenOut.copy(
+                        translatedText = finalText,
+                        usedBackendLabel = "${qwenOut.usedBackendLabel}（離線備援）"
                     )
                 }
-                val strongScript = ScriptLanguageResolver.detectByScript(cleanText)
-                if (strongScript != null && strongScript.code == targetBase) {
-                    return TranslationOutput(
-                        translatedText = cleanText,
-                        detectedSourceLanguageCode = strongScript.code,
-                        usedBackendLabel = "原語言直出",
-                        detectedConfidence = strongScript.confidence
-                    )
-                }
-                val detected = mlKitTranslator.detectLanguageWithConfidence(cleanText, sourceLanguage)
-                bergamotTranslator.translate(
-                    text = cleanText,
-                    sourceHint = sourceLanguage,
-                    targetLanguage = targetLanguage,
-                    detectedCode = detected.code,
-                    detectedConfidence = detected.confidence,
-                    allowDownload = allowModelDownload,
-                    convertTraditional = convertTw,
-                    toTraditionalFn = mlKitTranslator::toTraditionalChinese,
-                    onStatus = onStatus
-                )
-            }
-            TranslatorBackend.MLKIT_OFFLINE -> {
-                mlKitTranslator.translate(
-                    text = cleanText,
-                    sourceHint = sourceLanguage,
-                    targetLanguage = targetLanguage,
-                    allowDownload = allowModelDownload,
-                    onStatus = onStatus
-                )
+
+                throw IllegalStateException("線上翻譯暫時無法連線，且尚未安裝對應的 MarianMT 離線語言包")
             }
         }
     }
@@ -734,6 +706,7 @@ class AppEngineHub(context: Context) {
         sourceLanguage: CohereLanguage = prefs.sourceLanguage,
         transcriptMode: TranscriptMode = prefs.transcriptMode,
         convertTraditional: Boolean = prefs.convertChineseToTraditional,
+        maxTokensCap: Int? = null,
         onPartialText: ((String) -> Unit)? = null,
         onFirstToken: ((Long) -> Unit)? = null,
         onChunkProgress: ((Int, Int) -> Unit)? = null,
@@ -751,7 +724,8 @@ class AppEngineHub(context: Context) {
                 isCancelled = isCancelled,
                 onFirstToken = onFirstToken,
                 onChunkProgress = onChunkProgress,
-                enableRepetitionGuard = useRepetitionGuard
+                enableRepetitionGuard = useRepetitionGuard,
+                maxTokensCap = maxTokensCap
             )
         }
         val cleanRaw = if (useSanitizer) {
@@ -764,7 +738,7 @@ class AppEngineHub(context: Context) {
             convertTraditional &&
             ScriptLanguageResolver.isPureChineseCandidate(cleanRaw, sourceLanguage)
         ) {
-            mlKitTranslator.toTraditionalChinese(cleanRaw)
+            openCcHelper.toTraditionalChinese(cleanRaw)
         } else {
             cleanRaw
         }
@@ -797,6 +771,7 @@ class AppEngineHub(context: Context) {
             sourceLanguage = sourceLanguage,
             transcriptMode = transcriptMode,
             convertTraditional = convertTraditional,
+            maxTokensCap = if (isInterim) 48 else null,
             onPartialText = onPartialText,
             onFirstToken = onFirstToken,
             onChunkProgress = onChunkProgress,
@@ -872,7 +847,7 @@ class AppEngineHub(context: Context) {
             prefs.convertChineseToTraditional &&
             ScriptLanguageResolver.isPureChineseCandidate(text, sourceLanguage)
         ) {
-            mlKitTranslator.toTraditionalChinese(text)
+            openCcHelper.toTraditionalChinese(text)
         } else {
             text
         }
@@ -883,6 +858,5 @@ class AppEngineHub(context: Context) {
         engine = null
         runCatching { qwenTranslator.close() }
         runCatching { bergamotTranslator.close() }
-        mlKitTranslator.close()
     }
 }

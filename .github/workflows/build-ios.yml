@@ -172,7 +172,7 @@ jobs:
             CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip
 
   publish-ios-release:
-    name: Publish GitHub Release v1.0.0-ios
+    name: Publish GitHub Release v1.1.0-ios
     needs: [ build-and-test-ios ]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
@@ -190,34 +190,31 @@ jobs:
           sha256sum CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Create or update GitHub Release v1.0.0-ios
+      - name: Create or update GitHub Release v1.1.0-ios
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd release-assets
-          if gh release view v1.0.0-ios --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload v1.0.0-ios \
+          if gh release view v1.1.0-ios --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload v1.1.0-ios \
               CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa \
               CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip \
               SHA256SUMS.txt \
               --repo "${{ github.repository }}" \
               --clobber
           else
-            gh release create v1.0.0-ios \
+            gh release create v1.1.0-ios \
               CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa \
               CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip \
               SHA256SUMS.txt \
               --repo "${{ github.repository }}" \
-              --title "Cohere Transcribe 2.0 iOS / iPadOS v1.0.0-ios" \
-              --notes "雲端虛擬 macOS (macos-15, Xcode 16.4) 實機編譯並通過 iOS 模擬器單元測試與真實 Silero VAD v5 ONNX 推論驗證。
+              --title "Cohere Transcribe 2.0 iOS / iPadOS v1.1.0-ios (MarianMT INT8 ONNX 主力離線 + SIMD 極速轉譯)" \
+              --notes "雲端虛擬 macOS (macos-15, Xcode 16.4) 實機編譯並通過 iOS 模擬器單元測試（含真實 Silero VAD v5 ONNX、MarianMT Unigram 分詞／路由與 Bool 張量驗證）。
 
-          - **CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa**：arm64 未簽章封裝（含主 App 與輕量 ReplayKit 螢幕廣播 Extension），可用 Sideloadly / AltStore / SideStore / TrollStore 重簽安裝；免費 Apple ID 需每 7 天續簽。
-          - **CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip**：完整 XcodeGen 原始碼專案包（含 Silero VAD v5 與 OpenCC 字典），於 Mac 解壓後執行 \`cd ios && ./scripts/setup_xcode.sh\` 即可用個人 Xcode 簽章安裝至 iPhone / iPad。
-          - **SHA256SUMS.txt**：各檔案 SHA-256 校驗碼。
-
-          **架構與限制說明**：
-          - 採用微軟官方 NuGet \`Microsoft.ML.OnnxRuntime\` 1.23.2（靜態 \`onnxruntime.xcframework\`），避開 \`download.onnxruntime.ai\` 憑證失效問題。
-          - 跨 App 系統音訊透過 ReplayKit Broadcast Upload Extension（< 15 MB 記憶體）經本機 TCP \`127.0.0.1:45821\` 串流給主 App，搭配子母畫面（PiP）顯示雙語字幕。
-          - DRM 受保護內容與通話音訊會被 iOS 系統自動靜音，請改用麥克風即時模式。
-          - 建議 6–8 GB RAM 裝置使用 **Nano 450M INT8**；**Full 2.1B INT8** 僅建議 12–16 GB RAM 的 iPad Pro（M 系列）。"
+          **v1.1.0-ios 重點更新**：
+          - **原生扶正 MarianMT INT8 ONNX（預設主力離線翻譯）**：直接在裝置端透過 \`onnxruntime.xcframework\` 執行 6 層極速 MarianMT 模型（英→中、中→英、多語→英、英→多語、日→英、韓→英，單包約 110 MB），支援自動英文樞紐、OpenCC 台灣繁中與記憶體吃緊自動釋放。
+          - **Qwen3.5 雙模型推薦（0.8B / 2B）與資源提示**：於自訂 API / 本機 LLM 設定提供 \`qwen3.5:0.8b\`、\`qwen3.5:2b\` 快速按鈕、自動清除 \`<think>\` 推理標籤，並明確標示「高準確度・很吃運算資源」。
+          - **ASR 與字幕產出全面加速**：導入 Accelerate \`vDSP_maxvi\` SIMD argmax、可重用 Mel 特徵緩衝、串流逐詞預覽（\`onPartialText\`）、預覽 token 上限 48 與 750ms/600ms 緊湊觸發節奏。
+          - **CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa**：arm64 未簽章封裝（含主 App 與輕量 ReplayKit 螢幕廣播 Extension），可用 Sideloadly / AltStore / SideStore / TrollStore 重簽安裝。
+          - **CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip**：完整 XcodeGen 原始碼專案包（含 Silero VAD v5 與 OpenCC 字典）。"
           fi

@@ -89,8 +89,8 @@ jobs:
             Write-Error "No MSI produced"
             exit 1
           }
-          Copy-Item $msi.FullName "CohereTranscribe2-1.1.0.msi" -Force
-          Get-Item "CohereTranscribe2-Windows-x64-Portable.zip", "CohereTranscribe2-1.1.0.msi" | Format-Table Name, Length
+          Copy-Item $msi.FullName "CohereTranscribe2-1.2.0.msi" -Force
+          Get-Item "CohereTranscribe2-Windows-x64-Portable.zip", "CohereTranscribe2-1.2.0.msi" | Format-Table Name, Length
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
@@ -98,7 +98,7 @@ jobs:
           name: cohere-transcribe-windows-x64
           path: |
             CohereTranscribe2-Windows-x64-Portable.zip
-            CohereTranscribe2-1.1.0.msi
+            CohereTranscribe2-1.2.0.msi
 
   build-macos:
     name: macOS Apple Silicon (DMG)
@@ -184,7 +184,7 @@ jobs:
           path: CohereTranscribe2-macOS-arm64.dmg
 
   publish-release:
-    name: Publish GitHub Release v1.1.0
+    name: Publish GitHub Release v1.2.0
     needs: [ build-windows, build-macos ]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
@@ -199,35 +199,35 @@ jobs:
         run: |
           cd release-assets
           ls -lh
-          sha256sum CohereTranscribe2-macOS-arm64.dmg CohereTranscribe2-1.1.0.msi CohereTranscribe2-Windows-x64-Portable.zip > SHA256SUMS.txt
+          sha256sum CohereTranscribe2-macOS-arm64.dmg CohereTranscribe2-1.2.0.msi CohereTranscribe2-Windows-x64-Portable.zip > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Create or update GitHub Release v1.1.0
+      - name: Create or update GitHub Release v1.2.0
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd release-assets
-          if gh release view v1.1.0 --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload v1.1.0 \
+          if gh release view v1.2.0 --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload v1.2.0 \
               CohereTranscribe2-macOS-arm64.dmg \
-              CohereTranscribe2-1.1.0.msi \
+              CohereTranscribe2-1.2.0.msi \
               CohereTranscribe2-Windows-x64-Portable.zip \
               SHA256SUMS.txt \
               --repo "${{ github.repository }}" \
               --clobber
           else
-            gh release create v1.1.0 \
+            gh release create v1.2.0 \
               CohereTranscribe2-macOS-arm64.dmg \
-              CohereTranscribe2-1.1.0.msi \
+              CohereTranscribe2-1.2.0.msi \
               CohereTranscribe2-Windows-x64-Portable.zip \
               SHA256SUMS.txt \
               --repo "${{ github.repository }}" \
-              --title "Cohere Transcribe 2.0 Desktop v1.1.0 (Local Offline ONNX + Ollama/LM Studio + Windows & macOS)" \
-              --notes "Desktop v1.1.0 新增完整本機離線翻譯與一鍵本機 LLM 串接，並移除 Google 線上直譯硬性冷卻阻斷：
+              --title "Cohere Transcribe 2.0 Desktop v1.2.0 (MarianMT INT8 ONNX 主力離線 + 雙 Qwen3.5 + 極速串流)" \
+              --notes "Desktop v1.2.0 全面扶正 MarianMT INT8 ONNX 為預設主力離線翻譯引擎，同步聚焦 Qwen3.5 雙模型並優化轉錄與翻譯產出速度：
 
-          - **內建本機離線翻譯引擎（免網路、免安裝外部軟體）**：App 內可直接下載載入 Meta NLLB-200 Distilled 600M INT8（高精準推薦，約 870 MB）或 M2M100 418M INT8（極速輕量，約 610 MB），完整支援全部 15 種目標語言離線互譯與 OpenCC 台灣繁中詞彙轉換。
-          - **本機 Ollama / LM Studio 一鍵自動偵測**：自動掃描 127.0.0.1:11434 (Ollama) 與 127.0.0.1:1234 (LM Studio) 已安裝模型、支援一鍵選用並自動過濾 <think> 推理標籤。
-          - **智慧直譯 + 本機離線自動備援**：移除 Google 直譯冷卻卡頓、辨識完成即先顯示原文，且當網路異常或受限時自動無縫切換至已載入的本機離線模型。
-          - **CohereTranscribe2-1.1.0.msi / CohereTranscribe2-Windows-x64-Portable.zip**：Windows x64 安裝版與免安裝版。
+          - **扶正 MarianMT INT8 ONNX（預設主力離線翻譯）**：新增 6 層極速神經翻譯模型（英→中、中→英、多語→英、英→多語、日→英、韓→英，單包約 110 MB），解碼速度較 600M 模型快 4–8 倍，並支援自動英文樞紐多語互譯與即時預覽翻譯。
+          - **本機 LLM 聚焦 Qwen3.5 雙推薦（0.8B / 2B）**：強調「翻譯準確但很吃運算資源」，一鍵套用 qwen3.5:0.8b / qwen3.5:2b 並自動過濾 <think> 標籤。
+          - **轉錄與翻譯管線全面加速**：ASR 核心採用可重用 Direct ByteBuffer 與扁平化 Mel 濾波組減少 GC/JNI 複製、即時字幕串流逐詞輸出、預覽階段 token 上限 48 與更緊湊的 750ms/600ms 觸發節奏。
+          - **CohereTranscribe2-1.2.0.msi / CohereTranscribe2-Windows-x64-Portable.zip**：Windows x64 安裝版與免安裝版。
           - **CohereTranscribe2-macOS-arm64.dmg**：macOS Apple Silicon 安裝映像檔。"
           fi

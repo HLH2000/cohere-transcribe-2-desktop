@@ -41,12 +41,19 @@ public final class CohereMelFeatureExtractor {
     private let normEpsilon: Double = 1e-5
 
     private let window: [Double]
-    private let melFilters: [[Double]]
     private let melStartBin: [Int]
     private let melEndBin: [Int]
+    private let melFlatOffset: [Int]
+    private let melFlatWeights: [Double]
     private let bitReverse: [Int]
     private let twiddleCos: [Double]
     private let twiddleSin: [Double]
+
+    private var scratchPreemph: [Float] = []
+    private var scratchLogMel: [Double] = []
+    private var scratchRe: [Double]
+    private var scratchIm: [Double]
+    private var scratchPower: [Double]
 
     public init(
         sampleRate: Int = 16_000,
@@ -67,6 +74,9 @@ public final class CohereMelFeatureExtractor {
         self.numFreqBins = nFft / 2 + 1
         self.padWidth = nFft / 2
         self.winOffset = (nFft - winLength) / 2
+        self.scratchRe = Array(repeating: 0.0, count: nFft)
+        self.scratchIm = Array(repeating: 0.0, count: nFft)
+        self.scratchPower = Array(repeating: 0.0, count: nFft / 2 + 1)
 
         self.window = (0..<winLength).map { n in
             0.5 * (1.0 - cos(2.0 * Double.pi * Double(n) / Double(winLength - 1)))
@@ -78,10 +88,12 @@ public final class CohereMelFeatureExtractor {
             minFreq: 0.0,
             maxFreq: Double(sampleRate) / 2.0
         )
-        self.melFilters = filters
 
         var starts = Array(repeating: 0, count: numMelBins)
         var ends = Array(repeating: 0, count: numMelBins)
+        var offsets = Array(repeating: 0, count: numMelBins)
+        var flatWeights: [Double] = []
+        flatWeights.reserveCapacity(numMelBins * 6)
         for m in 0..<numMelBins {
             let row = filters[m]
             var start = -1
@@ -90,11 +102,21 @@ public final class CohereMelFeatureExtractor {
                 if start == -1 { start = k }
                 end = k + 1
             }
-            starts[m] = (start == -1) ? 0 : start
-            ends[m] = (end == -1) ? 0 : end
+            let s = (start == -1) ? 0 : start
+            let e = (end == -1) ? 0 : end
+            starts[m] = s
+            ends[m] = e
+            offsets[m] = flatWeights.count
+            if e > s {
+                for k in s..<e {
+                    flatWeights.append(row[k])
+                }
+            }
         }
         self.melStartBin = starts
         self.melEndBin = ends
+        self.melFlatOffset = offsets
+        self.melFlatWeights = flatWeights
 
         let logN = nFft.trailingZeroBitCount
         var rev = Array(repeating: 0, count: nFft)
@@ -141,77 +163,92 @@ public final class CohereMelFeatureExtractor {
             )
         }
 
-        var preemph = Array(repeating: Float(0), count: rawAudio.count)
-        preemph[0] = rawAudio[0]
+        let audioLen = rawAudio.count
+        if scratchPreemph.count < audioLen {
+            scratchPreemph = Array(repeating: Float(0), count: audioLen)
+        }
+        scratchPreemph[0] = rawAudio[0]
         if preemphasis != 0 {
-            for i in 1..<rawAudio.count {
-                preemph[i] = rawAudio[i] - preemphasis * rawAudio[i - 1]
+            let coeff = preemphasis
+            for i in 1..<audioLen {
+                scratchPreemph[i] = rawAudio[i] - coeff * rawAudio[i - 1]
             }
         } else {
-            preemph = rawAudio
+            for i in 1..<audioLen {
+                scratchPreemph[i] = rawAudio[i]
+            }
         }
 
-        var logMel = Array(repeating: 0.0, count: numMelBins * numFrames)
-        var re = Array(repeating: 0.0, count: nFft)
-        var im = Array(repeating: 0.0, count: nFft)
-        var power = Array(repeating: 0.0, count: numFreqBins)
+        let totalMelSize = numMelBins * numFrames
+        if scratchLogMel.count < totalMelSize {
+            scratchLogMel = Array(repeating: 0.0, count: totalMelSize)
+        }
 
         for t in 0..<numFrames {
             for i in 0..<nFft {
-                re[i] = 0.0
-                im[i] = 0.0
+                scratchRe[i] = 0.0
+                scratchIm[i] = 0.0
             }
 
-            let frameStart = t * hopLength - padWidth
-            for n in 0..<winLength {
-                let srcIdx = frameStart + winOffset + n
-                if srcIdx >= 0 && srcIdx < preemph.count {
-                    re[winOffset + n] = Double(preemph[srcIdx]) * window[n]
+            let baseSrc = t * hopLength - padWidth + winOffset
+            if baseSrc >= 0 && baseSrc + winLength <= audioLen {
+                for n in 0..<winLength {
+                    scratchRe[winOffset + n] = Double(scratchPreemph[baseSrc + n]) * window[n]
+                }
+            } else {
+                for n in 0..<winLength {
+                    let srcIdx = baseSrc + n
+                    if srcIdx >= 0 && srcIdx < audioLen {
+                        scratchRe[winOffset + n] = Double(scratchPreemph[srcIdx]) * window[n]
+                    }
                 }
             }
 
-            fftInPlace(&re, &im)
+            fftInPlace(&scratchRe, &scratchIm)
 
             for k in 0..<numFreqBins {
-                let r = re[k]
-                let imag = im[k]
-                power[k] = r * r + imag * imag
+                let r = scratchRe[k]
+                let imag = scratchIm[k]
+                scratchPower[k] = r * r + imag * imag
             }
 
             for m in 0..<numMelBins {
-                let row = melFilters[m]
                 let kStart = melStartBin[m]
                 let kEnd = melEndBin[m]
+                var wIdx = melFlatOffset[m]
                 var energy = 0.0
-                for k in kStart..<kEnd {
-                    energy += row[k] * power[k]
+                var k = kStart
+                while k < kEnd {
+                    energy += melFlatWeights[wIdx] * scratchPower[k]
+                    wIdx += 1
+                    k += 1
                 }
-                logMel[m * numFrames + t] = log(energy + logZeroGuard)
+                scratchLogMel[m * numFrames + t] = log(energy + logZeroGuard)
             }
         }
 
-        var out = Array(repeating: Float(0), count: numMelBins * numFrames)
+        var out = Array(repeating: Float(0), count: totalMelSize)
         var absMax: Float = 0.0
         let denom = Double(numFrames - 1)
 
         for m in 0..<numMelBins {
             let rowOffset = m * numFrames
-            let f0 = logMel[rowOffset]
+            let f0 = scratchLogMel[rowOffset]
             var deltaSum = 0.0
             for t in 0..<numFrames {
-                deltaSum += logMel[rowOffset + t] - f0
+                deltaSum += scratchLogMel[rowOffset + t] - f0
             }
             let mean = f0 + deltaSum / Double(numFrames)
 
             var varSum = 0.0
             for t in 0..<numFrames {
-                let diff = logMel[rowOffset + t] - mean
+                let diff = scratchLogMel[rowOffset + t] - mean
                 varSum += diff * diff
             }
             let invStd = 1.0 / (sqrt(varSum / denom) + normEpsilon)
 
             for t in 0..<numFrames {
-                let v = Float((logMel[rowOffset + t] - mean) * invStd)
+                let v = Float((scratchLogMel[rowOffset + t] - mean) * invStd)
                 out[rowOffset + t] = v
                 let a = abs(v)
                 if a > absMax { absMax = a }

@@ -456,9 +456,11 @@ class LocalOnnxTranslationEngine(
     private val presEncoderKeyNames: Array<String>
     private val presEncoderValNames: Array<String>
 
-    private val singleStepBuf = LongArray(1)
+    private var encIdsDirect: LongBuffer = ByteBuffer.allocateDirect(MAX_ENCODER_TOKENS * 8).order(ByteOrder.nativeOrder()).asLongBuffer()
+    private var encMaskDirect: LongBuffer = ByteBuffer.allocateDirect(MAX_ENCODER_TOKENS * 8).order(ByteOrder.nativeOrder()).asLongBuffer()
+    private val singleStepDirect: LongBuffer = ByteBuffer.allocateDirect(8).order(ByteOrder.nativeOrder()).asLongBuffer()
     private val singleStepShape = longArrayOf(1L, 1L)
-    private val prefillBuf = LongArray(2)
+    private val prefillDirect: LongBuffer = ByteBuffer.allocateDirect(16).order(ByteOrder.nativeOrder()).asLongBuffer()
     private val prefillShape = longArrayOf(1L, 2L)
     private var logitsScratch: FloatArray
 
@@ -720,24 +722,29 @@ class LocalOnnxTranslationEngine(
         val rawSubwords = tokenizer.encode(chunkText)
         if (rawSubwords.isEmpty()) return ""
 
-        val cappedSubwords = if (rawSubwords.size > MAX_ENCODER_TOKENS - 2) {
-            rawSubwords.copyOf(MAX_ENCODER_TOKENS - 2)
-        } else {
-            rawSubwords
-        }
+        val cappedCount = min(rawSubwords.size, MAX_ENCODER_TOKENS - 2)
 
-        // Input sequence: [srcLangId, ...subwords..., eosId]
-        val encLen = cappedSubwords.size + 2
-        val encIds = LongArray(encLen)
-        val encMask = LongArray(encLen) { 1L }
-        encIds[0] = srcTagId.toLong()
-        for (i in cappedSubwords.indices) {
-            encIds[i + 1] = cappedSubwords[i].toLong()
+        // Input sequence: [srcLangId, ...subwords..., eosId] in reusable direct native LongBuffers
+        val encLen = cappedCount + 2
+        if (encIdsDirect.capacity() < encLen) {
+            encIdsDirect = ByteBuffer.allocateDirect(encLen * 8).order(ByteOrder.nativeOrder()).asLongBuffer()
+            encMaskDirect = ByteBuffer.allocateDirect(encLen * 8).order(ByteOrder.nativeOrder()).asLongBuffer()
         }
-        encIds[encLen - 1] = eosId.toLong()
+        encIdsDirect.clear()
+        encMaskDirect.clear()
+        encIdsDirect.put(srcTagId.toLong())
+        encMaskDirect.put(1L)
+        for (i in 0 until cappedCount) {
+            encIdsDirect.put(rawSubwords[i].toLong())
+            encMaskDirect.put(1L)
+        }
+        encIdsDirect.put(eosId.toLong())
+        encMaskDirect.put(1L)
+        encIdsDirect.flip()
+        encMaskDirect.flip()
 
         val encShape = longArrayOf(1L, encLen.toLong())
-        val tokenBudget = min(maxNewTokens, (cappedSubwords.size * 3 + 16).coerceAtLeast(20))
+        val tokenBudget = min(maxNewTokens, (cappedCount * 3 + 16).coerceAtLeast(20))
 
         var encIdsTensor: OnnxTensor? = null
         var encMaskTensor: OnnxTensor? = null
@@ -749,8 +756,8 @@ class LocalOnnxTranslationEngine(
         var prevStepResult: OrtSession.Result? = null
 
         try {
-            encIdsTensor = OnnxTensor.createTensor(env, LongBuffer.wrap(encIds), encShape)
-            encMaskTensor = OnnxTensor.createTensor(env, LongBuffer.wrap(encMask), encShape)
+            encIdsTensor = OnnxTensor.createTensor(env, encIdsDirect, encShape)
+            encMaskTensor = OnnxTensor.createTensor(env, encMaskDirect, encShape)
             encResult = encoderSession.run(
                 mapOf(
                     "input_ids" to encIdsTensor,
@@ -769,11 +776,13 @@ class LocalOnnxTranslationEngine(
             useCacheTrueTensor = OnnxTensor.createTensor(env, booleanArrayOf(true))
 
             // Step 0 (prefill): feed [decoder_start_token_id (=2), targetLangId]
-            prefillBuf[0] = eosId.toLong()
-            prefillBuf[1] = tgtTagId.toLong()
+            prefillDirect.clear()
+            prefillDirect.put(eosId.toLong())
+            prefillDirect.put(tgtTagId.toLong())
+            prefillDirect.flip()
             val decMap = HashMap<String, OnnxTensor>(numLayers * 4 + 6)
 
-            OnnxTensor.createTensor(env, LongBuffer.wrap(prefillBuf), prefillShape).use { prefillIdsTensor ->
+            OnnxTensor.createTensor(env, prefillDirect, prefillShape).use { prefillIdsTensor ->
                 decMap["encoder_attention_mask"] = encMaskTensor
                 decMap["input_ids"] = prefillIdsTensor
                 decMap["encoder_hidden_states"] = encHidden
@@ -817,10 +826,12 @@ class LocalOnnxTranslationEngine(
                 }
                 if (step == tokenBudget - 1) break
 
-                singleStepBuf[0] = nextId.toLong()
+                singleStepDirect.clear()
+                singleStepDirect.put(nextId.toLong())
+                singleStepDirect.flip()
                 val stepRes: OrtSession.Result = OnnxTensor.createTensor(
                     env,
-                    LongBuffer.wrap(singleStepBuf),
+                    singleStepDirect,
                     singleStepShape
                 ).use { stepIdsTensor ->
                     decMap.clear()

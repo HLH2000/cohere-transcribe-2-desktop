@@ -188,7 +188,7 @@ static OrtMemoryInfo *CohereGetCpuMemoryInfo(NSError **error) {
         return nil;
     }
 
-    NSMutableData *mutableCopy = [NSMutableData dataWithData:data];
+    NSMutableData *mutableCopy = (expectedBytes > 0) ? [NSMutableData dataWithData:data] : [NSMutableData dataWithLength:1];
     OrtValue *val = nullptr;
     OrtStatus *status = api->CreateTensorWithDataAsOrtValue(
         memInfo,
@@ -234,6 +234,17 @@ static OrtMemoryInfo *CohereGetCpuMemoryInfo(NSError **error) {
                              error:error];
 }
 
++ (nullable instancetype)tensorWithBoolData:(NSData *)data
+                                      shape:(NSArray<NSNumber *> *)shape
+                                      error:(NSError **)error {
+    return [self tensorWithRawData:data
+                             shape:shape
+                       onnxTypeInt:ONNX_TENSOR_ELEMENT_DATA_TYPE_BOOL
+                       elementType:CohereOrtElementTypeBool
+                       elementSize:sizeof(bool)
+                             error:error];
+}
+
 - (nullable instancetype)initWithOwnedOrtValue:(OrtValue *)value error:(NSError **)error {
     self = [super init];
     if (!self) {
@@ -276,6 +287,9 @@ static OrtMemoryInfo *CohereGetCpuMemoryInfo(NSError **error) {
             break;
         case ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64:
             _elementType = CohereOrtElementTypeInt64;
+            break;
+        case ONNX_TENSOR_ELEMENT_DATA_TYPE_BOOL:
+            _elementType = CohereOrtElementTypeBool;
             break;
         default:
             _elementType = CohereOrtElementTypeUnknown;

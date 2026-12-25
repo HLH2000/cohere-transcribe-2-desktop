@@ -134,8 +134,6 @@ data class MainUiState(
     val downloadingBergamotPairs: Map<String, String> = emptyMap(),
     val isTestingBergamot: Boolean = false,
     val bergamotTestResult: String? = null,
-    val downloadedMlKitLanguages: List<String> = emptyList(),
-    val downloadingMlKitLanguages: Set<String> = emptySet(),
     val history: List<HistoryItem> = emptyList()
 )
 
@@ -267,16 +265,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             hub.loadHistoryAndSeedStats()
         }
         viewModelScope.launch {
-            hub.mlKitTranslator.downloadedLanguages.collect { langs ->
-                _uiState.update { it.copy(downloadedMlKitLanguages = langs.sorted()) }
-            }
-        }
-        viewModelScope.launch {
-            hub.mlKitTranslator.downloadingLanguages.collect { downloading ->
-                _uiState.update { it.copy(downloadingMlKitLanguages = downloading) }
-            }
-        }
-        viewModelScope.launch {
             hub.bergamotTranslator.installedPairs.collect { pairs ->
                 _uiState.update { it.copy(installedBergamotPairs = pairs) }
             }
@@ -287,7 +275,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
-            refreshMlKitModels()
             refreshBergamotPairs()
         }
 
@@ -331,41 +318,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun refreshMlKitModels() {
-        viewModelScope.launch {
-            val langs = hub.mlKitTranslator.refreshDownloadedModels()
-            _uiState.update { it.copy(downloadedMlKitLanguages = langs) }
-        }
-    }
-
-    fun downloadMlKitModel(mlKitCode: String) {
-        val label = com.cohere.transcribe.translator.translate.MlKitOfflineTranslator.displayNameForMlKit(mlKitCode)
-        viewModelScope.launch {
-            _uiState.update { it.copy(statusMessage = "正在下載 $label 離線翻譯包...", errorBanner = null) }
-            val result = hub.mlKitTranslator.downloadLanguageModel(mlKitCode)
-            result.onSuccess {
-                _uiState.update { it.copy(statusMessage = "$label 離線翻譯包已就緒") }
-            }.onFailure { err ->
-                _uiState.update {
-                    it.copy(
-                        statusMessage = "$label 離線翻譯包下載失敗",
-                        errorBanner = err.message ?: "離線翻譯包下載失敗"
-                    )
-                }
-            }
-        }
-    }
-
-    fun deleteMlKitModel(langCode: String) {
-        viewModelScope.launch {
-            val ok = hub.mlKitTranslator.deleteDownloadedModel(langCode)
-            refreshMlKitModels()
-            if (ok) {
-                _uiState.update { it.copy(statusMessage = "已刪除離線語言包：$langCode") }
-            }
-        }
-    }
-
     fun dismissError() {
         _uiState.update { it.copy(errorBanner = null, modelLoadError = null) }
     }
@@ -374,9 +326,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         prefs.sourceLanguage = lang
         micStickyTracker.reset()
         _uiState.update { it.copy(sourceLanguage = lang, stickyMicAutoLangCode = "") }
-        if (prefs.translatorBackend == TranslatorBackend.MLKIT_OFFLINE) {
+        if (prefs.translatorBackend == TranslatorBackend.BERGAMOT_MARIAN || prefs.translatorBackend == TranslatorBackend.HYBRID_DIRECT) {
             viewModelScope.launch {
-                hub.mlKitTranslator.warmUp(lang, prefs.targetLanguage)
+                hub.bergamotTranslator.warmUp(lang, prefs.targetLanguage)
             }
         }
     }
@@ -384,9 +336,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setTargetLanguage(lang: TargetLanguage) {
         prefs.targetLanguage = lang
         _uiState.update { it.copy(targetLanguage = lang) }
-        if (prefs.translatorBackend == TranslatorBackend.MLKIT_OFFLINE) {
+        if (prefs.translatorBackend == TranslatorBackend.BERGAMOT_MARIAN || prefs.translatorBackend == TranslatorBackend.HYBRID_DIRECT) {
             viewModelScope.launch {
-                hub.mlKitTranslator.warmUp(prefs.sourceLanguage, lang)
+                hub.bergamotTranslator.warmUp(prefs.sourceLanguage, lang)
             }
         }
     }
@@ -681,7 +633,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     isInterim = false
                 )
                 val finalText = if (state.targetLanguage == TargetLanguage.ZH_TW && state.convertChineseToTraditional) {
-                    hub.mlKitTranslator.toTraditionalChinese(out.translatedText)
+                    hub.openCcHelper.toTraditionalChinese(out.translatedText)
                 } else {
                     out.translatedText
                 }
@@ -762,7 +714,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     detectedConfidence = 1.0f,
                     allowDownload = true,
                     convertTraditional = state.convertChineseToTraditional,
-                    toTraditionalFn = hub.mlKitTranslator::toTraditionalChinese
+                    toTraditionalFn = hub.openCcHelper::toTraditionalChinese
                 )
                 val ms = max(1L, (System.nanoTime() - t0) / 1_000_000L)
                 _uiState.update {
@@ -1418,9 +1370,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         val totalLatencyMs = max(1L, (System.nanoTime() - pipelineStartNs) / 1_000_000L)
         stopLatencyTicker()
-        if (!appendToExisting || state.downloadedMlKitLanguages.isEmpty()) {
-            refreshMlKitModels()
-        }
 
         val mergedTranscript = if (existingTranscript.isNotBlank()) {
             "$existingTranscript\n${pipelineResult.displayTranscript}"
@@ -1511,7 +1460,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 )
-                refreshMlKitModels()
                 _uiState.update {
                     it.copy(
                         isTranslating = false,

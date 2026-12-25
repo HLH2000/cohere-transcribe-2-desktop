@@ -381,6 +381,29 @@ class QwenLlamaSession(
         return finalCleaned
     }
 
+    fun warmUpPromptCache(targetLanguage: TargetLanguage) {
+        if (closed) return
+        val prompt = QwenPromptHelper.buildNonThinkingTranslationPrompt(
+            text = "Hi",
+            sourceHint = CohereLanguage.AUTO,
+            targetLanguage = targetLanguage,
+            strictRetry = false,
+            promptFamily = effectivePromptFamily
+        )
+        val inferParams = InferenceParameters(prompt)
+            .withCachePrompt(true)
+            .withNPredict(1)
+            .withTemperature(0.0f)
+            .withTopK(1)
+            .withTMaxPredictMs(1_500)
+        runCatching {
+            model.generate(inferParams).use { iterable ->
+                val it = iterable.iterator()
+                if (it.hasNext()) it.next()
+            }
+        }
+    }
+
     override fun close() {
         if (closed) return
         closed = true
@@ -393,8 +416,8 @@ class QwenLlamaSession(
 }
 
 /**
- * Thread-safe manager and LRU-cached offline translator backed by LFM2.5-350M / Gemma 3 270M /
- * Qwen3-0.6B / Qwen3.5 GGUF models running on-device via `net.ladenthin:llama-android` (`llama.cpp`).
+ * Thread-safe manager and LRU-cached offline translator backed by Qwen3.5 (0.8B / 2B) or custom
+ * GGUF models running on-device via `net.ladenthin:llama-android` (`llama.cpp`).
  */
 class LocalQwenTranslator(private val context: Context) : Closeable {
     private val loadMutex = Mutex()
@@ -440,7 +463,12 @@ class LocalQwenTranslator(private val context: Context) : Closeable {
                     label = "${variant.shortBadgeZh}（${safeThreads}T）",
                     promptFamily = variant.promptFamily,
                     autoDetectFamily = (variant == QwenLlmModelVariant.CUSTOM_GGUF)
-                )
+                ).also { newSession ->
+                    // Pre-populate KV cache for the invariant system prompt so the first live subtitle avoids cold prefill
+                    runCatching {
+                        newSession.warmUpPromptCache(TargetLanguage.ZH_TW)
+                    }
+                }
             }
             session = created
             synchronized(cacheLock) { lruCache.clear() }
@@ -452,7 +480,7 @@ class LocalQwenTranslator(private val context: Context) : Closeable {
             )
             Result.success(warningNotice)
         } catch (oom: OutOfMemoryError) {
-            val msg = "記憶體不足，無法載入 ${variant.shortBadgeZh}。建議改用 LFM2.5 350M / Qwen3 0.6B 或搭配 Cohere Nano 模型。"
+            val msg = "記憶體不足，無法載入 ${variant.shortBadgeZh}。建議改用 MarianMT / Bergamot 或 Qwen3.5 0.8B 搭配 Cohere Nano 模型。"
             _snapshot.value = QwenSessionSnapshot(isLoading = false, loadError = msg)
             Result.failure(IllegalStateException(msg, oom))
         } catch (t: Throwable) {

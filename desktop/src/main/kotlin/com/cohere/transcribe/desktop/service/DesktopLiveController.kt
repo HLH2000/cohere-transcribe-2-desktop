@@ -111,6 +111,13 @@ class DesktopLiveController(
 
         workerJob = scope.launch(Dispatchers.Default) { runInferenceWorker() }
         translationJob = scope.launch(Dispatchers.IO) { runTranslationWorker() }
+        if (hub.prefs.translatorBackend == DesktopTranslatorBackend.MARIAN_MT ||
+            hub.prefs.translatorBackend == DesktopTranslatorBackend.GOOGLE_DIRECT
+        ) {
+            scope.launch(Dispatchers.IO) {
+                hub.marianTranslator.warmUp(hub.prefs.sourceLanguage, hub.prefs.targetLanguage, hub.prefs.numThreads)
+            }
+        }
 
         readerJob = scope.launch(Dispatchers.IO) {
             var stream: PcmFrameStream? = null
@@ -324,8 +331,11 @@ class DesktopLiveController(
         if (stopFlag.get() || isPaused.get() || !finalChannel.isEmpty) return
         val (configuredSource, effectiveSource) = resolveEffectiveSource()
         val backend = hub.prefs.translatorBackend
-        val canTranslate = hub.prefs.autoTranslate &&
-            (backend == DesktopTranslatorBackend.GOOGLE_DIRECT || backend == DesktopTranslatorBackend.APPLE_OFFLINE)
+        val canTranslate = hub.prefs.autoTranslate && (
+            backend == DesktopTranslatorBackend.GOOGLE_DIRECT ||
+                backend == DesktopTranslatorBackend.APPLE_OFFLINE ||
+                (backend == DesktopTranslatorBackend.MARIAN_MT && hub.marianTranslator.hasAnyInstalledPack)
+            )
         val res = hub.transcribeAndTranslateDirect(
             samples = snapshot.samples,
             sourceLanguage = effectiveSource,
@@ -354,9 +364,17 @@ class DesktopLiveController(
         inputMode: InputMode
     ) {
         val (configuredSource, effectiveSource) = resolveEffectiveSource()
+        var lastPartialPushNs = 0L
         val asrOnly = hub.transcribeOnly(
             samples = segment.samples,
             sourceLanguage = effectiveSource,
+            onPartialText = { partial ->
+                val nowNs = System.nanoTime()
+                if (partial.isNotBlank() && nowNs - lastPartialPushNs >= 80_000_000L) {
+                    lastPartialPushNs = nowNs
+                    hub.updateLiveOverlayState { it.copy(interimOriginal = partial.trim()) }
+                }
+            },
             onFirstToken = { ttft ->
                 hub.updateLiveOverlayState { it.copy(latestTtftMs = ttft) }
             },
@@ -375,6 +393,14 @@ class DesktopLiveController(
                 }
             }
             return
+        }
+
+        // Immediately surface finalized original transcript while translation runs in parallel
+        hub.updateLiveOverlayState {
+            it.copy(
+                interimOriginal = asrOnly.displayTranscript,
+                statusText = if (hub.prefs.autoTranslate) "翻譯中..." else it.statusText
+            )
         }
 
         translationChannel.trySend(

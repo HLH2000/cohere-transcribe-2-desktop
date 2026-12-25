@@ -189,7 +189,7 @@ class BergamotMarianTranslator(private val context: Context) : Closeable {
             }
             translation {
                 threading = Threading.Auto(Workload.SINGLE)
-                retention = ModelRetention.Idle(120.seconds)
+                retention = ModelRetention.Idle(300.seconds)
             }
         }
         foxletClient = created
@@ -205,6 +205,40 @@ class BergamotMarianTranslator(private val context: Context) : Closeable {
         }.getOrDefault(_installedPairs.value)
         _installedPairs.value = result
         result
+    }
+
+    /**
+     * Pre-warms already-installed Bergamot model(s) for the selected language pair so the first
+     * live subtitle avoids cold model loading latency. Never triggers unexpected downloads.
+     */
+    suspend fun warmUp(sourceHint: CohereLanguage, targetLanguage: TargetLanguage) = withContext(Dispatchers.IO) {
+        runCatching {
+            val installed = refreshInstalledPairs()
+            val srcCode = if (sourceHint == CohereLanguage.AUTO) "en" else sourceHint.code
+            val preferTrad = "zh-Hant->en" in installed && "zh-Hans->en" !in installed
+            val srcTag = BergamotLanguageRouter.mapSourceTag(srcCode, preferTraditionalSource = preferTrad) ?: return@runCatching
+            val tgtTag = BergamotLanguageRouter.mapTargetTag(targetLanguage)
+            val client = getOrCreateClient()
+            when (val route = BergamotLanguageRouter.planRoute(srcTag, tgtTag)) {
+                is BergamotRoute.SameLanguage -> Unit
+                is BergamotRoute.Direct -> {
+                    if ("${route.source}->${route.target}" in installed) {
+                        val model = client.models.prepare(LanguagePair(route.source, route.target), PreparePolicy.LocalOnly)
+                        client.translator.translate("Hi", model)
+                    }
+                }
+                is BergamotRoute.Pivot -> {
+                    if ("${route.firstSource}->${route.firstTarget}" in installed) {
+                        val m1 = client.models.prepare(LanguagePair(route.firstSource, route.firstTarget), PreparePolicy.LocalOnly)
+                        client.translator.translate("Hi", m1)
+                    }
+                    if ("${route.secondSource}->${route.secondTarget}" in installed) {
+                        val m2 = client.models.prepare(LanguagePair(route.secondSource, route.secondTarget), PreparePolicy.LocalOnly)
+                        client.translator.translate("Hi", m2)
+                    }
+                }
+            }
+        }
     }
 
     fun hasLocalRouteInstalled(sourceCode: String, targetLanguage: TargetLanguage): Boolean {
@@ -360,9 +394,10 @@ class BergamotMarianTranslator(private val context: Context) : Closeable {
 
         val (rawOut, backendLabel) = when (route) {
             is BergamotRoute.Direct -> {
+                val directKey = "${route.source}->${route.target}"
+                val wasInstalled = directKey in _installedPairs.value
                 val model = try {
-                    val key = "${route.source}->${route.target}"
-                    if (key !in _installedPairs.value && allowDownload) {
+                    if (!wasInstalled && allowDownload) {
                         onStatus?.invoke("正在下載 MarianMT / Bergamot (${BergamotLanguageRouter.displayLabel(route.source, route.target)})...")
                     }
                     client.models.prepare(LanguagePair(route.source, route.target), policy) { p ->
@@ -382,13 +417,18 @@ class BergamotMarianTranslator(private val context: Context) : Closeable {
                         statusNotice = "正在下載 MarianMT / Bergamot (${BergamotLanguageRouter.displayLabel(route.source, route.target)}) 模型..."
                     )
                 }
-                refreshInstalledPairs()
+                if (!wasInstalled) {
+                    refreshInstalledPairs()
+                }
                 onStatus?.invoke("MarianMT / Bergamot 離線翻譯中...")
                 client.translator.translate(cleanText, model) to "MarianMT / Bergamot"
             }
             is BergamotRoute.Pivot -> {
                 val firstPair = LanguagePair(route.firstSource, route.firstTarget)
                 val secondPair = LanguagePair(route.secondSource, route.secondTarget)
+                val firstKey = "${route.firstSource}->${route.firstTarget}"
+                val secondKey = "${route.secondSource}->${route.secondTarget}"
+                val bothInstalled = firstKey in _installedPairs.value && secondKey in _installedPairs.value
                 val firstModel = try {
                     client.models.prepare(firstPair, policy) { p ->
                         if (p.stage == DownloadStage.Downloading && p.totalBytes > 0L) {
@@ -426,7 +466,9 @@ class BergamotMarianTranslator(private val context: Context) : Closeable {
                         statusNotice = "正在下載 MarianMT / Bergamot (en→${route.secondTarget}) 模型..."
                     )
                 }
-                refreshInstalledPairs()
+                if (!bothInstalled) {
+                    refreshInstalledPairs()
+                }
                 onStatus?.invoke("MarianMT / Bergamot 離線翻譯中（經英文中繼）...")
                 client.translator.translatePivot(cleanText, firstModel, secondModel) to "MarianMT / Bergamot（經英文中繼）"
             }

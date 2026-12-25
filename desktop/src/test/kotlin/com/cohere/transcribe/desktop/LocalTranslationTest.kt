@@ -246,4 +246,101 @@ class LocalTranslationTest {
             }
         }
     }
+
+    @Test
+    fun sentencePieceUnigramTokenizerAndMarianRoutePlannerWorkCorrectly() {
+        val sampleJson = """
+            {
+              "version": "1.0",
+              "added_tokens": [
+                {"id": 0, "content": "</s>", "special": true},
+                {"id": 1, "content": "<unk>", "special": true},
+                {"id": 9, "content": "<pad>", "special": true}
+              ],
+              "model": {
+                "type": "Unigram",
+                "unk_id": 1,
+                "vocab": [
+                  ["</s>", 0.0],
+                  ["<unk>", 0.0],
+                  [">>cmn_Hant<<", -1.0],
+                  ["\u2581", -2.0],
+                  ["\u2581hello", -1.5],
+                  ["\u2581world", -1.6],
+                  ["h", -5.0],
+                  ["e", -5.0],
+                  ["!", -1.2],
+                  ["<pad>", 0.0]
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val tok = com.cohere.transcribe.desktop.translate.SentencePieceUnigramTokenizer.parseFromReader(StringReader(sampleJson))
+        assertEquals(0, tok.eosId)
+        assertEquals(1, tok.unkId)
+        assertEquals(9, tok.padId)
+        val ids = tok.encode("hello world!", targetPrefixTag = ">>cmn_Hant<<")
+        assertEquals(listOf(2, 4, 5, 8), ids.toList())
+        assertEquals("hello world!", tok.decode(intArrayOf(9, 2, 4, 5, 8, 0)))
+
+        val packs = setOf(
+            com.cohere.transcribe.desktop.translate.MarianModelPack.EN_ZH,
+            com.cohere.transcribe.desktop.translate.MarianModelPack.MUL_EN,
+            com.cohere.transcribe.desktop.translate.MarianModelPack.JA_EN
+        )
+        val enToTw = com.cohere.transcribe.desktop.translate.DesktopMarianTranslator.planRoute("en", "zh", TargetLanguage.ZH_TW, packs)
+        assertTrue(enToTw is com.cohere.transcribe.desktop.translate.MarianRoutePlan.Direct)
+        assertEquals(
+            com.cohere.transcribe.desktop.translate.MarianModelPack.EN_ZH,
+            (enToTw as com.cohere.transcribe.desktop.translate.MarianRoutePlan.Direct).pack
+        )
+
+        val jaToTw = com.cohere.transcribe.desktop.translate.DesktopMarianTranslator.planRoute("ja", "zh", TargetLanguage.ZH_TW, packs)
+        assertTrue(jaToTw is com.cohere.transcribe.desktop.translate.MarianRoutePlan.PivotViaEnglish)
+        val pivot = jaToTw as com.cohere.transcribe.desktop.translate.MarianRoutePlan.PivotViaEnglish
+        assertEquals(com.cohere.transcribe.desktop.translate.MarianModelPack.JA_EN, pivot.firstPack)
+        assertEquals(com.cohere.transcribe.desktop.translate.MarianModelPack.EN_ZH, pivot.secondPack)
+
+        val frToTw = com.cohere.transcribe.desktop.translate.DesktopMarianTranslator.planRoute("fr", "zh", TargetLanguage.ZH_TW, packs)
+        assertTrue(frToTw is com.cohere.transcribe.desktop.translate.MarianRoutePlan.PivotViaEnglish)
+        assertEquals(
+            com.cohere.transcribe.desktop.translate.MarianModelPack.MUL_EN,
+            (frToTw as com.cohere.transcribe.desktop.translate.MarianRoutePlan.PivotViaEnglish).firstPack
+        )
+
+        val enToKo = com.cohere.transcribe.desktop.translate.DesktopMarianTranslator.planRoute("en", "ko", TargetLanguage.KO, packs)
+        assertTrue(enToKo is com.cohere.transcribe.desktop.translate.MarianRoutePlan.MissingPacks)
+    }
+
+    @Test
+    fun realMarianMtEnZhOnnxTranslatesAndBenchmarksWhenPresent() {
+        val marianDir = File("/tmp/marian_bench/en-zh")
+        assumeTrue("Skipping real MarianMT ONNX benchmark when /tmp/marian_bench/en-zh is absent", marianDir.isDirectory)
+        val paths = LocalTranslationModelPaths.resolveFromDirectory(marianDir)
+        assumeTrue("Skipping when MarianMT ONNX files are absent", paths != null)
+
+        val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+        com.cohere.transcribe.desktop.translate.MarianOnnxSession(paths!!, numThreads = threads, label = "MarianMT EN->ZH").use { session ->
+            val samples = listOf(
+                "The president says he's not so sure about the deal.",
+                "We are developing an offline real-time speech translation application.",
+                "Hello, how are you today? The weather is very nice."
+            )
+            for (s in samples) {
+                val t0 = System.nanoTime()
+                val raw = session.translateChunk(s, targetPrefixTag = null, maxNewTokens = 96)
+                val ms = (System.nanoTime() - t0) / 1_000_000L
+                val tw = com.cohere.transcribe.desktop.translate.OpenCcResourceLoader.toTraditional(raw)
+                println("BENCH MarianMT-ONNX [no-tag] ${ms}ms: $s -> $tw")
+                assertTrue("MarianMT returned blank for: $s", tw.isNotBlank())
+                assertTrue("Expected Chinese script in output, got: $tw", com.cohere.transcribe.core.ScriptLanguageResolver.hasTargetScript(tw, "zh"))
+            }
+            // Also compare with >>cmn_Hant<< tag for verification
+            val t0 = System.nanoTime()
+            val tagged = session.translateChunk(samples[0], targetPrefixTag = ">>cmn_Hant<<", maxNewTokens = 96)
+            val ms = (System.nanoTime() - t0) / 1_000_000L
+            println("BENCH MarianMT-ONNX [>>cmn_Hant<<] ${ms}ms: ${samples[0]} -> $tagged")
+        }
+    }
 }

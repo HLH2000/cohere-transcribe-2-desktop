@@ -189,11 +189,8 @@ fun MainScreen(
                     onConvertTraditionalToggled = viewModel::setConvertChineseToTraditional,
                     onTranslatorBackendSelected = viewModel::setTranslatorBackend,
                     onSaveApiConfig = viewModel::updateApiConfig,
-                    onDownloadMlKitModel = viewModel::downloadMlKitModel,
-                    onDeleteMlKitModel = viewModel::deleteMlKitModel,
                     onRefreshModels = {
                         viewModel.refreshDownloadedState()
-                        viewModel.refreshMlKitModels()
                         viewModel.refreshBergamotPairs()
                     }
                 )
@@ -218,13 +215,9 @@ private fun ModelStatusPill(
         else -> "未載入"
     }
     val txSuffix = when {
-        translatorBackend == TranslatorBackend.BERGAMOT_MARIAN -> " • Bergamot"
-        qwenVariant == QwenLlmModelVariant.LFM_2_5_350M_Q4_K_M -> " • LFM2.5"
-        qwenVariant == QwenLlmModelVariant.GEMMA_3_270M_IT_Q4_K_M -> " • Gemma3"
-        qwenVariant == QwenLlmModelVariant.QWEN_3_0_6B_Q4_K_M -> " • Q3 0.6B"
+        translatorBackend == TranslatorBackend.BERGAMOT_MARIAN -> " • MarianMT"
         qwenVariant == QwenLlmModelVariant.QWEN_3_5_0_8B_Q4_K_M -> " • Q3.5 0.8B"
         qwenVariant == QwenLlmModelVariant.QWEN_3_5_2B_Q4_K_M -> " • Q3.5 2B"
-        qwenVariant == QwenLlmModelVariant.QWEN_3_5_4B_Q4_K_M -> " • Q3.5 4B"
         qwenVariant == QwenLlmModelVariant.CUSTOM_GGUF -> " • GGUF"
         else -> ""
     }

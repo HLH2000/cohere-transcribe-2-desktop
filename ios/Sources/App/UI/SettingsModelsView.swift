@@ -77,15 +77,36 @@ struct SettingsModelsView: View {
                 Toggle("中文輸出轉為台灣繁體（OpenCC）", isOn: $prefs.convertChineseToTraditional)
 
                 if prefs.translatorBackend == .customApi {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("⚠ 效能與運算資源提醒：Qwen3.5 LLM 翻譯準確度與自然度最高，但非常吃伺服器／電腦算力與電力；日常極速即時字幕優先推薦 MarianMT 離線翻譯。")
+                            .font(.caption2)
+                            .foregroundColor(.orange)
+                        HStack(spacing: 8) {
+                            Button("Qwen3.5 0.8B") {
+                                prefs.apiModel = "qwen3.5:0.8b"
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            Button("Qwen3.5 2B（高精度）") {
+                                prefs.apiModel = "qwen3.5:2b"
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                    }
+                    .padding(.vertical, 2)
+
                     TextField("API Endpoint URL", text: $prefs.apiEndpoint)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                    TextField("Model 名稱", text: $prefs.apiModel)
+                    TextField("Model 名稱（建議 qwen3.5:0.8b 或 qwen3.5:2b）", text: $prefs.apiModel)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                     SecureField("API Key（本機 Ollama 可留空）", text: $prefs.apiKey)
                 }
             }
+
+            IOSMarianPacksSection(marian: hub.marianTranslator, accent: accent)
 
             Section("子母畫面（PiP）懸浮字幕外觀") {
                 Toggle("同時顯示原文", isOn: $prefs.pipShowOriginal)
@@ -209,5 +230,61 @@ struct SettingsModelsView: View {
             }
         }
         .padding(.vertical, 4)
+    }
+}
+
+private struct IOSMarianPacksSection: View {
+    @ObservedObject var marian: IOSMarianOnnxTranslator
+    let accent: Color
+
+    var body: some View {
+        Section("MarianMT 極速離線翻譯（主力推薦 • 6 層 INT8 ONNX）") {
+            if let activePack = marian.activeDownloadPack {
+                VStack(alignment: .leading, spacing: 6) {
+                    ProgressView(value: marian.downloadFraction).tint(accent)
+                    HStack {
+                        Text(marian.downloadStatusText).font(.caption2).foregroundColor(.secondary)
+                        Spacer()
+                        Button("取消下載", role: .destructive) { marian.cancelDownload() }
+                            .font(.caption2.bold())
+                    }
+                    Text("下載中：\(activePack.displayNameZh)")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                }
+            }
+            if let err = marian.lastError {
+                Text(err).font(.caption).foregroundColor(.red)
+            }
+
+            ForEach(IOSMarianModelPack.allCases) { pack in
+                let installed = marian.installedPacks.contains(pack)
+                HStack(alignment: .center, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(pack.displayNameZh)
+                            .font(.subheadline.weight(.semibold))
+                        Text(installed ? "● 已就緒 • \(pack.subtitleZh)" : pack.subtitleZh)
+                            .font(.caption2)
+                            .foregroundColor(installed ? .green : .secondary)
+                    }
+                    Spacer()
+                    if installed {
+                        Button("移除", role: .destructive) {
+                            marian.deletePack(pack)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    } else {
+                        Button("下載") {
+                            marian.downloadPack(pack)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(marian.activeDownloadPack != nil)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        }
     }
 }

@@ -24,33 +24,33 @@ import java.util.concurrent.atomic.AtomicLong
 class QwenLlmTranslationTest {
 
     @Test
-    fun llmCatalog_hasValidAllSixBuiltInModelsAndPromptFamilies() {
-        val builtIns = listOf(
-            QwenLlmModelVariant.LFM_2_5_350M_Q4_K_M,
-            QwenLlmModelVariant.GEMMA_3_270M_IT_Q4_K_M,
-            QwenLlmModelVariant.QWEN_3_0_6B_Q4_K_M,
-            QwenLlmModelVariant.QWEN_3_5_0_8B_Q4_K_M,
-            QwenLlmModelVariant.QWEN_3_5_2B_Q4_K_M,
-            QwenLlmModelVariant.QWEN_3_5_4B_Q4_K_M
+    fun llmCatalog_hasOnlyTwoBuiltInQwenModelsAndCoreLanguageDetector() {
+        val builtIns = QwenLlmModelVariant.entries.filter { it.isBuiltInDownload }
+        assertEquals(
+            listOf(
+                QwenLlmModelVariant.QWEN_3_5_0_8B_Q4_K_M,
+                QwenLlmModelVariant.QWEN_3_5_2B_Q4_K_M
+            ),
+            builtIns
         )
         for (v in builtIns) {
-            assertTrue("$v should be built-in", v.isBuiltInDownload)
             assertTrue("$v URL must be HuggingFace https: ${v.downloadUrl}", v.downloadUrl.startsWith("https://huggingface.co/"))
             assertTrue("$v must end with .gguf", v.fileName.endsWith(".gguf"))
-            assertTrue("$v size must be > 200 MB", v.expectedSizeBytes > 200_000_000L)
+            assertTrue("$v size must be > 400 MB", v.expectedSizeBytes > 400_000_000L)
+            assertEquals(LlmPromptFamily.QWEN_NON_THINKING, v.promptFamily)
         }
         assertFalse(QwenLlmModelVariant.CUSTOM_GGUF.isBuiltInDownload)
 
-        assertEquals(LlmPromptFamily.CHATML_PLAIN, QwenLlmModelVariant.LFM_2_5_350M_Q4_K_M.promptFamily)
-        assertEquals(LlmPromptFamily.GEMMA_TURN, QwenLlmModelVariant.GEMMA_3_270M_IT_Q4_K_M.promptFamily)
-        assertEquals(LlmPromptFamily.QWEN_NON_THINKING, QwenLlmModelVariant.QWEN_3_0_6B_Q4_K_M.promptFamily)
-        assertEquals(LlmPromptFamily.QWEN_NON_THINKING, QwenLlmModelVariant.QWEN_3_5_0_8B_Q4_K_M.promptFamily)
-
-        assertEquals(QwenLlmModelVariant.LFM_2_5_350M_Q4_K_M, QwenLlmModelVariant.fromId("lfm2_5_350m_q4km"))
-        assertEquals(QwenLlmModelVariant.GEMMA_3_270M_IT_Q4_K_M, QwenLlmModelVariant.fromId("gemma3_270m_it_qat_q4km"))
-        assertEquals(QwenLlmModelVariant.QWEN_3_0_6B_Q4_K_M, QwenLlmModelVariant.fromId("qwen3_0_6b_q4km"))
+        assertEquals(QwenLlmModelVariant.QWEN_3_5_0_8B_Q4_K_M, QwenLlmModelVariant.fromId("qwen3_5_0_8b_q4km"))
+        assertEquals(QwenLlmModelVariant.QWEN_3_5_2B_Q4_K_M, QwenLlmModelVariant.fromId("qwen3_5_2b_q4km"))
+        // Legacy removed variants safely migrate to default Qwen3.5 0.8B
+        assertEquals(QwenLlmModelVariant.QWEN_3_5_0_8B_Q4_K_M, QwenLlmModelVariant.fromId("lfm2_5_350m_q4km"))
+        assertEquals(QwenLlmModelVariant.QWEN_3_5_0_8B_Q4_K_M, QwenLlmModelVariant.fromId("gemma3_270m_it_qat_q4km"))
+        assertEquals(QwenLlmModelVariant.QWEN_3_5_0_8B_Q4_K_M, QwenLlmModelVariant.fromId("qwen3_0_6b_q4km"))
         assertEquals(QwenLlmModelVariant.QWEN_3_5_0_8B_Q4_K_M, QwenLlmModelVariant.fromId("unknown"))
 
+        // Legacy mlkit_offline migrates cleanly to promoted BERGAMOT_MARIAN
+        assertEquals(TranslatorBackend.BERGAMOT_MARIAN, TranslatorBackend.fromId("mlkit_offline"))
         assertEquals(TranslatorBackend.BERGAMOT_MARIAN, TranslatorBackend.fromId("bergamot_marian"))
         assertEquals(TranslatorBackend.LOCAL_QWEN, TranslatorBackend.fromId("local_qwen"))
 
@@ -58,6 +58,12 @@ class QwenLlmTranslationTest {
         assertEquals(LlmPromptFamily.CHATML_PLAIN, QwenPromptHelper.detectPromptFamily("lfm2", null, "custom.gguf"))
         assertEquals(LlmPromptFamily.QWEN_NON_THINKING, QwenPromptHelper.detectPromptFamily("qwen3", null, "custom.gguf"))
         assertEquals(LlmPromptFamily.QWEN_NON_THINKING, QwenPromptHelper.detectPromptFamily("qwen35", "<think>", "custom.gguf"))
+
+        // Verify shared core OfflineLanguageDetector (replaced ML Kit language-id)
+        assertEquals("zh", com.cohere.transcribe.core.OfflineLanguageDetector.detect("今天天氣很好，我們去公園散步吧。", CohereLanguage.AUTO).baseCode)
+        assertEquals("ja", com.cohere.transcribe.core.OfflineLanguageDetector.detect("今日の会議は午後三時からです。", CohereLanguage.AUTO).baseCode)
+        assertEquals("ko", com.cohere.transcribe.core.OfflineLanguageDetector.detect("안녕하세요 오늘 날씨가 정말 좋네요", CohereLanguage.AUTO).baseCode)
+        assertEquals("en", com.cohere.transcribe.core.OfflineLanguageDetector.detect("The president says he's not so sure about the deal.", CohereLanguage.AUTO).baseCode)
     }
 
     @Test

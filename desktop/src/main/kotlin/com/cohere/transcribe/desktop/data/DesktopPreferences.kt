@@ -118,7 +118,7 @@ class DesktopPreferences(
         set(value) = putBoolean("zh_to_tw", value)
 
     var translatorBackend: DesktopTranslatorBackend
-        get() = DesktopTranslatorBackend.fromId(getString("translator_backend", DesktopTranslatorBackend.GOOGLE_DIRECT.id))
+        get() = DesktopTranslatorBackend.fromId(getString("translator_backend", DesktopTranslatorBackend.MARIAN_MT.id))
         set(value) = putString("translator_backend", value.id)
 
     var apiEndpoint: String

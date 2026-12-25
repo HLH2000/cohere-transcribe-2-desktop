@@ -38,9 +38,11 @@ class AppUnitTest {
         assertTrue(nano.files.all { it.url.startsWith("https://") })
         assertTrue(full.files.all { it.url.startsWith("https://") })
         assertEquals(ExecutionProviderMode.CPU, ExecutionProviderMode.fromId("unknown"))
-        assertEquals(TranslatorBackend.HYBRID_DIRECT, TranslatorBackend.fromId("unknown"))
+        assertEquals(TranslatorBackend.BERGAMOT_MARIAN, TranslatorBackend.fromId("unknown"))
+        assertEquals(TranslatorBackend.BERGAMOT_MARIAN, TranslatorBackend.fromId("bergamot_marian"))
+        assertEquals(TranslatorBackend.BERGAMOT_MARIAN, TranslatorBackend.fromId("mlkit_offline"))
         assertEquals(TranslatorBackend.HYBRID_DIRECT, TranslatorBackend.fromId("hybrid_direct"))
-        assertEquals(TranslatorBackend.MLKIT_OFFLINE, TranslatorBackend.fromId("mlkit_offline"))
+        assertEquals(TranslatorBackend.LOCAL_QWEN, TranslatorBackend.fromId("local_qwen"))
         assertEquals(TranslatorBackend.CUSTOM_API, TranslatorBackend.fromId("custom_api"))
         assertEquals(
             setOf("zh-TW", "zh-CN", "en", "ja", "ko", "fr", "de", "es", "it", "pt", "nl", "pl", "el", "vi", "ar"),

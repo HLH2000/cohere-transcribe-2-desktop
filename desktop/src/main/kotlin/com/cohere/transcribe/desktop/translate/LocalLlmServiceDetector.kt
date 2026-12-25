@@ -44,12 +44,18 @@ object LocalLlmServiceDetector {
         .callTimeout(1_800L, TimeUnit.MILLISECONDS)
         .build()
 
+    val RECOMMENDED_QWEN_MODELS = listOf(
+        "qwen3.5:0.8b" to "Qwen3.5 0.8B（準確・吃運算資源）",
+        "qwen3.5:2b" to "Qwen3.5 2B（高準確度・非常吃運算資源）"
+    )
+
     private val EMBEDDING_KEYWORDS = listOf(
         "embed", "bge-", "nomic-embed", "mxbai-embed", "arctic-embed", "e5-", "rerank"
     )
 
     private val PREFERRED_TRANSLATION_PREFIXES = listOf(
-        "translategemma", "qwen2.5", "qwen3", "qwen", "gemma3", "gemma2", "gemma",
+        "qwen3.5:2b", "qwen3.5:0.8b", "qwen3.5", "qwen3", "qwen2.5", "qwen",
+        "translategemma", "gemma3", "gemma2", "gemma",
         "aya", "llama3", "llama", "mistral", "ministral", "phi4", "phi3", "deepseek"
     )
 

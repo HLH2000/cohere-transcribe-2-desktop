@@ -71,15 +71,24 @@ class CohereMelFeatureExtractor(
         0.5 * (1.0 - cos(2.0 * PI * n / (winLength - 1)))
     }
 
-    // Slaney mel filterbank stored densely as [numMelBins * numFreqBins], plus sparse bounds for speed
+    // Slaney mel filterbank flattened into contiguous sparse arrays for L1-cache-friendly inner loops
     private val melFilters: Array<DoubleArray>
     private val melStartBin = IntArray(numMelBins)
     private val melEndBin = IntArray(numMelBins)
+    private val melFlatOffset = IntArray(numMelBins)
+    private val melFlatWeights: DoubleArray
 
     // Precomputed radix-2 Cooley-Tukey tables for nFft = 512
     private val bitReverse = IntArray(nFft)
     private val twiddleCos = DoubleArray(nFft / 2)
     private val twiddleSin = DoubleArray(nFft / 2)
+
+    // Reusable scratch buffers when called single-threaded inside CohereTranscribeEngine
+    private val scratchRe = DoubleArray(nFft)
+    private val scratchIm = DoubleArray(nFft)
+    private val scratchPower = DoubleArray(numFreqBins)
+    private var scratchPreemph = FloatArray(0)
+    private var scratchLogMel = DoubleArray(0)
 
     init {
         require(nFft > 0 && (nFft and (nFft - 1)) == 0) { "nFft must be a power of 2" }
@@ -90,6 +99,7 @@ class CohereMelFeatureExtractor(
             minFreq = 0.0,
             maxFreq = sampleRate / 2.0
         )
+        var totalNonZero = 0
         for (m in 0 until numMelBins) {
             val row = melFilters[m]
             var start = -1
@@ -100,8 +110,22 @@ class CohereMelFeatureExtractor(
                     end = k + 1
                 }
             }
-            melStartBin[m] = if (start == -1) 0 else start
-            melEndBin[m] = if (end == -1) 0 else end
+            val s = if (start == -1) 0 else start
+            val e = if (end == -1) 0 else end
+            melStartBin[m] = s
+            melEndBin[m] = e
+            melFlatOffset[m] = totalNonZero
+            totalNonZero += (e - s)
+        }
+        melFlatWeights = DoubleArray(totalNonZero)
+        for (m in 0 until numMelBins) {
+            val row = melFilters[m]
+            val s = melStartBin[m]
+            val e = melEndBin[m]
+            var dst = melFlatOffset[m]
+            for (k in s until e) {
+                melFlatWeights[dst++] = row[k]
+            }
         }
         initFftTables()
     }
@@ -118,7 +142,11 @@ class CohereMelFeatureExtractor(
         }
     }
 
-    fun extract(rawAudio: FloatArray): MelFeatures {
+    fun extract(rawAudio: FloatArray): MelFeatures = extractInternal(rawAudio, reuseBuffers = false)
+
+    internal fun extractReusingBuffers(rawAudio: FloatArray): MelFeatures = extractInternal(rawAudio, reuseBuffers = true)
+
+    private fun extractInternal(rawAudio: FloatArray, reuseBuffers: Boolean): MelFeatures {
         val numFrames = rawAudio.size / hopLength
         if (numFrames < 2) {
             return MelFeatures(FloatArray(0), numMelBins, 0, hasSignal = false)
@@ -136,33 +164,61 @@ class CohereMelFeatureExtractor(
         }
 
         // Pre-emphasis: y[0] = x[0], y[i] = x[i] - 0.97 * x[i-1]
-        val preemph = FloatArray(rawAudio.size)
+        val preemph = if (reuseBuffers) {
+            if (scratchPreemph.size < rawAudio.size) {
+                scratchPreemph = FloatArray(rawAudio.size)
+            }
+            scratchPreemph
+        } else {
+            FloatArray(rawAudio.size)
+        }
+        val audioLen = rawAudio.size
         preemph[0] = rawAudio[0]
         if (preemphasis != 0f) {
-            for (i in 1 until rawAudio.size) {
-                preemph[i] = rawAudio[i] - preemphasis * rawAudio[i - 1]
+            val pe = preemphasis
+            for (i in 1 until audioLen) {
+                preemph[i] = rawAudio[i] - pe * rawAudio[i - 1]
             }
         } else {
-            System.arraycopy(rawAudio, 0, preemph, 0, rawAudio.size)
+            System.arraycopy(rawAudio, 0, preemph, 0, audioLen)
         }
 
         // Channel-major [numMelBins, numFrames] in double precision prior to final cast
-        val logMel = DoubleArray(numMelBins * numFrames)
-        val re = DoubleArray(nFft)
-        val im = DoubleArray(nFft)
-        val power = DoubleArray(numFreqBins)
+        val melSize = numMelBins * numFrames
+        val logMel = if (reuseBuffers) {
+            if (scratchLogMel.size < melSize) {
+                scratchLogMel = DoubleArray(melSize)
+            }
+            scratchLogMel
+        } else {
+            DoubleArray(melSize)
+        }
+        val re = if (reuseBuffers) scratchRe else DoubleArray(nFft)
+        val im = if (reuseBuffers) scratchIm else DoubleArray(nFft)
+        val power = if (reuseBuffers) scratchPower else DoubleArray(numFreqBins)
+        val winEnd = winOffset + winLength
+        val weights = melFlatWeights
 
         for (t in 0 until numFrames) {
-            re.fill(0.0)
+            re.fill(0.0, 0, winOffset)
+            re.fill(0.0, winEnd, nFft)
             im.fill(0.0)
 
             // Centered zero-padded frame starts at (t * hopLength - padWidth).
             // Window sits inside [winOffset, winOffset + winLength).
-            val frameStart = t * hopLength - padWidth
-            for (n in 0 until winLength) {
-                val srcIdx = frameStart + winOffset + n
-                if (srcIdx in preemph.indices) {
-                    re[winOffset + n] = preemph[srcIdx].toDouble() * window[n]
+            val baseSrc = t * hopLength - padWidth + winOffset
+            if (baseSrc >= 0 && baseSrc + winLength <= audioLen) {
+                for (n in 0 until winLength) {
+                    re[winOffset + n] = preemph[baseSrc + n].toDouble() * window[n]
+                }
+            } else {
+                for (n in 0 until winLength) {
+                    val srcIdx = baseSrc + n
+                    re[winOffset + n] = if (srcIdx in 0 until audioLen) {
+                        preemph[srcIdx].toDouble() * window[n]
+                    } else {
+                        0.0
+                    }
                 }
             }
 
@@ -175,12 +231,12 @@ class CohereMelFeatureExtractor(
             }
 
             for (m in 0 until numMelBins) {
-                val filterRow = melFilters[m]
                 val kStart = melStartBin[m]
                 val kEnd = melEndBin[m]
+                var wIdx = melFlatOffset[m]
                 var energy = 0.0
                 for (k in kStart until kEnd) {
-                    energy += filterRow[k] * power[k]
+                    energy += weights[wIdx++] * power[k]
                 }
                 logMel[m * numFrames + t] = ln(energy + logZeroGuard)
             }

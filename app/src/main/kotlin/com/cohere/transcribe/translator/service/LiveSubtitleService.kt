@@ -340,13 +340,12 @@ class LiveSubtitleService : Service() {
             stickyTracker.reset()
             lastConfiguredSource = hub.prefs.sourceLanguage
         }
-        if (hub.prefs.translatorBackend == TranslatorBackend.MLKIT_OFFLINE) {
+        if (
+            hub.prefs.translatorBackend == TranslatorBackend.BERGAMOT_MARIAN ||
+            hub.prefs.translatorBackend == TranslatorBackend.HYBRID_DIRECT
+        ) {
             serviceScope.launch(Dispatchers.IO) {
-                hub.mlKitTranslator.warmUp(hub.prefs.sourceLanguage, hub.prefs.targetLanguage)
-            }
-        } else if (hub.prefs.translatorBackend == TranslatorBackend.BERGAMOT_MARIAN) {
-            serviceScope.launch(Dispatchers.IO) {
-                hub.bergamotTranslator.refreshInstalledPairs()
+                hub.bergamotTranslator.warmUp(hub.prefs.sourceLanguage, hub.prefs.targetLanguage)
             }
         }
 
@@ -571,9 +570,25 @@ class LiveSubtitleService : Service() {
         inputMode: InputMode
     ) {
         val (configuredSource, effectiveSource) = resolveEffectiveSource()
+        var lastAsrPartialNs = 0L
         val asrOnly = hub.transcribeOnly(
             samples = segment.samples,
             sourceLanguage = effectiveSource,
+            onPartialText = { partial ->
+                if (!stopFlag.get() && partial.isNotBlank()) {
+                    val nowNs = System.nanoTime()
+                    if (lastAsrPartialNs == 0L || nowNs - lastAsrPartialNs >= 80_000_000L) {
+                        lastAsrPartialNs = nowNs
+                        hub.updateLiveOverlayState {
+                            it.copy(
+                                interimOriginal = partial,
+                                statusText = "語音轉錄中..."
+                            )
+                        }
+                        overlay?.update(hub.liveOverlayState.value)
+                    }
+                }
+            },
             onFirstToken = { ttft ->
                 hub.updateLiveOverlayState { it.copy(latestTtftMs = ttft) }
             },
@@ -631,19 +646,23 @@ class LiveSubtitleService : Service() {
             var txError: String? = null
 
             if (hub.prefs.autoTranslate && !stopFlag.get()) {
-                val isLocalQwen = hub.prefs.translatorBackend == TranslatorBackend.LOCAL_QWEN
-                val qwenBadge = hub.qwenSnapshot.value.activeVariant?.shortBadgeZh ?: "本機 LLM"
-                if (isLocalQwen) {
-                    hub.updateLiveOverlayState {
-                        it.copy(
-                            interimOriginal = pending.displayTranscript,
-                            interimTranslated = "",
-                            errorMessage = null,
-                            statusText = "$qwenBadge 翻譯中..."
-                        )
-                    }
-                    overlay?.update(hub.liveOverlayState.value)
+                val backend = hub.prefs.translatorBackend
+                val qwenBadge = hub.qwenSnapshot.value.activeVariant?.shortBadgeZh ?: "Qwen LLM"
+                val txStatusLabel = when (backend) {
+                    TranslatorBackend.BERGAMOT_MARIAN -> "MarianMT 翻譯中..."
+                    TranslatorBackend.LOCAL_QWEN -> "$qwenBadge 翻譯中..."
+                    TranslatorBackend.HYBRID_DIRECT -> "翻譯中..."
+                    TranslatorBackend.CUSTOM_API -> "API 翻譯中..."
                 }
+                hub.updateLiveOverlayState {
+                    it.copy(
+                        interimOriginal = pending.displayTranscript,
+                        interimTranslated = "",
+                        errorMessage = null,
+                        statusText = txStatusLabel
+                    )
+                }
+                overlay?.update(hub.liveOverlayState.value)
                 var lastPartialPushNs = 0L
                 val txStartNs = System.nanoTime()
                 try {

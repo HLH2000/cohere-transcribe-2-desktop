@@ -376,6 +376,21 @@ public final class IOSCustomApiTranslator {
         )
     }
 
+    private static let thinkBlockRegex = try! NSRegularExpression(pattern: "<think>[\\s\\S]*?</think>", options: [.caseInsensitive])
+    private static let unclosedThinkRegex = try! NSRegularExpression(pattern: "<think>[\\s\\S]*$", options: [.caseInsensitive])
+
+    public static func cleanLlmTranslationOutput(_ raw: String) -> String {
+        let nsRange = NSRange(raw.startIndex..., in: raw)
+        var cleaned = thinkBlockRegex.stringByReplacingMatches(in: raw, options: [], range: nsRange, withTemplate: "")
+        let nsRange2 = NSRange(cleaned.startIndex..., in: cleaned)
+        cleaned = unclosedThinkRegex.stringByReplacingMatches(in: cleaned, options: [], range: nsRange2, withTemplate: "")
+        cleaned = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.hasPrefix("```") && cleaned.hasSuffix("```") && cleaned.count >= 6 {
+            cleaned = String(cleaned.dropFirst(3).dropLast(3)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return cleaned
+    }
+
     public static func parseOpenAiCompatibleResponse(_ data: Data) throws -> String {
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw NSError(domain: "com.cohere.transcribe.translate", code: 21, userInfo: [NSLocalizedDescriptionKey: "無法解析翻譯 API JSON"])
@@ -383,17 +398,17 @@ public final class IOSCustomApiTranslator {
         if let choices = json["choices"] as? [[String: Any]],
            let msg = choices.first?["message"] as? [String: Any],
            let content = msg["content"] as? String {
-            let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmed = cleanLlmTranslationOutput(content)
             if !trimmed.isEmpty { return trimmed }
         }
         if let msg = json["message"] as? [String: Any] {
             if let content = msg["content"] as? String {
-                let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+                let trimmed = cleanLlmTranslationOutput(content)
                 if !trimmed.isEmpty { return trimmed }
             }
             if let arr = msg["content"] as? [[String: Any]],
                let text = arr.first?["text"] as? String {
-                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                let trimmed = cleanLlmTranslationOutput(text)
                 if !trimmed.isEmpty { return trimmed }
             }
         }
@@ -401,8 +416,9 @@ public final class IOSCustomApiTranslator {
     }
 }
 
-/// Shared iOS translation router enforcing exact v1.6.0 script guards & OpenCC conversion.
+/// Shared iOS translation router enforcing exact v1.6.0 script guards, MarianMT INT8 ONNX primary engine, and OpenCC conversion.
 public final class IOSTranslationRouter {
+    public let marianTranslator: IOSMarianOnnxTranslator
     public let googleDirect = IOSGoogleDirectTranslator()
     public let customApi = IOSCustomApiTranslator()
     public let appleCoordinator: AppleTranslationCoordinator
@@ -417,6 +433,7 @@ public final class IOSTranslationRouter {
         public let apiKey: String
         public let apiModel: String
         public let isInterim: Bool
+        public let numThreads: Int
 
         public init(
             text: String,
@@ -427,7 +444,8 @@ public final class IOSTranslationRouter {
             apiEndpoint: String = "",
             apiKey: String = "",
             apiModel: String = "gpt-4o-mini",
-            isInterim: Bool = false
+            isInterim: Bool = false,
+            numThreads: Int = 4
         ) {
             self.text = text
             self.sourceLanguage = sourceLanguage
@@ -438,11 +456,16 @@ public final class IOSTranslationRouter {
             self.apiKey = apiKey
             self.apiModel = apiModel
             self.isInterim = isInterim
+            self.numThreads = numThreads
         }
     }
 
-    public init(appleCoordinator: AppleTranslationCoordinator) {
+    public init(
+        appleCoordinator: AppleTranslationCoordinator,
+        marianTranslator: IOSMarianOnnxTranslator = IOSMarianOnnxTranslator()
+    ) {
         self.appleCoordinator = appleCoordinator
+        self.marianTranslator = marianTranslator
     }
 
     public func translate(_ req: RouteRequest) async throws -> TranslationOutput {
@@ -479,6 +502,31 @@ public final class IOSTranslationRouter {
         let slHint = Self.computeGoogleSourceHint(text: cleanText, configuredSource: req.sourceLanguage, targetBase: targetBase)
 
         switch req.backend {
+        case .marianMt:
+            do {
+                let out = try await marianTranslator.translate(
+                    text: cleanText,
+                    sourceLanguage: req.sourceLanguage,
+                    targetLanguage: req.targetLanguage,
+                    convertChineseToTraditional: req.convertChineseToTraditional,
+                    isInterim: req.isInterim,
+                    numThreads: req.numThreads
+                )
+                return postProcessZhTw(out, req: req)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let marianErr {
+                if req.isInterim { throw marianErr }
+                // Seamless fallback to Apple Offline Translation (e.g., ->ko or before Marian pack is downloaded)
+                if let appleText = try? await appleCoordinator.translate(text: cleanText, sourceCode: slHint, targetLanguage: req.targetLanguage) {
+                    return postProcessZhTw(
+                        TranslationOutput(translatedText: appleText, detectedSourceLanguageCode: slHint, usedBackendLabel: "Apple 離線（MarianMT 備援）"),
+                        req: req
+                    )
+                }
+                throw marianErr
+            }
+
         case .customApi:
             let out = try await customApi.translate(
                 text: cleanText,
@@ -500,7 +548,25 @@ public final class IOSTranslationRouter {
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                // Graceful fallback to Google Direct if Apple language pack isn't ready yet
+                if marianTranslator.hasAnyInstalledPack,
+                   let mOut = try? await marianTranslator.translate(
+                       text: cleanText,
+                       sourceLanguage: req.sourceLanguage,
+                       targetLanguage: req.targetLanguage,
+                       convertChineseToTraditional: req.convertChineseToTraditional,
+                       isInterim: req.isInterim,
+                       numThreads: req.numThreads
+                   ) {
+                    return postProcessZhTw(
+                        TranslationOutput(
+                            translatedText: mOut.translatedText,
+                            detectedSourceLanguageCode: mOut.detectedSourceLanguageCode,
+                            usedBackendLabel: "\(mOut.usedBackendLabel)（Apple 離線備援）",
+                            detectedConfidence: mOut.detectedConfidence
+                        ),
+                        req: req
+                    )
+                }
                 let fb = try await googleDirect.translate(text: cleanText, sourceCodeHint: slHint, targetLanguage: req.targetLanguage, isInterim: req.isInterim)
                 return postProcessZhTw(
                     TranslationOutput(
@@ -521,8 +587,26 @@ public final class IOSTranslationRouter {
                 } catch is CancellationError {
                     throw CancellationError()
                 } catch {
+                    if marianTranslator.hasAnyInstalledPack,
+                       let mOut = try? await marianTranslator.translate(
+                           text: cleanText,
+                           sourceLanguage: req.sourceLanguage,
+                           targetLanguage: req.targetLanguage,
+                           convertChineseToTraditional: req.convertChineseToTraditional,
+                           isInterim: req.isInterim,
+                           numThreads: req.numThreads
+                       ) {
+                        return postProcessZhTw(
+                            TranslationOutput(
+                                translatedText: mOut.translatedText,
+                                detectedSourceLanguageCode: mOut.detectedSourceLanguageCode,
+                                usedBackendLabel: "\(mOut.usedBackendLabel)（自動備援）",
+                                detectedConfidence: mOut.detectedConfidence
+                            ),
+                            req: req
+                        )
+                    }
                     if req.isInterim { throw error }
-                    // Fall back to Apple Offline Translation (iOS 18+)
                     let text = try await appleCoordinator.translate(text: cleanText, sourceCode: slHint, targetLanguage: req.targetLanguage)
                     return postProcessZhTw(
                         TranslationOutput(translatedText: text, detectedSourceLanguageCode: slHint, usedBackendLabel: "Apple 離線（自動備援）"),
@@ -530,6 +614,25 @@ public final class IOSTranslationRouter {
                     )
                 }
             } else {
+                if marianTranslator.hasAnyInstalledPack,
+                   let mOut = try? await marianTranslator.translate(
+                       text: cleanText,
+                       sourceLanguage: req.sourceLanguage,
+                       targetLanguage: req.targetLanguage,
+                       convertChineseToTraditional: req.convertChineseToTraditional,
+                       isInterim: req.isInterim,
+                       numThreads: req.numThreads
+                   ) {
+                    return postProcessZhTw(
+                        TranslationOutput(
+                            translatedText: mOut.translatedText,
+                            detectedSourceLanguageCode: mOut.detectedSourceLanguageCode,
+                            usedBackendLabel: "\(mOut.usedBackendLabel)（冷卻備援）",
+                            detectedConfidence: mOut.detectedConfidence
+                        ),
+                        req: req
+                    )
+                }
                 let text = try await appleCoordinator.translate(text: cleanText, sourceCode: slHint, targetLanguage: req.targetLanguage)
                 return postProcessZhTw(
                     TranslationOutput(translatedText: text, detectedSourceLanguageCode: slHint, usedBackendLabel: "Apple 離線（冷卻備援）"),

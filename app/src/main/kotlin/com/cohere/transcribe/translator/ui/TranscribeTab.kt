@@ -421,10 +421,8 @@ private fun LiveSubtitleWorkspace(
             )
         }
 
-        if (state.downloadingMlKitLanguages.isNotEmpty()) {
-            val names = state.downloadingMlKitLanguages.joinToString("、") {
-                com.cohere.transcribe.translator.translate.MlKitOfflineTranslator.displayNameForMlKit(it)
-            }
+        if (state.downloadingBergamotPairs.isNotEmpty()) {
+            val statusText = state.downloadingBergamotPairs.values.joinToString(" • ")
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = MaterialTheme.colorScheme.secondaryContainer,
@@ -435,7 +433,7 @@ private fun LiveSubtitleWorkspace(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = "正在下載離線翻譯語言包：$names...",
+                        text = "MarianMT 離線語言包：$statusText",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSecondaryContainer
                     )

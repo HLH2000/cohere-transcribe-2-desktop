@@ -224,4 +224,73 @@ final class CohereIOSTests: XCTestCase {
         XCTAssertEqual(stats.avgTotalLatencyMs, 460)
         XCTAssertEqual(LatencyFormatter.formatMs(1_250), "1.25 s")
     }
+
+    func testMarianUnigramTokenizerRoutingBoolTensorAndThinkCleaning() throws {
+        let sampleJson = """
+        {
+          "version": "1.0",
+          "added_tokens": [
+            {"id": 0, "content": "</s>", "special": true},
+            {"id": 1, "content": "<unk>", "special": true},
+            {"id": 9, "content": "<pad>", "special": true}
+          ],
+          "model": {
+            "type": "Unigram",
+            "unk_id": 1,
+            "vocab": [
+              ["</s>", 0.0],
+              ["<unk>", 0.0],
+              [">>cmn_Hant<<", -1.0],
+              ["\\u2581", -2.0],
+              ["\\u2581hello", -1.5],
+              ["\\u2581world", -1.6],
+              ["h", -5.0],
+              ["e", -5.0],
+              ["!", -1.2],
+              ["<pad>", 0.0]
+            ]
+          }
+        }
+        """
+        let tok = try SentencePieceUnigramTokenizer.fromJSONData(Data(sampleJson.utf8))
+        XCTAssertEqual(tok.eosId, 0)
+        XCTAssertEqual(tok.unkId, 1)
+        XCTAssertEqual(tok.padId, 9)
+        let encoded = tok.encode("hello world!", targetPrefixTag: ">>cmn_Hant<<")
+        XCTAssertEqual(encoded, [2, 4, 5, 8])
+        XCTAssertEqual(tok.decode([9, 2, 4, 5, 8, 0]), "hello world!")
+
+        // Verify OrtBridge Bool tensor & 0-length float tensor creation for MarianMT decoder
+        var flag: UInt8 = 1
+        let boolTensor = try CohereOrtTensor(boolData: Data(bytes: &flag, count: 1), shape: [1])
+        XCTAssertEqual(boolTensor.elementType, .bool)
+        XCTAssertEqual(boolTensor.elementCount, 1)
+
+        let emptyKv = try CohereOrtTensor(floatData: Data(), shape: [1, 8, 0, 64])
+        XCTAssertEqual(emptyKv.elementType, .float32)
+        XCTAssertEqual(emptyKv.elementCount, 0)
+
+        // Verify MarianMT direct & English-pivot routing
+        let installed: Set<IOSMarianModelPack> = [.enZh, .mulEn, .jaEn]
+        XCTAssertEqual(
+            IOSMarianOnnxTranslator.planRoute(sourceBase: "en", targetBase: "zh", targetLanguage: .zhTW, installedPacks: installed),
+            .direct(pack: .enZh, prefixTag: nil)
+        )
+        XCTAssertEqual(
+            IOSMarianOnnxTranslator.planRoute(sourceBase: "ja", targetBase: "zh", targetLanguage: .zhTW, installedPacks: installed),
+            .pivotViaEnglish(firstPack: .jaEn, secondPack: .enZh, secondPrefixTag: nil)
+        )
+        XCTAssertEqual(
+            IOSMarianOnnxTranslator.planRoute(sourceBase: "fr", targetBase: "zh", targetLanguage: .zhTW, installedPacks: installed),
+            .pivotViaEnglish(firstPack: .mulEn, secondPack: .enZh, secondPrefixTag: nil)
+        )
+
+        // Verify Qwen3.5 <think> block stripping & offline detector
+        XCTAssertEqual(
+            IOSCustomApiTranslator.cleanLlmTranslationOutput("<think>reasoning</think>\n你好，世界。"),
+            "你好，世界。"
+        )
+        XCTAssertEqual(IOSOfflineLanguageDetector.detectBaseCode("今日の会議は午後三時です。", configuredSource: .auto).code, "ja")
+        XCTAssertEqual(IOSOfflineLanguageDetector.detectBaseCode("Hello, how are you today?", configuredSource: .auto).code, "en")
+    }
 }

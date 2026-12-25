@@ -12,8 +12,8 @@ android {
         applicationId = "com.cohere.transcribe.translator"
         minSdk = 28
         targetSdk = 35
-        versionCode = 10
-        versionName = "1.8.0"
+        versionCode = 11
+        versionName = "1.9.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -74,7 +74,7 @@ android {
 
     packaging {
         jniLibs {
-            // Deflate-compress native .so inside APK (~57 MB -> ~24 MB download); extracted on install while preserving 16KB ELF 0x4000 alignment on Android 8-16
+            // Deflate-compress native .so inside APK; extracted on install while preserving 16KB ELF 0x4000 alignment on Android 8-16
             useLegacyPackaging = true
             pickFirsts += listOf("lib/arm64-v8a/libc++_shared.so")
         }
@@ -104,19 +104,15 @@ dependencies {
     // On-device ONNX Runtime for Android (arm64-v8a, ARMv9 NEON/i8mm + XNNPACK + NNAPI)
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
 
-    // On-device llama.cpp runtime for LFM2.5-350M / Gemma 3 270M / Qwen3-0.6B / Qwen3.5 GGUF offline translation
-    implementation("net.ladenthin:llama-android:6.0.0")
-
-    // On-device MarianMT / Bergamot runtime (Mozilla Firefox Translations engine, arm64-v8a I8MM/SDOT/NEON)
+    // Primary on-device MarianMT / Bergamot runtime (Mozilla Firefox Translations engine, arm64-v8a I8MM/SDOT/NEON)
     implementation(files("libs/foxlet-v0.5.0.aar"))
     // Foxlet v0.5.0 AAR was compiled with Kotlin 2.4.10 and calls kotlin.coroutines.jvm.internal.SpillingKt at runtime
     runtimeOnly("org.jetbrains.kotlin:kotlin-stdlib:2.4.10")
 
-    // On-device offline translation & language ID (all 14 Cohere languages)
-    implementation("com.google.mlkit:translate:17.0.3")
-    implementation("com.google.mlkit:language-id:17.0.6")
+    // On-device llama.cpp runtime for Qwen3.5 (0.8B / 2B) & custom GGUF high-accuracy offline LLM translation
+    implementation("net.ladenthin:llama-android:6.0.0")
 
-    // Networking for resumable model download & optional custom OpenAI/Cohere-compatible API translator
+    // Networking for resumable model download, Google Direct online translation, & optional custom API
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
     // AndroidX & Coroutines
@@ -125,7 +121,6 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.10.2")
 
     // Jetpack Compose Material 3
     val composeBom = platform("androidx.compose:compose-bom:2024.12.01")

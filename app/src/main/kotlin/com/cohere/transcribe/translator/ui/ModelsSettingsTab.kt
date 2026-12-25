@@ -97,8 +97,6 @@ fun ModelsSettingsTab(
     onConvertTraditionalToggled: (Boolean) -> Unit,
     onTranslatorBackendSelected: (TranslatorBackend) -> Unit,
     onSaveApiConfig: (String, String, String) -> Unit,
-    onDownloadMlKitModel: (String) -> Unit,
-    onDeleteMlKitModel: (String) -> Unit,
     onRefreshModels: () -> Unit
 ) {
     val scrollState = rememberScrollState()
@@ -334,9 +332,13 @@ fun ModelsSettingsTab(
                 }
 
                 when (state.translatorBackend) {
-                    TranslatorBackend.BERGAMOT_MARIAN -> {
+                    TranslatorBackend.BERGAMOT_MARIAN, TranslatorBackend.HYBRID_DIRECT -> {
                         Text(
-                            text = "Mozilla Firefox Translations（MarianMT / Bergamot）原生 ARM64 I8MM 引擎，約 21–55 MB／語向，支援經英文中轉（如日 → 英 → 繁中）。點選語言包可預先下載或移除（英 ↔ 繁中已內建索引）：",
+                            text = if (state.translatorBackend == TranslatorBackend.BERGAMOT_MARIAN) {
+                                "主力離線引擎：Mozilla Firefox Translations（MarianMT / Bergamot）原生 ARM64 I8MM 引擎，僅 21–55 MB／語向、極速省電、支援經英文中轉（如日 → 英 → 繁中）。點選可預先下載或移除："
+                            } else {
+                                "優先使用 Google 線上直譯；斷網或受限時自動切換至 MarianMT / Bergamot 離線神經翻譯（下方可預先下載離線備援語言包）："
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -344,7 +346,7 @@ fun ModelsSettingsTab(
                             onClick = onTestBergamotTranslation,
                             enabled = !state.isTestingBergamot
                         ) {
-                            Text(if (state.isTestingBergamot) "測試／下載中..." else "測試 MarianMT / Bergamot 翻譯")
+                            Text(if (state.isTestingBergamot) "測試／下載中..." else "測試 MarianMT / Bergamot 離線翻譯")
                         }
                         if (state.bergamotTestResult != null) {
                             Text(
@@ -391,9 +393,9 @@ fun ModelsSettingsTab(
                         val activeQwen = state.activeLoadedQwenVariant
                         Text(
                             text = if (activeQwen != null) {
-                                "● 純離線 LLM 運作中：${activeQwen.displayNameZh}（${state.activeQwenLabel}）。完全不傳送任何網路資料；建議即時字幕優先使用 LFM2.5 / Qwen3 / Qwen3.5 0.8B。"
+                                "● 本機 Qwen LLM 運作中：${activeQwen.displayNameZh}（${state.activeQwenLabel}）。語意準確度最高，但極度吃 CPU／記憶體與電量；追求最低延遲與省電請切換至 MarianMT / Bergamot。"
                             } else {
-                                "⚠ 尚未載入本機 LLM 模型，請在下方下載或匯入 .gguf 並點擊「載入」。"
+                                "⚠ 尚未載入本機 Qwen 模型，請在下方下載 Qwen3.5 0.8B／2B 或匯入 .gguf 並點擊「載入」（高準確度，但很吃運算資源）。"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = if (activeQwen != null) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
@@ -416,50 +418,6 @@ fun ModelsSettingsTab(
                                     MaterialTheme.colorScheme.secondary
                                 }
                             )
-                        }
-                    }
-                    TranslatorBackend.HYBRID_DIRECT, TranslatorBackend.MLKIT_OFFLINE -> {
-                        Text(
-                            text = if (state.translatorBackend == TranslatorBackend.HYBRID_DIRECT) {
-                                if (state.activeLoadedQwenVariant != null) {
-                                    "優先使用 Google 線上直譯；斷網時優先切換已載入的 ${state.activeLoadedQwenVariant.shortBadgeZh}，其次使用已安裝的 Bergamot 或 ML Kit 離線包："
-                                } else {
-                                    "優先使用 Google 線上直譯（日/韓/混語不走英文中繼、無需等下載）。斷網時會自動備援已安裝的 Bergamot、LLM 或下列 ML Kit 離線包："
-                                }
-                            } else {
-                                "純離線模式（約 30 MB / 語言；英文內建）。點擊可立即下載或移除："
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            com.cohere.transcribe.translator.translate.MlKitOfflineTranslator.SUPPORTED_REMOTE_PACKS.forEach { (code, nameZh) ->
-                                val isDownloaded = code in state.downloadedMlKitLanguages
-                                val isDownloading = code in state.downloadingMlKitLanguages
-                                FilterChip(
-                                    selected = isDownloaded,
-                                    enabled = !isDownloading,
-                                    onClick = {
-                                        if (isDownloaded) {
-                                            onDeleteMlKitModel(code)
-                                        } else {
-                                            onDownloadMlKitModel(code)
-                                        }
-                                    },
-                                    label = {
-                                        Text(
-                                            when {
-                                                isDownloading -> "下載中 $nameZh..."
-                                                isDownloaded -> "✓ $nameZh ($code) ×"
-                                                else -> "↓ $nameZh ($code)"
-                                            }
-                                        )
-                                    }
-                                )
-                            }
                         }
                     }
                     TranslatorBackend.CUSTOM_API -> {
@@ -495,13 +453,25 @@ fun ModelsSettingsTab(
             }
         }
 
-        // Section 2.5: Local Offline LLM Models (LFM2.5 / Gemma 3 / Qwen3 / Qwen3.5 / Custom GGUF)
+        // Section 2.5: Local Offline Qwen LLM Models (High Accuracy, Heavy Compute)
         Text(
-            text = "本機離線 LLM 翻譯模型（LFM2.5 / Gemma 3 / Qwen3 / Qwen3.5）",
+            text = "本機 Qwen LLM 離線翻譯（高準確度・很吃運算資源）",
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.padding(top = 4.dp)
         )
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = "⚠ 效能與耗電提醒：Qwen3.5（0.8B / 2B）的上下文理解與翻譯準確度明顯高於傳統翻譯，但非常吃 CPU 算力、記憶體與電量，容易增加延遲與發熱。日常即時看片字幕建議優先使用上方的 MarianMT / Bergamot。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+            )
+        }
         if (state.qwenLoadError != null) {
             Text(
                 text = state.qwenLoadError,
@@ -514,7 +484,7 @@ fun ModelsSettingsTab(
             val isDownloaded = variant in state.downloadedQwenVariants
             val isActive = state.activeLoadedQwenVariant == variant
             val dl = state.qwenDownloadProgressMap[variant]
-            val lowRamFor4B = variant == QwenLlmModelVariant.QWEN_3_5_4B_Q4_K_M && hw.totalRamGb < 10.5
+            val lowRamFor2B = variant == QwenLlmModelVariant.QWEN_3_5_2B_Q4_K_M && hw.totalRamGb < 7.5
 
             Surface(
                 shape = RoundedCornerShape(14.dp),
@@ -560,9 +530,9 @@ fun ModelsSettingsTab(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            if (lowRamFor4B) {
+                            if (lowRamFor2B) {
                                 Text(
-                                    text = "提醒：本機記憶體僅 %.1f GB，載入 4B 可能導致記憶體吃緊或閃退".format(hw.totalRamGb),
+                                    text = "提醒：本機記憶體僅 %.1f GB，載入 Qwen3.5 2B 非常吃資源，建議改用 MarianMT 或 0.8B".format(hw.totalRamGb),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.error
                                 )
