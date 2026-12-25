@@ -419,6 +419,7 @@ public final class IOSCustomApiTranslator {
 /// Shared iOS translation router enforcing exact v1.6.0 script guards, MarianMT INT8 ONNX primary engine, and OpenCC conversion.
 public final class IOSTranslationRouter {
     public let marianTranslator: IOSMarianOnnxTranslator
+    public let qwenTranslator: IOSQwenLocalTranslator
     public let googleDirect = IOSGoogleDirectTranslator()
     public let customApi = IOSCustomApiTranslator()
     public let appleCoordinator: AppleTranslationCoordinator
@@ -434,6 +435,9 @@ public final class IOSTranslationRouter {
         public let apiModel: String
         public let isInterim: Bool
         public let numThreads: Int
+        public let qwenVariant: IOSQwenModelVariant
+        public let qwenUseMetal: Bool
+        public let onPartialTranslation: (@Sendable (String) -> Void)?
 
         public init(
             text: String,
@@ -445,7 +449,10 @@ public final class IOSTranslationRouter {
             apiKey: String = "",
             apiModel: String = "gpt-4o-mini",
             isInterim: Bool = false,
-            numThreads: Int = 4
+            numThreads: Int = 4,
+            qwenVariant: IOSQwenModelVariant = .qwen35_08B,
+            qwenUseMetal: Bool = true,
+            onPartialTranslation: (@Sendable (String) -> Void)? = nil
         ) {
             self.text = text
             self.sourceLanguage = sourceLanguage
@@ -457,15 +464,20 @@ public final class IOSTranslationRouter {
             self.apiModel = apiModel
             self.isInterim = isInterim
             self.numThreads = numThreads
+            self.qwenVariant = qwenVariant
+            self.qwenUseMetal = qwenUseMetal
+            self.onPartialTranslation = onPartialTranslation
         }
     }
 
     public init(
         appleCoordinator: AppleTranslationCoordinator,
-        marianTranslator: IOSMarianOnnxTranslator = IOSMarianOnnxTranslator()
+        marianTranslator: IOSMarianOnnxTranslator = IOSMarianOnnxTranslator(),
+        qwenTranslator: IOSQwenLocalTranslator
     ) {
         self.appleCoordinator = appleCoordinator
         self.marianTranslator = marianTranslator
+        self.qwenTranslator = qwenTranslator
     }
 
     public func translate(_ req: RouteRequest) async throws -> TranslationOutput {
@@ -526,6 +538,24 @@ public final class IOSTranslationRouter {
                 }
                 throw marianErr
             }
+
+        case .localQwen:
+            let convertTw = (req.targetLanguage == .zhTW && req.convertChineseToTraditional)
+            let onPartial = req.onPartialTranslation
+            let out = try await qwenTranslator.translate(
+                text: cleanText,
+                sourceLanguage: req.sourceLanguage,
+                targetLanguage: req.targetLanguage,
+                preferredVariant: req.qwenVariant,
+                isInterim: req.isInterim,
+                numThreads: req.numThreads,
+                useMetal: req.qwenUseMetal,
+                onPartial: onPartial == nil ? nil : { partial in
+                    let displayPartial = convertTw ? OpenCcBundleLoader.shared.toTraditional(partial) : partial
+                    onPartial?(displayPartial)
+                }
+            )
+            return postProcessZhTw(out, req: req)
 
         case .customApi:
             let out = try await customApi.translate(

@@ -6,18 +6,23 @@ import CoreVideo
 import Foundation
 import UIKit
 
-/// Renders sleek bilingual caption frames (`720x180` BGRA) for Picture-in-Picture floating subtitles.
+/// Renders sleek wide, low-height bilingual caption frames (default `1280x136`, ~9.4:1)
+/// for Picture-in-Picture floating subtitles on iPadOS & iOS.
 public enum PiPSubtitleRenderer {
-    public static let width = 720
-    public static let height = 180
+    public static let defaultWidth = PiPSubtitleAspectPreset.slimWide.pixelWidth
+    public static let defaultHeight = PiPSubtitleAspectPreset.slimWide.pixelHeight
 
     public static func renderPixelBuffer(
         original: String,
         translated: String,
         status: String,
         showOriginal: Bool,
-        fontSize: CGFloat
+        fontSize: CGFloat,
+        aspectPreset: PiPSubtitleAspectPreset = .slimWide
     ) -> CVPixelBuffer? {
+        let width = aspectPreset.pixelWidth
+        let height = aspectPreset.pixelHeight
+
         var pixelBuffer: CVPixelBuffer?
         let attrs: [String: Any] = [
             kCVPixelBufferCGImageCompatibilityKey as String: true,
@@ -61,48 +66,103 @@ public enum PiPSubtitleRenderer {
         UIColor(red: 11/255, green: 17/255, blue: 32/255, alpha: 0.96).setFill()
         UIRectFill(bounds)
 
-        // Subtle cyan accent top bar
+        // Slim cyan accent top bar
+        let accentH: CGFloat = aspectPreset == .ultraSlim ? 2.5 : 3.0
         UIColor(red: 56/255, green: 189/255, blue: 248/255, alpha: 0.85).setFill()
-        UIRectFill(CGRect(x: 0, y: 0, width: width, height: 4))
+        UIRectFill(CGRect(x: 0, y: 0, width: CGFloat(width), height: accentH))
 
         let padX: CGFloat = 24
         let contentW = CGFloat(width) - padX * 2
-
-        let statusText = status.isEmpty ? "Cohere 2.0 即時字幕" : status
-        let statusAttrs: [NSAttributedString.Key: Any] = [
-            .font: UIFont.systemFont(ofSize: 13, weight: .semibold),
-            .foregroundColor: UIColor(red: 125/255, green: 211/255, blue: 252/255, alpha: 1.0)
-        ]
-        (statusText as NSString).draw(in: CGRect(x: padX, y: 12, width: contentW, height: 20), withAttributes: statusAttrs)
-
         let origTrimmed = original.trimmingCharacters(in: .whitespacesAndNewlines)
         let transTrimmed = translated.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasOrigLine = showOriginal && !origTrimmed.isEmpty
+
+        let statusText = status.isEmpty ? "Cohere 2.0" : status
+        let statusPara = NSMutableParagraphStyle()
+        statusPara.alignment = .right
+        statusPara.lineBreakMode = .byTruncatingTail
+
+        // Compact corner status tag so vertical space goes almost entirely to subtitles
+        if aspectPreset != .ultraSlim {
+            let statusAttrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 12, weight: .semibold),
+                .foregroundColor: UIColor(red: 125/255, green: 211/255, blue: 252/255, alpha: 0.88),
+                .paragraphStyle: statusPara
+            ]
+            (statusText as NSString).draw(
+                in: CGRect(x: CGFloat(width) - 260 - padX, y: 5, width: 260, height: 16),
+                withAttributes: statusAttrs
+            )
+        }
 
         let para = NSMutableParagraphStyle()
         para.lineBreakMode = .byTruncatingHead
+        para.alignment = .left
 
-        if showOriginal && !origTrimmed.isEmpty {
+        let origFontSize: CGFloat
+        let mainFontSize: CGFloat
+        let origRect: CGRect
+        let mainRect: CGRect
+
+        switch aspectPreset {
+        case .ultraSlim:
+            if hasOrigLine {
+                origFontSize = min(22, max(15, fontSize * 0.88))
+                mainFontSize = min(38, max(24, fontSize * 1.45))
+                origRect = CGRect(x: padX, y: 8, width: contentW, height: 28)
+                mainRect = CGRect(x: padX, y: 38, width: contentW, height: 58)
+            } else {
+                origFontSize = 0
+                mainFontSize = min(44, max(28, fontSize * 1.65))
+                origRect = .zero
+                mainRect = CGRect(x: padX, y: 20, width: contentW, height: 68)
+            }
+        case .slimWide:
+            if hasOrigLine {
+                origFontSize = min(26, max(17, fontSize * 0.96))
+                mainFontSize = min(44, max(26, fontSize * 1.55))
+                origRect = CGRect(x: padX, y: 22, width: contentW, height: 34)
+                mainRect = CGRect(x: padX, y: 58, width: contentW, height: 70)
+            } else {
+                origFontSize = 0
+                mainFontSize = min(48, max(30, fontSize * 1.75))
+                origRect = .zero
+                mainRect = CGRect(x: padX, y: 32, width: contentW, height: 84)
+            }
+        case .standard:
+            if hasOrigLine {
+                origFontSize = min(26, max(17, fontSize * 0.95))
+                mainFontSize = min(40, max(24, fontSize * 1.45))
+                origRect = CGRect(x: padX, y: 26, width: contentW, height: 42)
+                mainRect = CGRect(x: padX, y: 72, width: contentW, height: 86)
+            } else {
+                origFontSize = 0
+                mainFontSize = min(44, max(28, fontSize * 1.65))
+                origRect = .zero
+                mainRect = CGRect(x: padX, y: 42, width: contentW, height: 102)
+            }
+        }
+
+        if hasOrigLine {
             let origAttrs: [NSAttributedString.Key: Any] = [
-                .font: UIFont.systemFont(ofSize: max(14, fontSize * 0.78), weight: .regular),
+                .font: UIFont.systemFont(ofSize: origFontSize, weight: .regular),
                 .foregroundColor: UIColor(red: 203/255, green: 213/255, blue: 225/255, alpha: 0.92),
                 .paragraphStyle: para
             ]
-            (origTrimmed as NSString).draw(in: CGRect(x: padX, y: 38, width: contentW, height: 46), withAttributes: origAttrs)
+            (origTrimmed as NSString).draw(in: origRect, withAttributes: origAttrs)
         }
 
         let mainText = !transTrimmed.isEmpty ? transTrimmed : (!origTrimmed.isEmpty ? origTrimmed : "等待語音輸入中...")
         let mainColor: UIColor = (!transTrimmed.isEmpty || !origTrimmed.isEmpty)
             ? .white
             : UIColor(red: 148/255, green: 163/255, blue: 184/255, alpha: 0.85)
-        let mainY: CGFloat = (showOriginal && !origTrimmed.isEmpty) ? 88 : 54
-        let mainHeight: CGFloat = (showOriginal && !origTrimmed.isEmpty) ? 78 : 108
 
         let transAttrs: [NSAttributedString.Key: Any] = [
-            .font: UIFont.systemFont(ofSize: max(18, fontSize * 1.25), weight: .semibold),
+            .font: UIFont.systemFont(ofSize: mainFontSize, weight: .semibold),
             .foregroundColor: mainColor,
             .paragraphStyle: para
         ]
-        (mainText as NSString).draw(in: CGRect(x: padX, y: mainY, width: contentW, height: mainHeight), withAttributes: transAttrs)
+        (mainText as NSString).draw(in: mainRect, withAttributes: transAttrs)
 
         return pb
     }
@@ -135,7 +195,7 @@ public enum PiPSubtitleRenderer {
 }
 
 /// Manages an `AVPictureInPictureController` fed by an `AVSampleBufferDisplayLayer` to display
-/// floating bilingual captions over other apps or alongside iPad Split View.
+/// wide, low-height floating bilingual captions over other apps or alongside iPad Split View.
 @MainActor
 public final class PiPSubtitleManager: NSObject, ObservableObject {
     @Published public private(set) var isPiPActive = false
@@ -150,6 +210,7 @@ public final class PiPSubtitleManager: NSObject, ObservableObject {
     private var lastStatus: String = "Cohere 2.0 即時字幕"
     private var showOriginal: Bool = true
     private var fontSize: CGFloat = 20
+    private var aspectPreset: PiPSubtitleAspectPreset = .slimWide
 
     public override init() {
         super.init()
@@ -176,12 +237,37 @@ public final class PiPSubtitleManager: NSObject, ObservableObject {
         pushCurrentFrame()
     }
 
-    public func updateSubtitle(original: String, translated: String, status: String, showOriginal: Bool, fontSize: Float) {
+    public func applyAppearance(showOriginal: Bool, fontSize: Float, aspectPreset: PiPSubtitleAspectPreset) {
+        let aspectChanged = (self.aspectPreset != aspectPreset)
+        self.showOriginal = showOriginal
+        self.fontSize = CGFloat(fontSize)
+        self.aspectPreset = aspectPreset
+        if aspectChanged {
+            displayLayer.flush()
+            pipController?.invalidatePlaybackState()
+        }
+        pushCurrentFrame()
+    }
+
+    public func updateSubtitle(
+        original: String,
+        translated: String,
+        status: String,
+        showOriginal: Bool,
+        fontSize: Float,
+        aspectPreset: PiPSubtitleAspectPreset = .slimWide
+    ) {
+        let aspectChanged = (self.aspectPreset != aspectPreset)
         self.lastOriginal = original
         self.lastTranslated = translated
         self.lastStatus = status
         self.showOriginal = showOriginal
         self.fontSize = CGFloat(fontSize)
+        self.aspectPreset = aspectPreset
+        if aspectChanged {
+            displayLayer.flush()
+            pipController?.invalidatePlaybackState()
+        }
         pushCurrentFrame()
     }
 
@@ -222,7 +308,8 @@ public final class PiPSubtitleManager: NSObject, ObservableObject {
             translated: lastTranslated,
             status: lastStatus,
             showOriginal: showOriginal,
-            fontSize: fontSize
+            fontSize: fontSize,
+            aspectPreset: aspectPreset
         ) else { return }
 
         let now = CMClockGetTime(CMClockGetHostTimeClock())

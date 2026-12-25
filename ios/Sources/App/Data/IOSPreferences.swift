@@ -2,6 +2,7 @@ import Foundation
 
 public enum IOSTranslatorBackend: String, CaseIterable, Identifiable, Codable, Sendable {
     case marianMt = "marian_mt"
+    case localQwen = "local_qwen"
     case hybridDirect = "google_direct"
     case appleOffline = "apple_offline"
     case customApi = "custom_api"
@@ -11,14 +12,51 @@ public enum IOSTranslatorBackend: String, CaseIterable, Identifiable, Codable, S
     public var displayNameZh: String {
         switch self {
         case .marianMt: return "MarianMT 離線神經翻譯（主力推薦 • 極速免網路）"
+        case .localQwen: return "本機 Qwen3.5 離線 LLM（一鍵下載 • 高準確度・較吃算力）"
         case .hybridDirect: return "混合智慧直譯（Google 線上 + MarianMT / Apple 備援）"
         case .appleOffline: return "Apple 原生離線翻譯（iOS 18+ 免網路）"
-        case .customApi: return "自訂 API / Qwen3.5 LLM（高準確度・很吃運算資源）"
+        case .customApi: return "自訂 OpenAI / Ollama API（選用）"
         }
     }
 
     public static func fromId(_ id: String) -> IOSTranslatorBackend {
         allCases.first(where: { $0.rawValue == id }) ?? .marianMt
+    }
+}
+
+public enum PiPSubtitleAspectPreset: String, CaseIterable, Identifiable, Codable, Sendable {
+    case ultraSlim = "ultra_slim"
+    case slimWide = "slim_wide"
+    case standard = "standard"
+
+    public var id: String { rawValue }
+
+    public var displayNameZh: String {
+        switch self {
+        case .ultraSlim: return "超扁長條（1280×104 • 最小遮擋）"
+        case .slimWide: return "扁長字幕條（1280×136 • 推薦預設）"
+        case .standard: return "標準寬條（1080×168 • 雙行寬裕）"
+        }
+    }
+
+    public var pixelWidth: Int {
+        switch self {
+        case .ultraSlim: return 1280
+        case .slimWide: return 1280
+        case .standard: return 1080
+        }
+    }
+
+    public var pixelHeight: Int {
+        switch self {
+        case .ultraSlim: return 104
+        case .slimWide: return 136
+        case .standard: return 168
+        }
+    }
+
+    public static func fromId(_ id: String) -> PiPSubtitleAspectPreset {
+        allCases.first(where: { $0.rawValue == id }) ?? .slimWide
     }
 }
 
@@ -63,6 +101,12 @@ public final class IOSPreferences: ObservableObject {
     }
     @Published public var translatorBackend: IOSTranslatorBackend {
         didSet { defaults.set(translatorBackend.rawValue, forKey: "translator_backend") }
+    }
+    @Published public var selectedQwenVariant: IOSQwenModelVariant {
+        didSet { defaults.set(selectedQwenVariant.rawValue, forKey: "qwen_model_variant") }
+    }
+    @Published public var qwenUseMetal: Bool {
+        didSet { defaults.set(qwenUseMetal, forKey: "qwen_use_metal") }
     }
     @Published public var apiEndpoint: String {
         didSet { defaults.set(apiEndpoint, forKey: "api_endpoint") }
@@ -109,6 +153,9 @@ public final class IOSPreferences: ObservableObject {
     @Published public var pipFontSize: Float {
         didSet { defaults.set(min(30, max(14, pipFontSize)), forKey: "pip_font_size") }
     }
+    @Published public var pipAspectPreset: PiPSubtitleAspectPreset {
+        didSet { defaults.set(pipAspectPreset.rawValue, forKey: "pip_aspect_preset") }
+    }
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -125,6 +172,8 @@ public final class IOSPreferences: ObservableObject {
         self.autoTranslate = defaults.object(forKey: "auto_translate") as? Bool ?? true
         self.convertChineseToTraditional = defaults.object(forKey: "zh_to_tw") as? Bool ?? true
         self.translatorBackend = IOSTranslatorBackend.fromId(defaults.string(forKey: "translator_backend") ?? "marian_mt")
+        self.selectedQwenVariant = IOSQwenModelVariant.fromId(defaults.string(forKey: "qwen_model_variant") ?? "qwen3_5_0_8b_q4km")
+        self.qwenUseMetal = defaults.object(forKey: "qwen_use_metal") as? Bool ?? true
         self.apiEndpoint = defaults.string(forKey: "api_endpoint") ?? "https://api.openai.com/v1/chat/completions"
         self.apiKey = defaults.string(forKey: "api_key") ?? ""
         self.apiModel = defaults.string(forKey: "api_model") ?? "gpt-4o-mini"
@@ -138,6 +187,7 @@ public final class IOSPreferences: ObservableObject {
         self.enableStrictVadFilter = defaults.object(forKey: "strict_vad_filter_enabled") as? Bool ?? false
         self.pipShowOriginal = defaults.object(forKey: "pip_show_original") as? Bool ?? true
         self.pipFontSize = defaults.object(forKey: "pip_font_size") as? Float ?? 20
+        self.pipAspectPreset = PiPSubtitleAspectPreset.fromId(defaults.string(forKey: "pip_aspect_preset") ?? "slim_wide")
     }
 
     public func currentVadConfig() -> VadConfig {

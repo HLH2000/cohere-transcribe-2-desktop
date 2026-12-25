@@ -56,13 +56,15 @@ public final class IOSEngineHub: ObservableObject {
     public let prefs = IOSPreferences()
     public let downloadManager = IOSModelDownloadManager()
     public let marianTranslator = IOSMarianOnnxTranslator()
+    public let qwenTranslator = IOSQwenLocalTranslator()
     public let appleTranslator = AppleTranslationCoordinator()
     public let pipManager = PiPSubtitleManager()
     public let historyRepo = IOSHistoryRepository()
 
     public private(set) lazy var translationRouter = IOSTranslationRouter(
         appleCoordinator: appleTranslator,
-        marianTranslator: marianTranslator
+        marianTranslator: marianTranslator,
+        qwenTranslator: qwenTranslator
     )
     public private(set) lazy var liveController = IOSLiveController(hub: self)
 
@@ -93,14 +95,23 @@ public final class IOSEngineHub: ObservableObject {
 
     public init() {
         historyItems = historyRepo.loadAll()
+        pipManager.applyAppearance(
+            showOriginal: prefs.pipShowOriginal,
+            fontSize: prefs.pipFontSize,
+            aspectPreset: prefs.pipAspectPreset
+        )
         memoryObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.marianTranslator.evictAllSessions()
-                self?.memoryWarningBanner = "系統記憶體吃緊！已自動釋放閒置翻譯快取；若使用 Full 2.1B 建議改用 Nano 450M INT8。"
+                guard let self else { return }
+                self.marianTranslator.evictAllSessions()
+                if self.prefs.translatorBackend != .localQwen {
+                    self.qwenTranslator.unloadModel()
+                }
+                self.memoryWarningBanner = "系統記憶體吃緊！已自動釋放閒置翻譯快取；若同時使用 Qwen3.5 2B 與 Full 2.1B 建議改用 0.8B 或 Nano 450M。"
             }
         }
     }
@@ -213,6 +224,9 @@ public final class IOSEngineHub: ObservableObject {
         let endpoint = prefs.apiEndpoint
         let key = prefs.apiKey
         let model = prefs.apiModel
+        let threads = prefs.numThreads
+        let qwenVariant = prefs.selectedQwenVariant
+        let qwenUseMetal = prefs.qwenUseMetal
 
         mediaTask = Task { [weak self] in
             guard let self else { return }
@@ -272,7 +286,15 @@ public final class IOSEngineHub: ObservableObject {
                             convertChineseToTraditional: convertZhTw,
                             apiEndpoint: endpoint,
                             apiKey: key,
-                            apiModel: model
+                            apiModel: model,
+                            numThreads: threads,
+                            qwenVariant: qwenVariant,
+                            qwenUseMetal: qwenUseMetal,
+                            onPartialTranslation: { partialTx in
+                                Task { @MainActor [weak self] in
+                                    self?.mediaResultTranslated = partialTx
+                                }
+                            }
                         )
                     )
                     txMs = max(Int64(1), Int64((DispatchTime.now().uptimeNanoseconds - txStart) / 1_000_000))

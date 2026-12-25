@@ -6,6 +6,7 @@ IOS_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 "$SCRIPT_DIR/stage_resources.sh"
 "$SCRIPT_DIR/fetch_onnxruntime.sh"
+"$SCRIPT_DIR/fetch_llama.sh"
 
 if ! command -v xcodegen >/dev/null 2>&1; then
   if command -v brew >/dev/null 2>&1; then

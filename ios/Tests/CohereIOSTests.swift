@@ -1,3 +1,4 @@
+import CoreVideo
 import XCTest
 @testable import CohereTranscribeIOS
 
@@ -198,14 +199,23 @@ final class CohereIOSTests: XCTestCase {
     }
 
     func testPiPRendererAndThreeModeLatencyStats() {
-        let pb = PiPSubtitleRenderer.renderPixelBuffer(
-            original: "Testing PiP captions",
-            translated: "子母畫面字幕測試",
-            status: "跨 App • 420 ms",
-            showOriginal: true,
-            fontSize: 20
-        )
-        XCTAssertNotNil(pb)
+        for preset in PiPSubtitleAspectPreset.allCases {
+            let pb = PiPSubtitleRenderer.renderPixelBuffer(
+                original: "Testing PiP captions",
+                translated: "子母畫面字幕測試",
+                status: "跨 App • 420 ms",
+                showOriginal: true,
+                fontSize: 20,
+                aspectPreset: preset
+            )
+            XCTAssertNotNil(pb)
+            if let pb {
+                XCTAssertEqual(CVPixelBufferGetWidth(pb), preset.pixelWidth)
+                XCTAssertEqual(CVPixelBufferGetHeight(pb), preset.pixelHeight)
+            }
+        }
+        XCTAssertEqual(PiPSubtitleAspectPreset.slimWide.pixelWidth, 1280)
+        XCTAssertEqual(PiPSubtitleAspectPreset.slimWide.pixelHeight, 136)
 
         var stats = ModeLatencyStats(mode: .systemAudio)
         stats = stats.record(
@@ -223,6 +233,29 @@ final class CohereIOSTests: XCTestCase {
         XCTAssertEqual(stats.sampleCount, 1)
         XCTAssertEqual(stats.avgTotalLatencyMs, 460)
         XCTAssertEqual(LatencyFormatter.formatMs(1_250), "1.25 s")
+    }
+
+    func testLocalQwenCatalogAndPromptHelper() {
+        XCTAssertTrue(IOSQwenModelVariant.hasGgufMagic(data: Data([0x47, 0x47, 0x55, 0x46, 0x03])))
+        XCTAssertFalse(IOSQwenModelVariant.hasGgufMagic(data: Data([0x50, 0x4B, 0x03, 0x04])))
+        XCTAssertEqual(IOSQwenModelVariant.qwen35_08B.fileName, "Qwen3.5-0.8B-Q4_K_M.gguf")
+        XCTAssertEqual(IOSQwenModelVariant.qwen35_2B.fileName, "Qwen3.5-2B-Q4_K_M.gguf")
+        XCTAssertEqual(IOSTranslatorBackend.fromId("local_qwen"), .localQwen)
+
+        let prompt = IOSQwenPromptHelper.buildNonThinkingTranslationPrompt(
+            text: "Good morning everyone",
+            sourceHint: .en,
+            targetLanguage: .zhTW,
+            strictRetry: false
+        )
+        XCTAssertTrue(prompt.contains("<|im_start|>assistant\n<think>\n\n</think>\n\n"))
+        XCTAssertTrue(prompt.contains("Good morning everyone"))
+        XCTAssertGreaterThanOrEqual(IOSQwenPromptHelper.computeMaxTokens(text: "Hello", targetLanguage: .zhTW), 48)
+
+        XCTAssertEqual(
+            IOSQwenPromptHelper.cleanTranslationOutput("<think>draft</think>\n\"大家早安\"\n\nExtra note"),
+            "大家早安"
+        )
     }
 
     func testMarianUnigramTokenizerRoutingBoolTensorAndThinkCleaning() throws {

@@ -95,6 +95,15 @@ public final class IOSLiveController {
                 targetLanguage: hub.prefs.targetLanguage,
                 numThreads: hub.prefs.numThreads
             )
+        } else if hub.prefs.translatorBackend == .localQwen && !hub.qwenTranslator.isLoaded {
+            let variant = hub.prefs.selectedQwenVariant
+            if variant.isDownloaded() {
+                hub.qwenTranslator.loadModel(
+                    variant: variant,
+                    numThreads: hub.prefs.numThreads,
+                    useMetal: hub.prefs.qwenUseMetal
+                )
+            }
         }
 
         if mode == .systemAudio {
@@ -285,9 +294,14 @@ public final class IOSLiveController {
         guard !display.isEmpty else { return }
 
         let backend = hub.prefs.translatorBackend
-        let canTranslate = hub.prefs.autoTranslate && backend != .customApi && (backend != .marianMt || hub.marianTranslator.hasAnyInstalledPack)
+        let canTranslate = hub.prefs.autoTranslate
+            && backend != .customApi
+            && backend != .localQwen
+            && (backend != .marianMt || hub.marianTranslator.hasAnyInstalledPack)
         let targetLang = hub.prefs.targetLanguage
         let convertZhTw = hub.prefs.convertChineseToTraditional
+        let qwenVariant = hub.prefs.selectedQwenVariant
+        let qwenUseMetal = hub.prefs.qwenUseMetal
 
         Task { @MainActor [weak self] in
             guard let self, self.hub.liveState.isRunning else { return }
@@ -302,7 +316,9 @@ public final class IOSLiveController {
                         backend: backend,
                         convertChineseToTraditional: convertZhTw,
                         isInterim: true,
-                        numThreads: threads
+                        numThreads: threads,
+                        qwenVariant: qwenVariant,
+                        qwenUseMetal: qwenUseMetal
                     )
                 ) {
                     txText = out.translatedText
@@ -314,7 +330,8 @@ public final class IOSLiveController {
                 translated: txText,
                 status: "辨識中...",
                 showOriginal: self.hub.prefs.pipShowOriginal,
-                fontSize: self.hub.prefs.pipFontSize
+                fontSize: self.hub.prefs.pipFontSize,
+                aspectPreset: self.hub.prefs.pipAspectPreset
             )
         }
     }
@@ -336,6 +353,8 @@ public final class IOSLiveController {
         let apiKey = hub.prefs.apiKey
         let apiModel = hub.prefs.apiModel
         let threads = hub.prefs.numThreads
+        let qwenVariant = hub.prefs.selectedQwenVariant
+        let qwenUseMetal = hub.prefs.qwenUseMetal
         let captureMode = activeMode
 
         var lastPartialNs: UInt64 = 0
@@ -387,7 +406,7 @@ public final class IOSLiveController {
             guard let self, self.hub.liveState.isRunning else { return }
             self.hub.liveState.interimOriginal = display
             if autoTranslate {
-                self.hub.liveState.statusText = "翻譯中..."
+                self.hub.liveState.statusText = backend == .localQwen ? "Qwen3.5 翻譯中..." : "翻譯中..."
             }
             var translated = ""
             var detectedCode = configured.code
@@ -410,7 +429,23 @@ public final class IOSLiveController {
                             apiKey: apiKey,
                             apiModel: apiModel,
                             isInterim: false,
-                            numThreads: threads
+                            numThreads: threads,
+                            qwenVariant: qwenVariant,
+                            qwenUseMetal: qwenUseMetal,
+                            onPartialTranslation: { [weak self] partialTx in
+                                Task { @MainActor [weak self] in
+                                    guard let self, self.hub.liveState.isRunning else { return }
+                                    self.hub.liveState.interimTranslated = partialTx
+                                    self.hub.pipManager.updateSubtitle(
+                                        original: display,
+                                        translated: partialTx,
+                                        status: "\(captureMode.shortLabelZh) • 生成中...",
+                                        showOriginal: self.hub.prefs.pipShowOriginal,
+                                        fontSize: self.hub.prefs.pipFontSize,
+                                        aspectPreset: self.hub.prefs.pipAspectPreset
+                                    )
+                                }
+                            }
                         )
                     )
                     translateMs = max(Int64(1), Int64((DispatchTime.now().uptimeNanoseconds - txStart) / 1_000_000))
@@ -465,7 +500,8 @@ public final class IOSLiveController {
                 translated: translated,
                 status: "\(captureMode.shortLabelZh) • \(LatencyFormatter.formatMs(totalMs))",
                 showOriginal: self.hub.prefs.pipShowOriginal,
-                fontSize: self.hub.prefs.pipFontSize
+                fontSize: self.hub.prefs.pipFontSize,
+                aspectPreset: self.hub.prefs.pipAspectPreset
             )
 
             let measurement = LatencyMeasurement(

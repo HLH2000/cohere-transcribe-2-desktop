@@ -44,9 +44,10 @@ struct LiveTranscribeView: View {
 
                 // Embedded PiP layer host so AVPictureInPictureController stays attached to window
                 PiPDisplayLayerHost(layer: pipManager.displayLayer)
-                    .frame(width: 240, height: 60)
-                    .cornerRadius(10)
-                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.08)))
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 42)
+                    .cornerRadius(8)
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.white.opacity(0.08)))
             }
             .padding()
         }
@@ -224,6 +225,11 @@ struct LiveTranscribeView: View {
                     if pipManager.isPiPActive {
                         pipManager.stopPiP()
                     } else {
+                        pipManager.applyAppearance(
+                            showOriginal: prefs.pipShowOriginal,
+                            fontSize: prefs.pipFontSize,
+                            aspectPreset: prefs.pipAspectPreset
+                        )
                         pipManager.startPiP()
                     }
                 } label: {
@@ -355,7 +361,7 @@ struct LiveTranscribeView: View {
     }
 
     private var liveSubtitleCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(hub.liveState.statusText)
                     .font(.caption)
@@ -381,22 +387,25 @@ struct LiveTranscribeView: View {
                 Text(err).font(.caption).foregroundColor(.orange)
             }
 
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 4) {
                 let showOrig = !hub.liveState.interimOriginal.isEmpty ? hub.liveState.interimOriginal : hub.liveState.latestOriginal
                 let showTrans = !hub.liveState.interimTranslated.isEmpty ? hub.liveState.interimTranslated : hub.liveState.latestTranslated
                 Text(showOrig.isEmpty ? "等待語音辨識中..." : showOrig)
-                    .font(.subheadline)
-                    .foregroundColor(showOrig.isEmpty ? .secondary : .white.opacity(0.88))
+                    .font(.caption)
+                    .foregroundColor(showOrig.isEmpty ? .secondary : .white.opacity(0.85))
+                    .lineLimit(2)
                 if !showTrans.isEmpty {
                     Text(showTrans)
-                        .font(.title3.weight(.semibold))
+                        .font(.headline.weight(.semibold))
                         .foregroundColor(accent)
+                        .lineLimit(2)
                 }
             }
-            .padding(12)
-            .frame(maxWidth: .infinity, minHeight: 84, alignment: .leading)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
             .background(Color.black.opacity(0.4))
-            .cornerRadius(12)
+            .cornerRadius(10)
 
             if !hub.liveState.recentLines.isEmpty {
                 Divider().background(Color.white.opacity(0.1))

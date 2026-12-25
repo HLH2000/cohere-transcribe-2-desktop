@@ -25,6 +25,7 @@ jobs:
     runs-on: macos-15
     env:
       ORT_VERSION: "1.23.2"
+      LLAMA_BUILD: "b13373"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -43,14 +44,17 @@ jobs:
           chmod +x ios/scripts/*.sh
           ./ios/scripts/stage_resources.sh
 
-      - name: Cache ONNX Runtime iOS xcframework
+      - name: Cache ONNX Runtime and llama.cpp iOS xcframeworks
         uses: actions/cache@v4
         with:
           path: ios/Vendor
-          key: ort-ios-xcframework-${{ env.ORT_VERSION }}-v1
+          key: ios-vendor-ort-${{ env.ORT_VERSION }}-llama-${{ env.LLAMA_BUILD }}-v1
 
       - name: Fetch official Microsoft.ML.OnnxRuntime iOS xcframework from NuGet
         run: ./ios/scripts/fetch_onnxruntime.sh
+
+      - name: Fetch official llama.cpp iOS xcframework (Metal + Qwen3.5)
+        run: ./ios/scripts/fetch_llama.sh
 
       - name: Install XcodeGen and generate Xcode project
         run: |
@@ -125,6 +129,9 @@ jobs:
           echo "=== Main App ==="
           ls -lh "$APP/CohereTranscribeIOS"
           file "$APP/CohereTranscribeIOS"
+          echo "=== Embedded llama.framework ==="
+          ls -lh "$APP/Frameworks/llama.framework/llama"
+          file "$APP/Frameworks/llama.framework/llama"
           echo "=== Broadcast Extension ==="
           ls -lh "$EXT/CohereBroadcastExtension"
           file "$EXT/CohereBroadcastExtension"
@@ -189,7 +196,7 @@ jobs:
             CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip
 
   publish-ios-release:
-    name: Publish GitHub Release v1.1.0-ios
+    name: Publish GitHub Release v1.2.0-ios
     needs: [ build-and-test-ios ]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
@@ -210,13 +217,13 @@ jobs:
             CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Create or update GitHub Release v1.1.0-ios
+      - name: Create or update GitHub Release v1.2.0-ios
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd release-assets
-          if gh release view v1.1.0-ios --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload v1.1.0-ios \
+          if gh release view v1.2.0-ios --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload v1.2.0-ios \
               CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa \
               CohereTranscribe2-iOS-iPadOS-SingleApp-NoExt-unsigned.ipa \
               CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip \
@@ -224,20 +231,20 @@ jobs:
               --repo "${{ github.repository }}" \
               --clobber
           else
-            gh release create v1.1.0-ios \
+            gh release create v1.2.0-ios \
               CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa \
               CohereTranscribe2-iOS-iPadOS-SingleApp-NoExt-unsigned.ipa \
               CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip \
               SHA256SUMS.txt \
               --repo "${{ github.repository }}" \
-              --title "Cohere Transcribe 2.0 iOS / iPadOS v1.1.0-ios (MarianMT INT8 ONNX 主力離線 + SIMD 極速轉譯)" \
-              --notes "雲端虛擬 macOS (macos-15, Xcode 16.4) 實機編譯並通過 iOS 模擬器單元測試（含真實 Silero VAD v5 ONNX、MarianMT Unigram 分詞／路由與 Bool 張量驗證）。
+              --title "Cohere Transcribe 2.0 iOS / iPadOS v1.2.0-ios (本機 Qwen3.5 一鍵下載 Metal GPU + 扁長字幕條)" \
+              --notes "雲端虛擬 macOS (macos-15, Xcode 16.4) 實機編譯並通過 iOS 模擬器單元測試（含 Silero VAD v5 ONNX、MarianMT Unigram 分詞、Qwen3.5 本機推論橋接與扁長字幕條渲染測試）。
 
-          **v1.1.0-ios 重點更新**：
-          - **原生扶正 MarianMT INT8 ONNX（預設主力離線翻譯）**：直接在裝置端透過 \`onnxruntime.xcframework\` 執行 6 層極速 MarianMT 模型（英→中、中→英、多語→英、英→多語、日→英、韓→英，單包約 110 MB），支援自動英文樞紐、OpenCC 台灣繁中與記憶體吃緊自動釋放。
-          - **Qwen3.5 雙模型推薦（0.8B / 2B）與資源提示**：於自訂 API / 本機 LLM 設定提供 \`qwen3.5:0.8b\`、\`qwen3.5:2b\` 快速按鈕、自動清除 \`<think>\` 推理標籤，並明確標示「高準確度・很吃運算資源」。
-          - **ASR 與字幕產出全面加速**：導入 Accelerate \`vDSP_maxvi\` SIMD argmax、可重用 Mel 特徵緩衝、串流逐詞預覽（\`onPartialText\`）、預覽 token 上限 48 與 750ms/600ms 緊湊觸發節奏。
-          - **CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa**：完整版（含 ReplayKit 跨 App 螢幕廣播 Extension），適用於支援 Wildcard / App Extensions 的簽章工具（Sideloadly / SideStore / Feather / KravaSign / Signulous）。
-          - **CohereTranscribe2-iOS-iPadOS-SingleApp-NoExt-unsigned.ipa**：單包相容版（不含 Extension），適用於僅支援單一 App ID 憑證的網頁或裝置端簽章工具，完整支援麥克風即時字幕、相簿／檔案轉錄與 MarianMT 離線翻譯。
-          - **CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip**：完整 XcodeGen 原始碼專案包（含 Silero VAD v5 與 OpenCC 字典）。"
+          **v1.2.0-ios 重點更新**：
+          - **iPadOS / iOS 本機 Qwen3.5 離線一鍵下載安裝（免設 API）**：內建官方 \`llama.cpp\` (\`llama.xcframework\`) 與 Apple **Metal GPU** 加速，直接在「模型與設定」一鍵下載並載入 **Qwen3.5 0.8B (Q4_K_M, 508 MB)** 或 **Qwen3.5 2B (Q4_K_M, 1.19 GB)**，亦支援從「檔案」App 匯入自訂 \`.gguf\`，並支援即時串流輸出譯文。
+          - **字幕框降低高度、拉長比例**：子母畫面（PiP）懸浮字幕預設改為 **扁長字幕條（1280×136，約 9.4:1）**，並新增設定切換 **超扁長條（1280×104）**／**扁長字幕條（1280×136）**／**標準寬條（1080×168）**，雙指拉寬可拉得更長、更低不遮影片；App 內即時字幕框同步壓低高度。
+          - **跨 App 螢幕廣播強化**：修復 \`NWConnection\` \`.waiting\` 狀態重連、以 \`withExtendedLifetime\` 保護 Release 音訊緩衝並新增 32-bit Int PCM 支援。
+          - **CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa**：完整版（含 ReplayKit 跨 App 螢幕廣播 Extension，支援 \`siboot\` / \`SideInstaller\` / \`SideStore\` / \`Sideloadly\`）。
+          - **CohereTranscribe2-iOS-iPadOS-SingleApp-NoExt-unsigned.ipa**：單包相容版（不含 Extension）。
+          - **CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip**：完整 XcodeGen 原始碼專案包。"
           fi

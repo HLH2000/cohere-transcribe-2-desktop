@@ -16,6 +16,15 @@
       "tintColor": "#38BDF8",
       "versions": [
         {
+          "version": "1.2.0",
+          "buildVersion": "3",
+          "date": "2026-12-25",
+          "localizedDescription": "新增 iPadOS / iOS 本機 Qwen3.5 (0.8B / 2B) 一鍵下載與 Apple Metal GPU 離線推論（免設 API）、扁長低高度懸浮字幕條（預設 1280×136，可切換超扁 1280×104）與跨 App 螢幕廣播重連強化。",
+          "downloadURL": "https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/download/v1.2.0-ios/CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa",
+          "size": 24000000,
+          "minOSVersion": "18.0"
+        },
+        {
           "version": "1.1.0",
           "buildVersion": "2",
           "date": "2026-12-25",
@@ -38,11 +47,20 @@
       "name": "Cohere 2.0 字幕 (單包相容版 • 免 Extension)",
       "bundleIdentifier": "com.cohere.transcribe.ios.single",
       "developerName": "Cohere Transcribe Local",
-      "subtitle": "單一 App 憑證專用（麥克風即時字幕 + 影片轉錄 + MarianMT）",
-      "localizedDescription": "專為不支援 App Extension（.appex）的單一 App ID 憑證或網頁簽章服務打造，保留完整本機 Cohere Transcribe 2.0 語音辨識、MarianMT INT8 離線翻譯、OpenCC 繁中轉換、麥克風即時字幕與相簿／檔案影片轉錄。",
+      "subtitle": "單一 App 憑證專用（麥克風即時字幕 + 影片轉錄 + MarianMT + 本機 Qwen3.5）",
+      "localizedDescription": "專為不支援 App Extension（.appex）的單一 App ID 憑證或網頁簽章服務打造，保留完整本機 Cohere Transcribe 2.0 語音辨識、MarianMT INT8 離線翻譯、本機 Qwen3.5 一鍵下載、OpenCC 繁中轉換與扁長懸浮字幕條。",
       "iconURL": "https://raw.githubusercontent.com/HLH2000/cohere-transcribe-2-desktop/main/ios/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
       "tintColor": "#10B981",
       "versions": [
+        {
+          "version": "1.2.0",
+          "buildVersion": "3",
+          "date": "2026-12-25",
+          "localizedDescription": "新增本機 Qwen3.5 一鍵下載與 Apple Metal GPU 離線推論、扁長低高度懸浮字幕條（1280×136 / 1280×104）。",
+          "downloadURL": "https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/download/v1.2.0-ios/CohereTranscribe2-iOS-iPadOS-SingleApp-NoExt-unsigned.ipa",
+          "size": 23800000,
+          "minOSVersion": "18.0"
+        },
         {
           "version": "1.1.0",
           "buildVersion": "2",
