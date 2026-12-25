@@ -24,6 +24,9 @@ import com.cohere.transcribe.translator.model.LatencyMeasurement
 import com.cohere.transcribe.translator.model.LiveCaptureSource
 import com.cohere.transcribe.translator.model.ModeLatencyStats
 import com.cohere.transcribe.translator.model.ModelDownloadManager
+import com.cohere.transcribe.translator.model.QwenDownloadProgress
+import com.cohere.transcribe.translator.model.QwenLlmModelVariant
+import com.cohere.transcribe.translator.model.QwenModelDownloadManager
 import com.cohere.transcribe.translator.service.LiveOverlayState
 import com.cohere.transcribe.translator.translate.TargetLanguage
 import com.cohere.transcribe.translator.translate.TranslatorBackend
@@ -118,6 +121,15 @@ data class MainUiState(
     val errorBanner: String? = null,
     val availableStorageBytes: Long = 0L,
     val downloadProgressMap: Map<CohereModelVariant, DownloadProgress> = emptyMap(),
+    val selectedQwenVariant: QwenLlmModelVariant = QwenLlmModelVariant.QWEN_3_5_0_8B_Q4_K_M,
+    val downloadedQwenVariants: Set<QwenLlmModelVariant> = emptySet(),
+    val activeLoadedQwenVariant: QwenLlmModelVariant? = null,
+    val activeQwenLabel: String = "",
+    val isLoadingQwenModel: Boolean = false,
+    val qwenLoadError: String? = null,
+    val qwenDownloadProgressMap: Map<QwenLlmModelVariant, QwenDownloadProgress> = emptyMap(),
+    val isTestingQwen: Boolean = false,
+    val qwenTestResult: String? = null,
     val downloadedMlKitLanguages: List<String> = emptyList(),
     val downloadingMlKitLanguages: Set<String> = emptySet(),
     val history: List<HistoryItem> = emptyList()
@@ -128,6 +140,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val hub = (application as CohereTranslateApp).engineHub
     private val prefs = hub.prefs
     private val downloadManager = ModelDownloadManager(appContext)
+    private val qwenDownloadManager = QwenModelDownloadManager(appContext)
     private val recorder = AudioRecorderManager()
     private val hardwareProfile = DimensityHardwareProfile.inspect(appContext)
 
@@ -151,6 +164,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         MainUiState(
             hardwareProfile = hardwareProfile,
             selectedVariant = prefs.selectedModelVariant,
+            selectedQwenVariant = prefs.selectedQwenVariant,
             sourceLanguage = prefs.sourceLanguage,
             targetLanguage = prefs.targetLanguage,
             transcriptMode = prefs.transcriptMode,
@@ -194,6 +208,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
+            hub.qwenSnapshot.collect { snap ->
+                _uiState.update {
+                    it.copy(
+                        activeLoadedQwenVariant = snap.activeVariant,
+                        activeQwenLabel = snap.activeLabel,
+                        isLoadingQwenModel = snap.isLoading,
+                        qwenLoadError = snap.loadError
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
             hub.liveOverlayState.collect { live ->
                 _uiState.update {
                     it.copy(
@@ -229,6 +255,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
+            qwenDownloadManager.progress.collect { map ->
+                _uiState.update { it.copy(qwenDownloadProgressMap = map) }
+            }
+        }
+        viewModelScope.launch {
             hub.loadHistoryAndSeedStats()
         }
         viewModelScope.launch {
@@ -257,6 +288,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+
+        // Only auto-load Qwen3.5 at startup when user actively chose LOCAL_QWEN mode
+        if (prefs.translatorBackend == TranslatorBackend.LOCAL_QWEN && !hub.qwenTranslator.isLoaded) {
+            val qwenPref = prefs.selectedQwenVariant
+            if (qwenPref.isDownloaded(appContext)) {
+                loadQwenModel(qwenPref)
+            }
+        }
     }
 
     private fun initTts() {
@@ -267,9 +306,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshDownloadedState() {
         val downloaded = CohereModelVariant.entries.filter { it.isDownloaded(appContext) }.toSet()
+        val downloadedQwen = QwenLlmModelVariant.entries.filter { it.isDownloaded(appContext) }.toSet()
         _uiState.update {
             it.copy(
                 downloadedVariants = downloaded,
+                downloadedQwenVariants = downloadedQwen,
                 availableStorageBytes = downloadManager.getAvailableStorageBytes(appContext.filesDir)
             )
         }
@@ -488,6 +529,161 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val active = _uiState.value.activeLoadedVariant
         if (active != null && !_uiState.value.isTranscribing) {
             loadModel(active)
+        }
+        val activeQwen = _uiState.value.activeLoadedQwenVariant
+        if (activeQwen != null && !_uiState.value.isLoadingQwenModel) {
+            loadQwenModel(activeQwen)
+        }
+    }
+
+    fun downloadQwenModel(variant: QwenLlmModelVariant) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(statusMessage = "正在下載 ${variant.displayNameZh}...", errorBanner = null) }
+            val result = qwenDownloadManager.downloadVariant(variant)
+            refreshDownloadedState()
+            result.onSuccess {
+                _uiState.update { it.copy(statusMessage = "${variant.displayNameZh} 下載完成，正在自動載入...") }
+                loadQwenModel(variant)
+            }.onFailure { err ->
+                if (err !is CancellationException) {
+                    _uiState.update {
+                        it.copy(
+                            statusMessage = "Qwen3.5 模型下載失敗",
+                            errorBanner = err.message ?: "Qwen3.5 模型下載失敗"
+                        )
+                    }
+                } else {
+                    _uiState.update { it.copy(statusMessage = "下載已暫停，可隨時續傳") }
+                }
+            }
+        }
+    }
+
+    fun cancelQwenDownload(variant: QwenLlmModelVariant) {
+        qwenDownloadManager.cancelDownload(variant)
+    }
+
+    fun loadQwenModel(variant: QwenLlmModelVariant) {
+        if (_uiState.value.isLoadingQwenModel) return
+        val threads = _uiState.value.numThreads
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    selectedQwenVariant = variant,
+                    qwenTestResult = null,
+                    errorBanner = null,
+                    statusMessage = "正在載入 ${variant.shortBadgeZh}（${threads}T CPU）..."
+                )
+            }
+            val result = hub.loadQwenModel(variant, threads)
+            result.onSuccess { notice ->
+                _uiState.update {
+                    it.copy(
+                        statusMessage = notice ?: "已載入本機翻譯模型：${variant.shortBadgeZh}"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        errorBanner = "Qwen3.5 載入失敗：${err.message}",
+                        statusMessage = "Qwen3.5 載入失敗"
+                    )
+                }
+            }
+        }
+    }
+
+    fun unloadQwenModel() {
+        viewModelScope.launch {
+            hub.unloadQwenModel()
+            _uiState.update {
+                it.copy(
+                    qwenTestResult = null,
+                    statusMessage = "已卸載 Qwen3.5 模型並釋放記憶體"
+                )
+            }
+        }
+    }
+
+    fun deleteQwenModel(variant: QwenLlmModelVariant) {
+        viewModelScope.launch {
+            if (_uiState.value.activeLoadedQwenVariant == variant) {
+                hub.unloadQwenModel()
+            }
+            withContext(Dispatchers.IO) {
+                qwenDownloadManager.deleteVariant(variant)
+            }
+            refreshDownloadedState()
+            _uiState.update {
+                it.copy(
+                    qwenTestResult = null,
+                    statusMessage = "已刪除 ${variant.displayNameZh}"
+                )
+            }
+        }
+    }
+
+    fun importLocalQwenGguf(uri: Uri) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(statusMessage = "正在驗證並匯入本地 GGUF 模型...", errorBanner = null) }
+            val result = qwenDownloadManager.importLocalGguf(uri)
+            refreshDownloadedState()
+            result.onSuccess {
+                _uiState.update { it.copy(statusMessage = "GGUF 匯入完成，正在載入...") }
+                loadQwenModel(QwenLlmModelVariant.CUSTOM_GGUF)
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        statusMessage = "GGUF 匯入失敗",
+                        errorBanner = err.message ?: "無法匯入所選 GGUF 檔案"
+                    )
+                }
+            }
+        }
+    }
+
+    fun testQwenTranslation() {
+        if (!hub.qwenTranslator.isLoaded) {
+            _uiState.update { it.copy(qwenTestResult = "✗ 請先下載並載入任一款 Qwen3.5 模型") }
+            return
+        }
+        val state = _uiState.value
+        val sampleSrc = if (state.targetLanguage == TargetLanguage.EN) CohereLanguage.ZH else CohereLanguage.EN
+        val sampleText = if (state.targetLanguage == TargetLanguage.EN) {
+            "今天天氣很好，本機即時字幕翻譯測試成功。"
+        } else {
+            "Hello, how are you today? Real-time local translation is ready."
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isTestingQwen = true, qwenTestResult = "翻譯測試中...") }
+            val t0 = System.nanoTime()
+            try {
+                val out = hub.qwenTranslator.translate(
+                    text = sampleText,
+                    sourceHint = sampleSrc,
+                    targetLanguage = state.targetLanguage,
+                    isInterim = false
+                )
+                val finalText = if (state.targetLanguage == TargetLanguage.ZH_TW && state.convertChineseToTraditional) {
+                    hub.mlKitTranslator.toTraditionalChinese(out.translatedText)
+                } else {
+                    out.translatedText
+                }
+                val ms = max(1L, (System.nanoTime() - t0) / 1_000_000L)
+                _uiState.update {
+                    it.copy(
+                        isTestingQwen = false,
+                        qwenTestResult = "✓ 測試成功 (${LatencyFormatter.formatMs(ms)} • ${out.usedBackendLabel})：$finalText"
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isTestingQwen = false,
+                        qwenTestResult = "✗ 測試失敗：${e.message}"
+                    )
+                }
+            }
         }
     }
 

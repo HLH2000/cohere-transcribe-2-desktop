@@ -6,6 +6,7 @@ import com.cohere.transcribe.core.TranscriptMode
 import com.cohere.transcribe.translator.model.CohereModelVariant
 import com.cohere.transcribe.translator.model.ExecutionProviderMode
 import com.cohere.transcribe.translator.model.LiveCaptureSource
+import com.cohere.transcribe.translator.model.QwenLlmModelVariant
 import com.cohere.transcribe.translator.translate.TargetLanguage
 import com.cohere.transcribe.translator.translate.TranslatorBackend
 
@@ -98,6 +99,12 @@ class AppPreferences(context: Context) {
         )
         set(value) = prefs.edit().putString(KEY_TRANSLATOR_BACKEND, value.id).apply()
 
+    var selectedQwenVariant: QwenLlmModelVariant
+        get() = QwenLlmModelVariant.fromId(
+            prefs.getString(KEY_QWEN_MODEL_VARIANT, QwenLlmModelVariant.QWEN_3_5_0_8B_Q4_K_M.id).orEmpty()
+        )
+        set(value) = prefs.edit().putString(KEY_QWEN_MODEL_VARIANT, value.id).apply()
+
     var apiEndpoint: String
         get() = prefs.getString(KEY_API_ENDPOINT, "https://api.openai.com/v1/chat/completions").orEmpty()
         set(value) = prefs.edit().putString(KEY_API_ENDPOINT, value).apply()
@@ -171,6 +178,7 @@ class AppPreferences(context: Context) {
         private const val KEY_AUTO_TRANSLATE = "auto_translate"
         private const val KEY_ZH_TO_TW = "zh_to_tw"
         private const val KEY_TRANSLATOR_BACKEND = "translator_backend"
+        private const val KEY_QWEN_MODEL_VARIANT = "qwen_model_variant"
         private const val KEY_API_ENDPOINT = "api_endpoint"
         private const val KEY_API_KEY = "api_key"
         private const val KEY_API_MODEL = "api_model"

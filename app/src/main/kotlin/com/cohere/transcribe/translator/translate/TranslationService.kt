@@ -99,6 +99,7 @@ enum class TargetLanguage(
 
 enum class TranslatorBackend(val id: String, val displayNameZh: String) {
     HYBRID_DIRECT("hybrid_direct", "智慧直譯（Google 線上直譯 + 離線備援，推薦）"),
+    LOCAL_QWEN("local_qwen", "本機 Qwen3.5 離線 LLM（0.8B / 2B / 4B，免網路）"),
     MLKIT_OFFLINE("mlkit_offline", "Google ML Kit 純離線翻譯（免網路）"),
     CUSTOM_API("custom_api", "自訂 OpenAI / Cohere 相容 API");
 

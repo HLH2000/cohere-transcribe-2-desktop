@@ -24,3 +24,6 @@
 # Kotlin coroutines
 -keepclassmembers class kotlinx.coroutines.** { *; }
 -keepattributes Signature, InnerClasses, EnclosingMethod, SourceFile, LineNumberTable
+
+# llama.cpp JNI bindings (also shipped in llama-android AAR consumer rules)
+-keep class net.ladenthin.llama.** { *; }

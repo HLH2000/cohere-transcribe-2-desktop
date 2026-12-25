@@ -15,15 +15,19 @@ import com.cohere.transcribe.core.VadConfig
 import com.cohere.transcribe.translator.data.AppPreferences
 import com.cohere.transcribe.translator.data.HistoryItem
 import com.cohere.transcribe.translator.data.HistoryRepository
+import com.cohere.transcribe.translator.hardware.DimensityHardwareProfile
 import com.cohere.transcribe.translator.model.CohereModelVariant
 import com.cohere.transcribe.translator.model.ExecutionProviderMode
 import com.cohere.transcribe.translator.model.InputMode
 import com.cohere.transcribe.translator.model.LatencyMeasurement
 import com.cohere.transcribe.translator.model.LiveCaptureSource
 import com.cohere.transcribe.translator.model.ModeLatencyStats
+import com.cohere.transcribe.translator.model.QwenLlmModelVariant
 import com.cohere.transcribe.translator.translate.CustomApiTranslator
 import com.cohere.transcribe.translator.translate.GoogleDirectTranslator
+import com.cohere.transcribe.translator.translate.LocalQwenTranslator
 import com.cohere.transcribe.translator.translate.MlKitOfflineTranslator
+import com.cohere.transcribe.translator.translate.QwenSessionSnapshot
 import com.cohere.transcribe.translator.translate.TargetLanguage
 import com.cohere.transcribe.translator.translate.TranslationOutput
 import com.cohere.transcribe.translator.translate.TranslatorBackend
@@ -114,6 +118,7 @@ class AppEngineHub(context: Context) {
     val mlKitTranslator = MlKitOfflineTranslator(appContext)
     val googleDirectTranslator = GoogleDirectTranslator()
     val customApiTranslator = CustomApiTranslator()
+    val qwenTranslator = LocalQwenTranslator(appContext)
 
     private val engineMutex = Mutex()
     private val historySaveMutex = Mutex()
@@ -124,6 +129,9 @@ class AppEngineHub(context: Context) {
 
     private val _engineSnapshot = MutableStateFlow(EngineSessionSnapshot())
     val engineSnapshot: StateFlow<EngineSessionSnapshot> = _engineSnapshot.asStateFlow()
+
+    val qwenSnapshot: StateFlow<QwenSessionSnapshot>
+        get() = qwenTranslator.snapshot
 
     private val _liveOverlayState = MutableStateFlow(LiveOverlayState(captureSource = prefs.liveCaptureSource))
     val liveOverlayState: StateFlow<LiveOverlayState> = _liveOverlayState.asStateFlow()
@@ -364,6 +372,30 @@ class AppEngineHub(context: Context) {
         }
     }
 
+    suspend fun loadQwenModel(
+        variant: QwenLlmModelVariant = prefs.selectedQwenVariant,
+        threads: Int = prefs.numThreads
+    ): Result<String?> {
+        val hw = DimensityHardwareProfile.inspect(appContext)
+        val ramWarning = when {
+            variant == QwenLlmModelVariant.QWEN_3_5_4B_Q4_K_M && hw.totalRamGb < 10.5 ->
+                "提示：此裝置記憶體為 %.1f GB，Qwen3.5 4B 同時搭配語音辨識可能較吃緊；若閃退建議改用 2B 或 0.8B。".format(hw.totalRamGb)
+            variant == QwenLlmModelVariant.QWEN_3_5_4B_Q4_K_M &&
+                engineSnapshot.value.activeVariant == CohereModelVariant.COHERE_2_FULL_INT8 ->
+                "提示：目前同時載入 Cohere Full 2.1B 與 Qwen3.5 4B，建議將語音模型切回 Nano 450M 以保留足夠記憶體。"
+            else -> null
+        }
+        val result = qwenTranslator.loadModel(variant, threads, warningNotice = ramWarning)
+        if (result.isSuccess) {
+            prefs.selectedQwenVariant = variant
+        }
+        return result
+    }
+
+    suspend fun unloadQwenModel() {
+        qwenTranslator.unloadModel()
+    }
+
     suspend fun translateText(
         text: String,
         sourceLanguage: CohereLanguage,
@@ -376,7 +408,49 @@ class AppEngineHub(context: Context) {
         val backend = prefs.translatorBackend
         val convertTw = prefs.convertChineseToTraditional
         val cleanText = text.trim()
+        val targetBase = targetLanguage.code.lowercase().substringBefore('-').let { if (it == "cmn") "zh" else it }
         return when (backend) {
+            TranslatorBackend.LOCAL_QWEN -> {
+                if (cleanText.isEmpty()) {
+                    return TranslationOutput("", sourceLanguage.code, qwenSnapshot.value.activeVariant?.shortBadgeZh ?: "Qwen3.5", 0f)
+                }
+                if (targetBase == "zh" && ScriptLanguageResolver.isPureChineseCandidate(cleanText, sourceLanguage)) {
+                    val result = if (targetLanguage == TargetLanguage.ZH_TW && convertTw) {
+                        mlKitTranslator.toTraditionalChinese(cleanText)
+                    } else {
+                        cleanText
+                    }
+                    return TranslationOutput(
+                        translatedText = result,
+                        detectedSourceLanguageCode = "zh",
+                        usedBackendLabel = if (targetLanguage == TargetLanguage.ZH_TW && convertTw) "OpenCC 繁中轉換" else "原語言直出",
+                        detectedConfidence = if (sourceLanguage == CohereLanguage.ZH) 1.0f else 0.85f
+                    )
+                }
+                val strongScript = ScriptLanguageResolver.detectByScript(cleanText)
+                if (strongScript != null && strongScript.code == targetBase) {
+                    return TranslationOutput(
+                        translatedText = cleanText,
+                        detectedSourceLanguageCode = strongScript.code,
+                        usedBackendLabel = "原語言直出",
+                        detectedConfidence = strongScript.confidence
+                    )
+                }
+                if (!isInterim) {
+                    onStatus?.invoke("${qwenSnapshot.value.activeVariant?.shortBadgeZh ?: "Qwen3.5"} 本機翻譯中...")
+                }
+                val qwenOut = qwenTranslator.translate(
+                    text = cleanText,
+                    sourceHint = sourceLanguage,
+                    targetLanguage = targetLanguage,
+                    isInterim = isInterim
+                )
+                if (targetLanguage == TargetLanguage.ZH_TW && convertTw) {
+                    qwenOut.copy(translatedText = mlKitTranslator.toTraditionalChinese(qwenOut.translatedText))
+                } else {
+                    qwenOut
+                }
+            }
             TranslatorBackend.CUSTOM_API -> {
                 val rawOut = customApiTranslator.translate(
                     text = cleanText,
@@ -396,7 +470,6 @@ class AppEngineHub(context: Context) {
                 if (cleanText.isEmpty()) {
                     return TranslationOutput("", sourceLanguage.code, "Google 線上直譯", 0f)
                 }
-                val targetBase = targetLanguage.code.lowercase().substringBefore('-').let { if (it == "cmn") "zh" else it }
                 if (targetBase == "zh" && ScriptLanguageResolver.isPureChineseCandidate(cleanText, sourceLanguage)) {
                     val result = if (targetLanguage == TargetLanguage.ZH_TW && convertTw) {
                         mlKitTranslator.toTraditionalChinese(cleanText)
@@ -464,6 +537,31 @@ class AppEngineHub(context: Context) {
                     }
                 } else {
                     onlineFailed = true
+                }
+
+                if (qwenTranslator.isLoaded && !isInterim) {
+                    try {
+                        onStatus?.invoke("${qwenSnapshot.value.activeVariant?.shortBadgeZh ?: "Qwen3.5"} 離線備援翻譯中...")
+                        val qwenOut = qwenTranslator.translate(
+                            text = cleanText,
+                            sourceHint = sourceLanguage,
+                            targetLanguage = targetLanguage,
+                            isInterim = false
+                        )
+                        val finalText = if (targetLanguage == TargetLanguage.ZH_TW && convertTw) {
+                            mlKitTranslator.toTraditionalChinese(qwenOut.translatedText)
+                        } else {
+                            qwenOut.translatedText
+                        }
+                        return qwenOut.copy(
+                            translatedText = finalText,
+                            usedBackendLabel = "${qwenOut.usedBackendLabel}（離線備援）"
+                        )
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        // Fall through to ML Kit Offline backup
+                    }
                 }
 
                 try {
@@ -650,6 +748,7 @@ class AppEngineHub(context: Context) {
     fun release() {
         runCatching { engine?.close() }
         engine = null
+        runCatching { qwenTranslator.close() }
         mlKitTranslator.close()
     }
 }

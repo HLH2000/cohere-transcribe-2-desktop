@@ -533,7 +533,8 @@ class LiveSubtitleService : Service() {
         if (stopFlag.get() || isPaused.get() || !finalChannel.isEmpty) return
         val (configuredSource, effectiveSource) = resolveEffectiveSource()
         val canTranslateInterim = hub.prefs.autoTranslate &&
-            hub.prefs.translatorBackend != TranslatorBackend.CUSTOM_API
+            hub.prefs.translatorBackend != TranslatorBackend.CUSTOM_API &&
+            hub.prefs.translatorBackend != TranslatorBackend.LOCAL_QWEN
         val result = hub.transcribeAndTranslateDirect(
             samples = snapshot.samples,
             sourceLanguage = effectiveSource,
@@ -617,6 +618,16 @@ class LiveSubtitleService : Service() {
             var txError: String? = null
 
             if (hub.prefs.autoTranslate && !stopFlag.get()) {
+                if (hub.prefs.translatorBackend == TranslatorBackend.LOCAL_QWEN) {
+                    hub.updateLiveOverlayState {
+                        it.copy(
+                            interimOriginal = pending.displayTranscript,
+                            interimTranslated = "",
+                            statusText = "${hub.qwenSnapshot.value.activeVariant?.shortBadgeZh ?: "Qwen3.5"} 翻譯中..."
+                        )
+                    }
+                    overlay?.update(hub.liveOverlayState.value)
+                }
                 val txStartNs = System.nanoTime()
                 try {
                     val out = hub.translateText(

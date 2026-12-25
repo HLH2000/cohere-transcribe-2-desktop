@@ -94,6 +94,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val ggufFilePickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            viewModel.importLocalQwenGguf(uri)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -111,6 +119,9 @@ class MainActivity : ComponentActivity() {
                     },
                     onPickLocalModelFolder = {
                         modelFolderPickerLauncher.launch(null)
+                    },
+                    onPickLocalQwenGguf = {
+                        ggufFilePickerLauncher.launch(arrayOf("*/*"))
                     },
                     permissionPermanentlyDenied = permissionPermanentlyDenied,
                     hasOverlayPermission = hasOverlayPermission,

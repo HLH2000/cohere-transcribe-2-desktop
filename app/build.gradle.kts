@@ -10,10 +10,10 @@ android {
 
     defaultConfig {
         applicationId = "com.cohere.transcribe.translator"
-        minSdk = 26
+        minSdk = 28
         targetSdk = 35
-        versionCode = 7
-        versionName = "1.6.0"
+        versionCode = 8
+        versionName = "1.7.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -65,6 +65,12 @@ android {
         buildConfig = true
     }
 
+    testOptions {
+        unitTests.all {
+            it.maxHeapSize = "4096m"
+        }
+    }
+
     packaging {
         jniLibs {
             // Deflate-compress native .so inside APK (~57 MB -> ~24 MB download); extracted on install while preserving 16KB ELF 0x4000 alignment on Android 8-16
@@ -75,7 +81,11 @@ android {
             excludes += setOf(
                 "/META-INF/{AL2.0,LGPL2.1}",
                 "/META-INF/LICENSE*",
-                "/META-INF/NOTICE*"
+                "/META-INF/NOTICE*",
+                "/META-INF/DEPENDENCIES",
+                "/META-INF/INDEX.LIST",
+                "/META-INF/FastDoubleParser-*",
+                "/META-INF/third-party/**"
             )
         }
     }
@@ -92,6 +102,9 @@ dependencies {
 
     // On-device ONNX Runtime for Android (arm64-v8a, ARMv9 NEON/i8mm + XNNPACK + NNAPI)
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
+
+    // On-device llama.cpp runtime for Qwen3.5 (0.8B / 2B / 4B) GGUF offline translation
+    implementation("net.ladenthin:llama-android:6.0.0")
 
     // On-device offline translation & language ID (all 14 Cohere languages)
     implementation("com.google.mlkit:translate:17.0.3")
@@ -119,4 +132,7 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
 
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
+    // Natives-only JAR (zero .class files) so unit tests can load real Qwen3.5 GGUF on Linux x86_64
+    testRuntimeOnly("net.ladenthin:llama:6.0.0:cpu-linux-x86-64")
 }

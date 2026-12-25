@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import com.cohere.transcribe.core.TranscriptMode
 import com.cohere.transcribe.translator.model.CohereModelVariant
 import com.cohere.transcribe.translator.model.ExecutionProviderMode
+import com.cohere.transcribe.translator.model.QwenLlmModelVariant
 import com.cohere.transcribe.translator.translate.TranslatorBackend
 import kotlin.math.roundToInt
 
@@ -66,6 +67,13 @@ fun ModelsSettingsTab(
     onLoadModel: (CohereModelVariant) -> Unit,
     onDeleteModel: (CohereModelVariant) -> Unit,
     onImportLocalFolder: () -> Unit,
+    onDownloadQwenModel: (QwenLlmModelVariant) -> Unit,
+    onCancelQwenDownload: (QwenLlmModelVariant) -> Unit,
+    onLoadQwenModel: (QwenLlmModelVariant) -> Unit,
+    onUnloadQwenModel: () -> Unit,
+    onDeleteQwenModel: (QwenLlmModelVariant) -> Unit,
+    onImportLocalQwenGguf: () -> Unit,
+    onTestQwenTranslation: () -> Unit,
     onTranscriptModeSelected: (TranscriptMode) -> Unit,
     onExecutionProviderSelected: (ExecutionProviderMode) -> Unit,
     onNumThreadsChanged: (Int) -> Unit,
@@ -321,74 +329,302 @@ fun ModelsSettingsTab(
                     }
                 }
 
-                if (state.translatorBackend == TranslatorBackend.HYBRID_DIRECT || state.translatorBackend == TranslatorBackend.MLKIT_OFFLINE) {
-                    Text(
-                        text = if (state.translatorBackend == TranslatorBackend.HYBRID_DIRECT) {
-                            "優先使用 Google 線上直譯（日/韓/混語不走英文中繼、無需等下載）。以下離線語言包供斷網時自動備援："
-                        } else {
-                            "純離線模式（約 30 MB / 語言；英文內建）。點擊可立即下載或移除："
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        com.cohere.transcribe.translator.translate.MlKitOfflineTranslator.SUPPORTED_REMOTE_PACKS.forEach { (code, nameZh) ->
-                            val isDownloaded = code in state.downloadedMlKitLanguages
-                            val isDownloading = code in state.downloadingMlKitLanguages
-                            FilterChip(
-                                selected = isDownloaded,
-                                enabled = !isDownloading,
-                                onClick = {
-                                    if (isDownloaded) {
-                                        onDeleteMlKitModel(code)
-                                    } else {
-                                        onDownloadMlKitModel(code)
-                                    }
-                                },
-                                label = {
-                                    Text(
-                                        when {
-                                            isDownloading -> "下載中 $nameZh..."
-                                            isDownloaded -> "✓ $nameZh ($code) ×"
-                                            else -> "↓ $nameZh ($code)"
-                                        }
-                                    )
+                when (state.translatorBackend) {
+                    TranslatorBackend.LOCAL_QWEN -> {
+                        val activeQwen = state.activeLoadedQwenVariant
+                        Text(
+                            text = if (activeQwen != null) {
+                                "● 純離線 LLM 運作中：${activeQwen.displayNameZh}（${state.activeQwenLabel}）。完全不傳送任何網路資料；建議即時字幕優先使用 0.8B 或 2B。"
+                            } else {
+                                "⚠ 尚未載入 Qwen3.5 模型，請在下方「本機 Qwen3.5 離線翻譯模型」下載或匯入 .gguf 並點擊「載入」。"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (activeQwen != null) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
+                        )
+                        if (activeQwen != null) {
+                            OutlinedButton(
+                                onClick = onTestQwenTranslation,
+                                enabled = !state.isTestingQwen && !state.isLoadingQwenModel
+                            ) {
+                                Text(if (state.isTestingQwen) "測試中..." else "測試本機 Qwen3.5 翻譯")
+                            }
+                        }
+                        if (state.qwenTestResult != null) {
+                            Text(
+                                text = state.qwenTestResult,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (state.qwenTestResult.startsWith("✗")) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.secondary
                                 }
                             )
                         }
                     }
-                } else {
-                    OutlinedTextField(
-                        value = apiEndpointDraft,
-                        onValueChange = { apiEndpointDraft = it },
-                        label = { Text("API Endpoint URL") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = apiModelDraft,
-                        onValueChange = { apiModelDraft = it },
-                        label = { Text("模型名稱（如 gpt-4o-mini）") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = apiKeyDraft,
-                        onValueChange = { apiKeyDraft = it },
-                        label = { Text("API Key（僅儲存於本機）") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Button(
-                        onClick = { onSaveApiConfig(apiEndpointDraft, apiKeyDraft, apiModelDraft) }
-                    ) {
-                        Text("儲存 API 設定")
+                    TranslatorBackend.HYBRID_DIRECT, TranslatorBackend.MLKIT_OFFLINE -> {
+                        Text(
+                            text = if (state.translatorBackend == TranslatorBackend.HYBRID_DIRECT) {
+                                if (state.activeLoadedQwenVariant != null) {
+                                    "優先使用 Google 線上直譯；斷網時優先切換已載入的 ${state.activeLoadedQwenVariant.shortBadgeZh}，其次使用下列 ML Kit 離線包："
+                                } else {
+                                    "優先使用 Google 線上直譯（日/韓/混語不走英文中繼、無需等下載）。以下離線語言包或下方已載入的 Qwen3.5 供斷網時自動備援："
+                                }
+                            } else {
+                                "純離線模式（約 30 MB / 語言；英文內建）。點擊可立即下載或移除："
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            com.cohere.transcribe.translator.translate.MlKitOfflineTranslator.SUPPORTED_REMOTE_PACKS.forEach { (code, nameZh) ->
+                                val isDownloaded = code in state.downloadedMlKitLanguages
+                                val isDownloading = code in state.downloadingMlKitLanguages
+                                FilterChip(
+                                    selected = isDownloaded,
+                                    enabled = !isDownloading,
+                                    onClick = {
+                                        if (isDownloaded) {
+                                            onDeleteMlKitModel(code)
+                                        } else {
+                                            onDownloadMlKitModel(code)
+                                        }
+                                    },
+                                    label = {
+                                        Text(
+                                            when {
+                                                isDownloading -> "下載中 $nameZh..."
+                                                isDownloaded -> "✓ $nameZh ($code) ×"
+                                                else -> "↓ $nameZh ($code)"
+                                            }
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                    }
+                    TranslatorBackend.CUSTOM_API -> {
+                        OutlinedTextField(
+                            value = apiEndpointDraft,
+                            onValueChange = { apiEndpointDraft = it },
+                            label = { Text("API Endpoint URL") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = apiModelDraft,
+                            onValueChange = { apiModelDraft = it },
+                            label = { Text("模型名稱（如 gpt-4o-mini）") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = apiKeyDraft,
+                            onValueChange = { apiKeyDraft = it },
+                            label = { Text("API Key（僅儲存於本機）") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Button(
+                            onClick = { onSaveApiConfig(apiEndpointDraft, apiKeyDraft, apiModelDraft) }
+                        ) {
+                            Text("儲存 API 設定")
+                        }
                     }
                 }
+            }
+        }
+
+        // Section 2.5: Local Qwen3.5 Offline LLM Models (0.8B / 2B / 4B / Custom GGUF)
+        Text(
+            text = "本機 Qwen3.5 離線翻譯模型（0.8B / 2B / 4B）",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(top = 4.dp)
+        )
+        if (state.qwenLoadError != null) {
+            Text(
+                text = state.qwenLoadError,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error
+            )
+        }
+
+        QwenLlmModelVariant.entries.forEach { variant ->
+            val isDownloaded = variant in state.downloadedQwenVariants
+            val isActive = state.activeLoadedQwenVariant == variant
+            val dl = state.qwenDownloadProgressMap[variant]
+            val lowRamFor4B = variant == QwenLlmModelVariant.QWEN_3_5_4B_Q4_K_M && hw.totalRamGb < 10.5
+
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(
+                    1.dp,
+                    if (isActive) {
+                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.65f)
+                    } else {
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                    }
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = variant.displayNameZh,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = if (variant.expectedSizeBytes > 0L) {
+                                    "約 %.2f GB • 建議記憶體 ≥ %.0f GB".format(
+                                        variant.expectedSizeBytes / (1024.0 * 1024.0 * 1024.0),
+                                        variant.recommendedMinRamGb
+                                    )
+                                } else {
+                                    variant.subtitleZh
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (variant.isBuiltInDownload) {
+                                Text(
+                                    text = if (isActive && state.activeQwenLabel.isNotBlank()) {
+                                        "${variant.subtitleZh} • 目前：${state.activeQwenLabel}"
+                                    } else {
+                                        variant.subtitleZh
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (lowRamFor4B) {
+                                Text(
+                                    text = "提醒：本機記憶體僅 %.1f GB，載入 4B 可能導致記憶體吃緊或閃退".format(hw.totalRamGb),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                        if (isActive) {
+                            Icon(
+                                Icons.Rounded.CheckCircle,
+                                contentDescription = "使用中",
+                                tint = MaterialTheme.colorScheme.secondary
+                            )
+                        }
+                    }
+
+                    if (dl != null && dl.isDownloading) {
+                        if (dl.totalBytes > 0L && variant.isBuiltInDownload) {
+                            LinearProgressIndicator(
+                                progress = { dl.progressFraction },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Text(
+                                text = "%.1f / %.1f MB (%.1f MB/s)".format(
+                                    dl.downloadedBytes / (1024.0 * 1024.0),
+                                    dl.totalBytes / (1024.0 * 1024.0),
+                                    dl.speedBytesPerSec / (1024.0 * 1024.0)
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            Text(
+                                text = "匯入中 %.1f MB...".format(dl.downloadedBytes / (1024.0 * 1024.0)),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    } else if (dl?.error != null && !isDownloaded) {
+                        Text(
+                            text = dl.error,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (!variant.isBuiltInDownload) {
+                            OutlinedButton(
+                                onClick = onImportLocalQwenGguf,
+                                enabled = dl?.isDownloading != true
+                            ) {
+                                Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("匯入 .gguf")
+                            }
+                            if (isDownloaded) {
+                                if (isActive) {
+                                    OutlinedButton(onClick = onUnloadQwenModel, enabled = !state.isLoadingQwenModel) {
+                                        Text("卸載")
+                                    }
+                                } else {
+                                    Button(onClick = { onLoadQwenModel(variant) }, enabled = !state.isLoadingQwenModel) {
+                                        Text(if (state.isLoadingQwenModel && state.selectedQwenVariant == variant) "載入中..." else "載入")
+                                    }
+                                }
+                                IconButton(onClick = { onDeleteQwenModel(variant) }) {
+                                    Icon(Icons.Rounded.Delete, contentDescription = "刪除模型")
+                                }
+                            }
+                        } else if (dl?.isDownloading == true) {
+                            OutlinedButton(onClick = { onCancelQwenDownload(variant) }) {
+                                Text("暫停下載")
+                            }
+                        } else if (isDownloaded) {
+                            if (isActive) {
+                                OutlinedButton(onClick = onUnloadQwenModel, enabled = !state.isLoadingQwenModel) {
+                                    Text("卸載")
+                                }
+                            } else {
+                                Button(onClick = { onLoadQwenModel(variant) }, enabled = !state.isLoadingQwenModel) {
+                                    Text(if (state.isLoadingQwenModel && state.selectedQwenVariant == variant) "載入中..." else "載入")
+                                }
+                            }
+                            OutlinedButton(onClick = { onDeleteQwenModel(variant) }) {
+                                Text("刪除")
+                            }
+                        } else {
+                            Button(onClick = { onDownloadQwenModel(variant) }) {
+                                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(if ((dl?.downloadedBytes ?: 0L) > 0L) "繼續下載" else "下載")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (state.activeLoadedQwenVariant != null && state.translatorBackend != TranslatorBackend.LOCAL_QWEN) {
+            OutlinedButton(
+                onClick = onTestQwenTranslation,
+                enabled = !state.isTestingQwen && !state.isLoadingQwenModel,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(if (state.isTestingQwen) "測試中..." else "測試本機 ${state.activeLoadedQwenVariant.shortBadgeZh} 翻譯")
+            }
+            if (state.qwenTestResult != null) {
+                Text(
+                    text = state.qwenTestResult,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (state.qwenTestResult.startsWith("✗")) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.secondary
+                    }
+                )
             }
         }
 

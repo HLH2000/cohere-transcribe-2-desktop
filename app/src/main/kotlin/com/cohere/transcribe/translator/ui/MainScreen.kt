@@ -44,6 +44,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.cohere.transcribe.translator.model.CohereModelVariant
+import com.cohere.transcribe.translator.model.QwenLlmModelVariant
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -55,6 +56,7 @@ fun MainScreen(
     onOpenAppSettings: () -> Unit,
     onPickMediaFile: () -> Unit,
     onPickLocalModelFolder: () -> Unit,
+    onPickLocalQwenGguf: () -> Unit,
     permissionPermanentlyDenied: Boolean,
     hasOverlayPermission: Boolean,
     hasRecordPermission: Boolean
@@ -79,7 +81,8 @@ fun MainScreen(
                     if (selectedTab == 0) {
                         ModelStatusPill(
                             variant = state.activeLoadedVariant,
-                            isLoading = state.isLoadingModel,
+                            qwenVariant = state.activeLoadedQwenVariant,
+                            isLoading = state.isLoadingModel || state.isLoadingQwenModel,
                             onClick = { selectedTab = 2 },
                             modifier = Modifier.padding(end = 12.dp)
                         )
@@ -155,6 +158,13 @@ fun MainScreen(
                     onLoadModel = viewModel::loadModel,
                     onDeleteModel = viewModel::deleteModel,
                     onImportLocalFolder = onPickLocalModelFolder,
+                    onDownloadQwenModel = viewModel::downloadQwenModel,
+                    onCancelQwenDownload = viewModel::cancelQwenDownload,
+                    onLoadQwenModel = viewModel::loadQwenModel,
+                    onUnloadQwenModel = viewModel::unloadQwenModel,
+                    onDeleteQwenModel = viewModel::deleteQwenModel,
+                    onImportLocalQwenGguf = onPickLocalQwenGguf,
+                    onTestQwenTranslation = viewModel::testQwenTranslation,
                     onTranscriptModeSelected = viewModel::setTranscriptMode,
                     onExecutionProviderSelected = viewModel::setExecutionProvider,
                     onNumThreadsChanged = viewModel::setNumThreads,
@@ -189,17 +199,25 @@ fun MainScreen(
 @Composable
 private fun ModelStatusPill(
     variant: CohereModelVariant?,
+    qwenVariant: QwenLlmModelVariant?,
     isLoading: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val label = when {
-        isLoading -> "載入中"
+    val asrLabel = when {
         variant == CohereModelVariant.COHERE_2_NANO_INT8 -> "Nano 2.0"
         variant == CohereModelVariant.COHERE_2_FULL_INT8 -> "Full 2.1B"
         variant == CohereModelVariant.CUSTOM_LOCAL -> "本地模型"
         else -> "未載入"
     }
+    val qwenSuffix = when (qwenVariant) {
+        QwenLlmModelVariant.QWEN_3_5_0_8B_Q4_K_M -> " • Q3.5 0.8B"
+        QwenLlmModelVariant.QWEN_3_5_2B_Q4_K_M -> " • Q3.5 2B"
+        QwenLlmModelVariant.QWEN_3_5_4B_Q4_K_M -> " • Q3.5 4B"
+        QwenLlmModelVariant.CUSTOM_GGUF -> " • GGUF"
+        null -> ""
+    }
+    val label = if (isLoading) "載入中" else asrLabel + qwenSuffix
     val dotColor = when {
         isLoading -> MaterialTheme.colorScheme.primary
         variant != null -> Color(0xFF10B981)
