@@ -1,7 +1,9 @@
 #import "CohereLlamaBridge.h"
 #import <TargetConditionals.h>
 
+#if !TARGET_OS_SIMULATOR
 #include <llama.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -20,6 +22,7 @@ NSError *MakeLlamaError(NSInteger code, NSString *message) {
                            userInfo:@{ NSLocalizedDescriptionKey: message ?: @"llama.cpp 發生未知錯誤" }];
 }
 
+#if !TARGET_OS_SIMULATOR
 /// Returns the largest prefix length of `bytes` that ends on a valid UTF-8 codepoint boundary.
 size_t ValidUtf8PrefixLength(const std::string &bytes) {
     const size_t n = bytes.size();
@@ -86,13 +89,16 @@ bool HasTrailingParagraphBreak(const std::string &text, size_t &cutPosOut) {
     }
     return false;
 }
+#endif
 
 } // namespace
 
 @interface CohereLlamaSession () {
     std::mutex _mutex;
+#if !TARGET_OS_SIMULATOR
     struct llama_model *_model;
     struct llama_context *_ctx;
+#endif
     BOOL _closed;
     BOOL _usingMetal;
     NSString *_backendLabel;
@@ -112,6 +118,16 @@ bool HasTrailingParagraphBreak(const std::string &text, size_t &cutPosOut) {
     self = [super init];
     if (!self) return nil;
 
+#if TARGET_OS_SIMULATOR
+    (void)modelPath;
+    (void)threads;
+    (void)useMetal;
+    (void)contextSize;
+    if (error) {
+        *error = MakeLlamaError(10, @"本機 llama.cpp 推論僅支援實機 arm64 iPhone / iPad");
+    }
+    return nil;
+#else
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         llama_backend_init();
@@ -127,16 +143,9 @@ bool HasTrailingParagraphBreak(const std::string &text, size_t &cutPosOut) {
     const int32_t safeThreads = static_cast<int32_t>(std::max<NSInteger>(1, std::min<NSInteger>(8, threads)));
     const uint32_t safeCtx = static_cast<uint32_t>(std::max<NSInteger>(256, std::min<NSInteger>(2048, contextSize)));
 
-#if TARGET_OS_SIMULATOR
-    BOOL tryMetal = NO;
-#else
-    BOOL tryMetal = useMetal;
-#endif
-
     auto loadWithGpuLayers = [&](int32_t gpuLayers) -> bool {
         struct llama_model_params mparams = llama_model_default_params();
         mparams.n_gpu_layers = gpuLayers;
-        mparams.use_mmap = true;
 
         struct llama_model *m = llama_model_load_from_file(modelPath.UTF8String, mparams);
         if (!m) {
@@ -163,8 +172,9 @@ bool HasTrailingParagraphBreak(const std::string &text, size_t &cutPosOut) {
     };
 
     BOOL loaded = NO;
-    if (tryMetal) {
-        loaded = loadWithGpuLayers(99);
+    if (useMetal) {
+        // Negative value offloads all layers to Metal GPU in llama.cpp b13373+
+        loaded = loadWithGpuLayers(-1);
         if (loaded) {
             _usingMetal = YES;
             _backendLabel = [NSString stringWithFormat:@"Metal GPU + %dT", safeThreads];
@@ -187,6 +197,7 @@ bool HasTrailingParagraphBreak(const std::string &text, size_t &cutPosOut) {
 
     _closed = NO;
     return self;
+#endif
 }
 
 - (nullable NSString *)generateWithPrompt:(NSString *)prompt
@@ -196,6 +207,16 @@ bool HasTrailingParagraphBreak(const std::string &text, size_t &cutPosOut) {
                               cancelCheck:(nullable CohereLlamaCancelCheck)cancelCheck
                            onPartialText:(nullable CohereLlamaPartialHandler)onPartialText
                                     error:(NSError * _Nullable * _Nullable)error {
+#if TARGET_OS_SIMULATOR
+    (void)prompt;
+    (void)maxTokens;
+    (void)timeoutMs;
+    (void)stopStrings;
+    (void)cancelCheck;
+    (void)onPartialText;
+    if (error) *error = MakeLlamaError(10, @"本機 llama.cpp 推論僅支援實機 arm64 iPhone / iPad");
+    return nil;
+#else
     std::lock_guard<std::mutex> lock(_mutex);
     if (_closed || _model == nullptr || _ctx == nullptr) {
         if (error) *error = MakeLlamaError(3, @"本機 Qwen 模型工作階段已關閉");
@@ -257,7 +278,10 @@ bool HasTrailingParagraphBreak(const std::string &text, size_t &cutPosOut) {
 
     // 3. Configure deterministic greedy + mild repetition penalty sampler
     struct llama_sampler *sampler = llama_sampler_chain_init(llama_sampler_chain_default_params());
-    llama_sampler_chain_add(sampler, llama_sampler_init_penalties(32, 1.05f, 0.0f, 0.0f));
+    llama_sampler_chain_add(
+        sampler,
+        llama_sampler_init_penalties(llama_vocab_n_tokens(vocab), 32, 1.05f, 0.0f, 0.0f)
+    );
     llama_sampler_chain_add(sampler, llama_sampler_init_greedy());
 
     std::vector<std::string> stopsUtf8;
@@ -345,12 +369,14 @@ bool HasTrailingParagraphBreak(const std::string &text, size_t &cutPosOut) {
         onPartialText(finalText);
     }
     return finalText;
+#endif
 }
 
 - (void)close {
     std::lock_guard<std::mutex> lock(_mutex);
     if (_closed) return;
     _closed = YES;
+#if !TARGET_OS_SIMULATOR
     if (_ctx != nullptr) {
         llama_free(_ctx);
         _ctx = nullptr;
@@ -359,6 +385,7 @@ bool HasTrailingParagraphBreak(const std::string &text, size_t &cutPosOut) {
         llama_model_free(_model);
         _model = nullptr;
     }
+#endif
 }
 
 - (void)dealloc {

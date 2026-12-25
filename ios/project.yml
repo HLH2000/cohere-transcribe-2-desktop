@@ -51,6 +51,9 @@ targets:
         LD_RUNPATH_SEARCH_PATHS:
           - "$(inherited)"
           - "@executable_path/Frameworks"
+        "FRAMEWORK_SEARCH_PATHS[sdk=iphoneos*]":
+          - "$(inherited)"
+          - "$(PROJECT_DIR)/Vendor/iphoneos"
         CLANG_CXX_LANGUAGE_STANDARD: "gnu++17"
         OTHER_LDFLAGS:
           - "$(inherited)"
@@ -58,6 +61,14 @@ targets:
           - "-lc++"
           - "-lsqlite3"
           - "-lz"
+        "OTHER_LDFLAGS[sdk=iphoneos*]":
+          - "$(inherited)"
+          - "-ObjC"
+          - "-lc++"
+          - "-lsqlite3"
+          - "-lz"
+          - "-framework"
+          - "llama"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         CODE_SIGN_STYLE: Automatic
@@ -67,12 +78,20 @@ targets:
           SWIFT_OPTIMIZATION_LEVEL: "-O"
           SWIFT_COMPILATION_MODE: "wholemodule"
           ENABLE_TESTABILITY: "NO"
+    postBuildScripts:
+      - name: Embed llama.framework for iphoneos
+        basedOnDependencyAnalysis: false
+        script: |
+          if [ "${PLATFORM_NAME:-}" = "iphoneos" ]; then
+            SRC="${PROJECT_DIR}/Vendor/iphoneos/llama.framework"
+            DST="${BUILT_PRODUCTS_DIR}/${FRAMEWORKS_FOLDER_PATH}/llama.framework"
+            mkdir -p "${BUILT_PRODUCTS_DIR}/${FRAMEWORKS_FOLDER_PATH}"
+            rm -rf "$DST"
+            cp -R "$SRC" "$DST"
+          fi
     dependencies:
       - framework: Vendor/onnxruntime.xcframework
         embed: false
-        link: true
-      - framework: Vendor/llama.xcframework
-        embed: true
         link: true
       - target: CohereBroadcastExtension
         embed: true

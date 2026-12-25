@@ -22,7 +22,7 @@ permissions:
 jobs:
   build-and-test-ios:
     name: iOS / iPadOS (Simulator XCTest + arm64 IPA)
-    runs-on: macos-15
+    runs-on: macos-15-intel
     env:
       ORT_VERSION: "1.23.2"
       LLAMA_BUILD: "b13373"
@@ -44,16 +44,16 @@ jobs:
           chmod +x ios/scripts/*.sh
           ./ios/scripts/stage_resources.sh
 
-      - name: Cache ONNX Runtime and llama.cpp iOS xcframeworks
+      - name: Cache ONNX Runtime and llama.cpp iOS frameworks
         uses: actions/cache@v4
         with:
           path: ios/Vendor
-          key: ios-vendor-ort-${{ env.ORT_VERSION }}-llama-${{ env.LLAMA_BUILD }}-v1
+          key: ios-vendor-ort-${{ env.ORT_VERSION }}-llama-${{ env.LLAMA_BUILD }}-v2
 
       - name: Fetch official Microsoft.ML.OnnxRuntime iOS xcframework from NuGet
         run: ./ios/scripts/fetch_onnxruntime.sh
 
-      - name: Fetch official llama.cpp iOS xcframework (Metal + Qwen3.5)
+      - name: Fetch official llama.cpp iOS framework (Metal + Qwen3.5)
         run: ./ios/scripts/fetch_llama.sh
 
       - name: Install XcodeGen and generate Xcode project
@@ -129,6 +129,7 @@ jobs:
           echo "=== Main App ==="
           ls -lh "$APP/CohereTranscribeIOS"
           file "$APP/CohereTranscribeIOS"
+          otool -L "$APP/CohereTranscribeIOS" | grep -E "llama|onnx|Metal" || true
           echo "=== Embedded llama.framework ==="
           ls -lh "$APP/Frameworks/llama.framework/llama"
           file "$APP/Frameworks/llama.framework/llama"
