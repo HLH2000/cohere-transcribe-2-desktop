@@ -40,6 +40,9 @@ object QwenPromptHelper {
     private val UNCLOSED_THINK_REGEX = Regex("<think>[\\s\\S]*$", RegexOption.IGNORE_CASE)
     private val SPECIAL_TAIL_REGEX = Regex("<\\|im_start\\|>[\\s\\S]*$")
     private val SPECIAL_TOKENS_REGEX = Regex("<\\|(?:im_end|endoftext|end)\\|>")
+    private val MULTI_NL_REGEX = Regex("\\n{2,}")
+    private val LINE_BREAK_REGEX = Regex("[\\r\\n]+")
+    private val MULTI_SPACE_REGEX = Regex(" {2,}")
 
     fun targetLanguageEnglishName(target: TargetLanguage): String = when (target) {
         TargetLanguage.ZH_TW -> "Traditional Chinese (Taiwan, 繁體中文)"
@@ -79,19 +82,28 @@ object QwenPromptHelper {
 
     /**
      * Formats the exact Qwen3.5 ChatML non-thinking template (`<think>\n\n</think>\n\n`)
-     * so Qwen3.5 0.8B / 2B / 4B emit translations immediately without spending tokens thinking.
+     * with a concise system prompt and protection against contradicting non-Latin hints.
      */
     fun buildNonThinkingTranslationPrompt(
         text: String,
         sourceHint: CohereLanguage,
-        targetLanguage: TargetLanguage
+        targetLanguage: TargetLanguage,
+        strictRetry: Boolean = false
     ): String {
         val targetDesc = targetLanguageEnglishName(targetLanguage)
-        val systemInstruction = if (sourceHint == CohereLanguage.AUTO) {
-            "You are a fast, accurate subtitle translator. Detect the input language and translate the user's text faithfully and naturally into $targetDesc. Output ONLY the translated text without explanations, notes, or quotes."
-        } else {
-            val srcDesc = sourceLanguageEnglishName(sourceHint)
-            "You are a fast, accurate subtitle translator. Translate the user's $srcDesc text faithfully and naturally into $targetDesc. Output ONLY the translated text without explanations, notes, or quotes."
+        val systemInstruction = when {
+            strictRetry && targetLanguage == TargetLanguage.ZH_TW ->
+                "你是專業字幕翻譯員。請將以下句子完整翻譯成現代白話的台灣繁體中文，嚴禁保留英文、日文或韓文原文，只輸出中文譯文。"
+            strictRetry && targetLanguage == TargetLanguage.ZH_CN ->
+                "你是专业字幕翻译员。请将以下句子完整翻译成现代白话的简体中文，严禁保留外语原文，只输出中文译文。"
+            strictRetry ->
+                "You are a subtitle translator. Translate the entire text into natural $targetDesc. Do not copy the source language. Output only the translation."
+            targetLanguage == TargetLanguage.ZH_TW ->
+                "將以下外語字幕翻譯成自然口語的台灣繁體中文。只輸出繁體中文譯文，不要解釋。"
+            targetLanguage == TargetLanguage.ZH_CN ->
+                "将以下外语字幕翻译成自然口语的简体中文。只输出简体中文译文，不要解释。"
+            else ->
+                "Translate the following subtitle into natural $targetDesc. Output only the $targetDesc translation, no explanations."
         }
         return buildString {
             append("<|im_start|>system\n")
@@ -105,11 +117,27 @@ object QwenPromptHelper {
         }
     }
 
+    fun computeMaxTokens(text: String, targetLanguage: TargetLanguage): Int {
+        val isCjkTarget = targetLanguage == TargetLanguage.ZH_TW ||
+            targetLanguage == TargetLanguage.ZH_CN ||
+            targetLanguage == TargetLanguage.JA ||
+            targetLanguage == TargetLanguage.KO
+        val asciiLetters = text.count { it in 'a'..'z' || it in 'A'..'Z' }
+        val nonWs = text.count { !it.isWhitespace() }.coerceAtLeast(1)
+        return if (isCjkTarget && asciiLetters * 2 >= nonWs) {
+            (text.length + 28).coerceIn(48, 160)
+        } else {
+            (text.length * 2 + 32).coerceIn(48, 192)
+        }
+    }
+
     /**
-     * Strips any leaked `<think>` blocks, chat special tokens, or wrapping markdown fences.
+     * Strips any leaked `<think>` blocks, chat special tokens, wrapping markdown fences,
+     * and trailing extra paragraphs so subtitle lines stay crisp.
      */
     fun cleanTranslationOutput(raw: String): String {
         var cleaned = raw
+            .replace("\r\n", "\n")
             .replace(THINK_BLOCK_REGEX, "")
             .replace(UNCLOSED_THINK_REGEX, "")
             .replace(SPECIAL_TAIL_REGEX, "")
@@ -124,7 +152,18 @@ object QwenPromptHelper {
                 inner
             }
         }
-        return cleaned.trim()
+        if (cleaned.contains("\n\n")) {
+            val firstParagraph = cleaned.split(MULTI_NL_REGEX)
+                .firstOrNull { it.isNotBlank() }
+                ?.trim()
+            if (!firstParagraph.isNullOrEmpty()) {
+                cleaned = firstParagraph
+            }
+        }
+        return cleaned
+            .replace(LINE_BREAK_REGEX, " ")
+            .replace(MULTI_SPACE_REGEX, " ")
+            .trim()
     }
 }
 
@@ -146,10 +185,14 @@ class QwenLlamaSession(
         val threads = numThreads.coerceIn(1, 8)
         val params = ModelParameters()
             .setModel(modelFile.absolutePath)
-            .setCtxSize(1024)
+            .setCtxSize(512)
             .setBatchSize(256)
+            .setUbatchSize(256)
             .setThreads(threads)
             .setThreadsBatch(threads)
+            // Disable busy-wait polling to avoid stealing Dimensity 9200 big-core cycles from ASR/UI
+            .setPoll(0)
+            .setPollBatch(0)
             .setGpuLayers(0)
             .setParallel(1)
             .setLoadMode(LoadMode.MMAP)
@@ -165,32 +208,100 @@ class QwenLlamaSession(
         sourceHint: CohereLanguage,
         targetLanguage: TargetLanguage,
         isInterim: Boolean = false,
-        cancelToken: CancellationToken = CancellationToken()
+        cancelToken: CancellationToken = CancellationToken(),
+        strictRetry: Boolean = false,
+        usePromptCache: Boolean = true,
+        onPartialText: ((String) -> Unit)? = null
     ): String {
         check(!closed) { "QwenLlamaSession 已關閉" }
         val clean = text.trim()
         if (clean.isEmpty()) return ""
 
-        val prompt = QwenPromptHelper.buildNonThinkingTranslationPrompt(clean, sourceHint, targetLanguage)
-        val maxTokens = (clean.length * 2 + 64).coerceIn(64, 256)
+        val prompt = QwenPromptHelper.buildNonThinkingTranslationPrompt(
+            text = clean,
+            sourceHint = sourceHint,
+            targetLanguage = targetLanguage,
+            strictRetry = strictRetry
+        )
+        val maxTokens = QwenPromptHelper.computeMaxTokens(clean, targetLanguage)
         val inferParams = InferenceParameters(prompt)
-            .withCachePrompt(false)
+            .withCachePrompt(usePromptCache && !strictRetry)
             .withNPredict(maxTokens)
-            .withTemperature(0.05f)
-            .withTopK(20)
-            .withTopP(0.9f)
-            .withRepeatPenalty(1.08f)
-            .withTMaxPredictMs(if (isInterim) 2_000 else 15_000)
-            .withStopStrings("<|im_end|>", "<|endoftext|>", "<|im_start|>", "\n\n")
+            .withTemperature(0.0f)
+            .withTopK(1)
+            .withRepeatPenalty(1.05f)
+            .withRepeatLastN(32)
+            .withTMaxPredictMs(if (isInterim) 2_000 else 10_000)
+            // Do NOT include "\n\n" here: a leading blank line after </think>\n\n would abort at token 1
+            .withStopStrings("<|im_end|>", "<|endoftext|>", "<|im_start|>")
 
-        val raw = model.complete(inferParams, cancelToken)
-        return QwenPromptHelper.cleanTranslationOutput(raw)
+        val rawBuf = StringBuilder(clean.length * 2)
+        var lastEmittedLen = 0
+        var lastEmittedText = ""
+        var lastEmitNs = 0L
+
+        try {
+            model.generate(inferParams).use { iterable ->
+                val iter = iterable.iterator()
+                while (iter.hasNext()) {
+                    if (cancelToken.isCancelled) {
+                        iter.cancel()
+                        break
+                    }
+                    val out = iter.next()
+                    if (!out.text.isNullOrEmpty()) {
+                        rawBuf.append(out.text)
+                    }
+                    val rawNormalized = rawBuf.toString().replace("\r\n", "\n")
+                    val cleaned = QwenPromptHelper.cleanTranslationOutput(rawNormalized)
+                    val firstNonWs = rawNormalized.indexOfFirst { !it.isWhitespace() }
+                    val doubleNl = rawNormalized.indexOf("\n\n")
+                    if (cleaned.isNotEmpty() && firstNonWs >= 0 && doubleNl > firstNonWs) {
+                        iter.cancel()
+                        if (onPartialText != null && cleaned != lastEmittedText) {
+                            onPartialText.invoke(cleaned)
+                            lastEmittedText = cleaned
+                            lastEmittedLen = cleaned.length
+                        }
+                        break
+                    }
+                    if (onPartialText != null && cleaned.isNotEmpty() && cleaned != lastEmittedText) {
+                        val nowNs = System.nanoTime()
+                        if (
+                            lastEmittedLen == 0 ||
+                            cleaned.length - lastEmittedLen >= 2 ||
+                            nowNs - lastEmitNs >= PARTIAL_EMIT_INTERVAL_NS
+                        ) {
+                            onPartialText.invoke(cleaned)
+                            lastEmittedText = cleaned
+                            lastEmittedLen = cleaned.length
+                            lastEmitNs = nowNs
+                        }
+                    }
+                    if (out.stop) {
+                        break
+                    }
+                }
+            }
+        } finally {
+            cancelToken.reset()
+        }
+
+        val finalCleaned = QwenPromptHelper.cleanTranslationOutput(rawBuf.toString())
+        if (onPartialText != null && finalCleaned.isNotEmpty() && finalCleaned != lastEmittedText) {
+            onPartialText.invoke(finalCleaned)
+        }
+        return finalCleaned
     }
 
     override fun close() {
         if (closed) return
         closed = true
         runCatching { model.close() }
+    }
+
+    companion object {
+        private const val PARTIAL_EMIT_INTERVAL_NS = 60_000_000L
     }
 }
 
@@ -277,7 +388,10 @@ class LocalQwenTranslator(private val context: Context) : Closeable {
         text: String,
         sourceHint: CohereLanguage,
         targetLanguage: TargetLanguage,
-        isInterim: Boolean = false
+        isInterim: Boolean = false,
+        detectedSourceOverride: String? = null,
+        detectedConfidenceOverride: Float? = null,
+        onPartialTranslation: ((String) -> Unit)? = null
     ): TranslationOutput = withContext(Dispatchers.Default) {
         val current = session
             ?: throw IllegalStateException("尚未載入 Qwen3.5 本機模型，請至「設定 → 本機 Qwen3.5 離線翻譯模型」下載並載入")
@@ -286,10 +400,24 @@ class LocalQwenTranslator(private val context: Context) : Closeable {
             return@withContext TranslationOutput("", sourceHint.code, current.label, 0f)
         }
 
+        val resolvedDetectedCode = detectedSourceOverride?.takeIf { it.isNotBlank() } ?: when {
+            ScriptLanguageResolver.isPureChineseCandidate(clean, sourceHint) -> "zh"
+            ScriptLanguageResolver.detectByScript(clean) != null ->
+                ScriptLanguageResolver.detectByScript(clean)!!.code
+            sourceHint != CohereLanguage.AUTO && !ScriptLanguageResolver.isPureLatinForNonLatinHint(clean, sourceHint) ->
+                sourceHint.code
+            else -> "auto"
+        }
+        val resolvedConfidence = detectedConfidenceOverride
+            ?: if (resolvedDetectedCode != "auto") 0.9f else 0.7f
+
         val activeId = _snapshot.value.activeVariant?.id.orEmpty()
-        val cacheKey = "$activeId|${sourceHint.code}|${targetLanguage.code}|$clean"
+        val cacheKey = "$activeId|${sourceHint.code}|$resolvedDetectedCode|${targetLanguage.code}|$clean"
         synchronized(cacheLock) {
-            lruCache[cacheKey]?.let { return@withContext it }
+            lruCache[cacheKey]?.let {
+                onPartialTranslation?.invoke(it.translatedText)
+                return@withContext it
+            }
         }
 
         val normalized = ScriptLanguageResolver.normalizeForTranslation(clean)
@@ -304,19 +432,64 @@ class LocalQwenTranslator(private val context: Context) : Closeable {
         val combined = try {
             inferMutex.withLock {
                 val sb = StringBuilder(clean.length * 2)
+                val addSpace = needsSpaceJoin(targetLanguage)
                 for (chunk in chunks) {
                     if (cancelToken.isCancelled) throw CancellationException("翻譯已取消")
                     val piece = chunk.trim()
                     if (piece.isEmpty()) continue
-                    val out = current.translateChunk(
+                    val prefix = sb.toString()
+                    val emitCombined: ((String) -> Unit)? = if (onPartialTranslation != null) {
+                        { partialChunk ->
+                            val merged = when {
+                                prefix.isEmpty() -> partialChunk
+                                partialChunk.isEmpty() -> prefix
+                                addSpace -> "$prefix $partialChunk"
+                                else -> "$prefix$partialChunk"
+                            }
+                            if (merged.isNotBlank()) {
+                                onPartialTranslation(merged)
+                            }
+                        }
+                    } else {
+                        null
+                    }
+
+                    var out = current.translateChunk(
                         text = piece,
                         sourceHint = sourceHint,
                         targetLanguage = targetLanguage,
                         isInterim = isInterim,
-                        cancelToken = cancelToken
+                        cancelToken = cancelToken,
+                        strictRetry = false,
+                        usePromptCache = true,
+                        onPartialText = emitCombined
                     )
+
+                    val needsRetry = !cancelToken.isCancelled &&
+                        (out.isBlank() || ScriptLanguageResolver.looksUntranslated(piece, out, resolvedDetectedCode, targetLanguage.code))
+                    if (needsRetry) {
+                        val retryOut = current.translateChunk(
+                            text = piece,
+                            sourceHint = sourceHint,
+                            targetLanguage = targetLanguage,
+                            isInterim = isInterim,
+                            cancelToken = cancelToken,
+                            strictRetry = true,
+                            usePromptCache = false,
+                            onPartialText = emitCombined
+                        )
+                        if (retryOut.isNotBlank()) {
+                            val retryLooksBad = ScriptLanguageResolver.looksUntranslated(
+                                piece, retryOut, resolvedDetectedCode, targetLanguage.code
+                            )
+                            if (out.isBlank() || !retryLooksBad) {
+                                out = retryOut
+                            }
+                        }
+                    }
+
                     if (out.isNotEmpty()) {
-                        if (sb.isNotEmpty() && needsSpaceJoin(targetLanguage)) {
+                        if (sb.isNotEmpty() && addSpace) {
                             sb.append(' ')
                         }
                         sb.append(out)
@@ -328,21 +501,20 @@ class LocalQwenTranslator(private val context: Context) : Closeable {
             jobHandle.dispose()
         }
 
-        val detectedCode = when {
-            ScriptLanguageResolver.isPureChineseCandidate(clean, sourceHint) -> "zh"
-            ScriptLanguageResolver.detectByScript(clean) != null ->
-                ScriptLanguageResolver.detectByScript(clean)!!.code
-            sourceHint != CohereLanguage.AUTO -> sourceHint.code
-            else -> "auto"
+        if (cancelToken.isCancelled) {
+            throw CancellationException("翻譯已取消")
+        }
+        if (combined.isBlank()) {
+            throw IllegalStateException("Qwen3.5 未回傳譯文（可能超時或輸入過短）")
         }
 
         val output = TranslationOutput(
             translatedText = combined,
-            detectedSourceLanguageCode = detectedCode,
+            detectedSourceLanguageCode = resolvedDetectedCode,
             usedBackendLabel = current.label,
-            detectedConfidence = if (detectedCode != "auto") 0.9f else 0.7f
+            detectedConfidence = resolvedConfidence
         )
-        if (!isInterim && combined.isNotBlank()) {
+        if (!isInterim) {
             synchronized(cacheLock) {
                 lruCache[cacheKey] = output
             }

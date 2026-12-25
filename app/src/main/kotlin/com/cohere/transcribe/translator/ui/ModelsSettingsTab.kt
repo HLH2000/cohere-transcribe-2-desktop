@@ -608,6 +608,12 @@ fun ModelsSettingsTab(
         }
 
         if (state.activeLoadedQwenVariant != null && state.translatorBackend != TranslatorBackend.LOCAL_QWEN) {
+            Button(
+                onClick = { onTranslatorBackendSelected(TranslatorBackend.LOCAL_QWEN) },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("立即切換為本機 ${state.activeLoadedQwenVariant.shortBadgeZh} 離線翻譯")
+            }
             OutlinedButton(
                 onClick = onTestQwenTranslation,
                 enabled = !state.isTestingQwen && !state.isLoadingQwenModel,

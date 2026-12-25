@@ -517,7 +517,9 @@ class LiveSubtitleService : Service() {
             }
 
             val interim = pendingInterim.getAndSet(null)
-            if (interim != null && !isPaused.get() && hub.prefs.liveInterimEnabled) {
+            val allowInterimAsr = hub.prefs.liveInterimEnabled &&
+                hub.prefs.translatorBackend != TranslatorBackend.LOCAL_QWEN
+            if (interim != null && !isPaused.get() && allowInterimAsr) {
                 processInterimSnapshot(interim)
                 continue
             }
@@ -589,6 +591,13 @@ class LiveSubtitleService : Service() {
             return
         }
 
+        // Drop stale unstarted backlog in LOCAL_QWEN mode so local LLM subtitles stay live
+        if (hub.prefs.translatorBackend == TranslatorBackend.LOCAL_QWEN) {
+            while (translationChannel.tryReceive().isSuccess) {
+                // Intentionally discarded
+            }
+        }
+
         // Enqueue immediately so ASR worker is free for the next speech chunk while translation runs in parallel
         translationChannel.trySend(
             PendingTranslation(
@@ -618,16 +627,20 @@ class LiveSubtitleService : Service() {
             var txError: String? = null
 
             if (hub.prefs.autoTranslate && !stopFlag.get()) {
-                if (hub.prefs.translatorBackend == TranslatorBackend.LOCAL_QWEN) {
+                val isLocalQwen = hub.prefs.translatorBackend == TranslatorBackend.LOCAL_QWEN
+                val qwenBadge = hub.qwenSnapshot.value.activeVariant?.shortBadgeZh ?: "Qwen3.5"
+                if (isLocalQwen) {
                     hub.updateLiveOverlayState {
                         it.copy(
                             interimOriginal = pending.displayTranscript,
                             interimTranslated = "",
-                            statusText = "${hub.qwenSnapshot.value.activeVariant?.shortBadgeZh ?: "Qwen3.5"} 翻譯中..."
+                            errorMessage = null,
+                            statusText = "$qwenBadge 翻譯中..."
                         )
                     }
                     overlay?.update(hub.liveOverlayState.value)
                 }
+                var lastPartialPushNs = 0L
                 val txStartNs = System.nanoTime()
                 try {
                     val out = hub.translateText(
@@ -638,6 +651,23 @@ class LiveSubtitleService : Service() {
                         onStatus = { statusMsg ->
                             hub.updateLiveOverlayState { it.copy(statusText = statusMsg) }
                             overlay?.update(hub.liveOverlayState.value)
+                        },
+                        onPartialTranslation = { partial ->
+                            if (!stopFlag.get() && partial.isNotBlank()) {
+                                val nowNs = System.nanoTime()
+                                if (lastPartialPushNs == 0L || nowNs - lastPartialPushNs >= 70_000_000L) {
+                                    lastPartialPushNs = nowNs
+                                    hub.updateLiveOverlayState {
+                                        it.copy(
+                                            interimOriginal = pending.displayTranscript,
+                                            interimTranslated = partial,
+                                            errorMessage = null,
+                                            statusText = "$qwenBadge 翻譯中..."
+                                        )
+                                    }
+                                    overlay?.update(hub.liveOverlayState.value)
+                                }
+                            }
                         }
                     )
                     translateMs = max(1L, (System.nanoTime() - txStartNs) / 1_000_000L)

@@ -403,7 +403,8 @@ class AppEngineHub(context: Context) {
         allowModelDownload: Boolean = true,
         isInterim: Boolean = false,
         bypassOnlineCooldown: Boolean = false,
-        onStatus: ((String) -> Unit)? = null
+        onStatus: ((String) -> Unit)? = null,
+        onPartialTranslation: ((String) -> Unit)? = null
     ): TranslationOutput {
         val backend = prefs.translatorBackend
         val convertTw = prefs.convertChineseToTraditional
@@ -436,14 +437,39 @@ class AppEngineHub(context: Context) {
                         detectedConfidence = strongScript.confidence
                     )
                 }
+                val detected = mlKitTranslator.detectLanguageWithConfidence(cleanText, sourceLanguage)
+                if (detected.code == targetBase && detected.confidence >= 0.80f && targetBase != "zh") {
+                    return TranslationOutput(
+                        translatedText = cleanText,
+                        detectedSourceLanguageCode = detected.code,
+                        usedBackendLabel = "原語言直出",
+                        detectedConfidence = detected.confidence
+                    )
+                }
+                val effectiveHintForQwen = resolveQwenSourceHint(cleanText, sourceLanguage, detected.code, detected.confidence)
+                val wrappedPartial: ((String) -> Unit)? = if (onPartialTranslation != null) {
+                    { partial ->
+                        val formatted = if (targetLanguage == TargetLanguage.ZH_TW && convertTw) {
+                            mlKitTranslator.toTraditionalChinese(partial)
+                        } else {
+                            partial
+                        }
+                        onPartialTranslation(formatted)
+                    }
+                } else {
+                    null
+                }
                 if (!isInterim) {
                     onStatus?.invoke("${qwenSnapshot.value.activeVariant?.shortBadgeZh ?: "Qwen3.5"} 本機翻譯中...")
                 }
                 val qwenOut = qwenTranslator.translate(
                     text = cleanText,
-                    sourceHint = sourceLanguage,
+                    sourceHint = effectiveHintForQwen,
                     targetLanguage = targetLanguage,
-                    isInterim = isInterim
+                    isInterim = isInterim,
+                    detectedSourceOverride = detected.code,
+                    detectedConfidenceOverride = detected.confidence,
+                    onPartialTranslation = wrappedPartial
                 )
                 if (targetLanguage == TargetLanguage.ZH_TW && convertTw) {
                     qwenOut.copy(translatedText = mlKitTranslator.toTraditionalChinese(qwenOut.translatedText))
@@ -541,12 +567,29 @@ class AppEngineHub(context: Context) {
 
                 if (qwenTranslator.isLoaded && !isInterim) {
                     try {
+                        val detected = mlKitTranslator.detectLanguageWithConfidence(cleanText, sourceLanguage)
+                        val effectiveHintForQwen = resolveQwenSourceHint(cleanText, sourceLanguage, detected.code, detected.confidence)
+                        val wrappedPartial: ((String) -> Unit)? = if (onPartialTranslation != null) {
+                            { partial ->
+                                val formatted = if (targetLanguage == TargetLanguage.ZH_TW && convertTw) {
+                                    mlKitTranslator.toTraditionalChinese(partial)
+                                } else {
+                                    partial
+                                }
+                                onPartialTranslation(formatted)
+                            }
+                        } else {
+                            null
+                        }
                         onStatus?.invoke("${qwenSnapshot.value.activeVariant?.shortBadgeZh ?: "Qwen3.5"} 離線備援翻譯中...")
                         val qwenOut = qwenTranslator.translate(
                             text = cleanText,
-                            sourceHint = sourceLanguage,
+                            sourceHint = effectiveHintForQwen,
                             targetLanguage = targetLanguage,
-                            isInterim = false
+                            isInterim = false,
+                            detectedSourceOverride = detected.code,
+                            detectedConfidenceOverride = detected.confidence,
+                            onPartialTranslation = wrappedPartial
                         )
                         val finalText = if (targetLanguage == TargetLanguage.ZH_TW && convertTw) {
                             mlKitTranslator.toTraditionalChinese(qwenOut.translatedText)
@@ -595,6 +638,27 @@ class AppEngineHub(context: Context) {
                     onStatus = onStatus
                 )
             }
+        }
+    }
+
+    private fun resolveQwenSourceHint(
+        cleanText: String,
+        sourceLanguage: CohereLanguage,
+        detectedCode: String,
+        detectedConfidence: Float
+    ): CohereLanguage {
+        return if (
+            sourceLanguage == CohereLanguage.AUTO ||
+            ScriptLanguageResolver.isPureLatinForNonLatinHint(cleanText, sourceLanguage)
+        ) {
+            if (detectedConfidence >= 0.70f) {
+                CohereLanguage.entries.firstOrNull { it != CohereLanguage.AUTO && it.code == detectedCode }
+                    ?: CohereLanguage.AUTO
+            } else {
+                CohereLanguage.AUTO
+            }
+        } else {
+            sourceLanguage
         }
     }
 
@@ -658,6 +722,7 @@ class AppEngineHub(context: Context) {
         onFirstToken: ((Long) -> Unit)? = null,
         onChunkProgress: ((Int, Int) -> Unit)? = null,
         onTranslateStatus: ((String) -> Unit)? = null,
+        onPartialTranslation: ((String) -> Unit)? = null,
         isCancelled: (() -> Boolean)? = null
     ): DirectPipelineResult? {
         val asrOnly = transcribeOnly(
@@ -703,7 +768,8 @@ class AppEngineHub(context: Context) {
                     targetLanguage = targetLanguage,
                     allowModelDownload = allowModelDownload,
                     isInterim = isInterim,
-                    onStatus = onTranslateStatus
+                    onStatus = onTranslateStatus,
+                    onPartialTranslation = onPartialTranslation
                 )
                 translateMs = max(1L, (System.nanoTime() - txStartNs) / 1_000_000L)
                 translated = out.translatedText

@@ -113,9 +113,10 @@ class FloatingSubtitleOverlay(
             (vadDotView?.background as? GradientDrawable)?.setColor(dotColor)
 
             val isDownloadingNotice = state.statusText.contains("下載")
+            val isTranslatingNotice = state.statusText.contains("翻譯中")
             statusView?.text = when {
                 state.isPaused -> "已暫停"
-                isDownloadingNotice -> state.statusText
+                isDownloadingNotice || isTranslatingNotice -> state.statusText
                 state.latestLatencyMs > 0L -> LatencyFormatter.formatMs(state.latestLatencyMs)
                 else -> "監聽中"
             }
@@ -148,10 +149,13 @@ class FloatingSubtitleOverlay(
             }
             val displayTrans = when {
                 state.interimTranslated.isNotBlank() -> state.interimTranslated
-                state.interimOriginal.isNotBlank() -> if (isDownloadingNotice) {
-                    state.latestTranslated.ifBlank { state.statusText }
-                } else {
-                    state.interimOriginal
+                state.interimOriginal.isNotBlank() -> when {
+                    isDownloadingNotice || isTranslatingNotice ->
+                        state.latestTranslated.ifBlank { state.statusText }
+                    state.latestTranslated.isNotBlank() ->
+                        state.latestTranslated
+                    else ->
+                        state.interimOriginal
                 }
                 state.latestTranslated.isNotBlank() -> state.latestTranslated
                 state.latestOriginal.isNotBlank() -> state.latestOriginal

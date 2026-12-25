@@ -1242,6 +1242,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 onTranslateStatus = { msg ->
                     _uiState.update { it.copy(isTranscribing = false, isTranslating = true, statusMessage = msg) }
                 },
+                onPartialTranslation = { partial ->
+                    if (!cancelInferenceFlag.get() && partial.isNotBlank()) {
+                        val combined = if (existingTranslation.isNotBlank()) {
+                            "$existingTranslation\n$partial"
+                        } else {
+                            partial
+                        }
+                        _uiState.update {
+                            it.copy(
+                                isTranscribing = false,
+                                isTranslating = true,
+                                currentTranslation = combined
+                            )
+                        }
+                    }
+                },
                 isCancelled = { cancelInferenceFlag.get() }
             )
         } catch (ce: CancellationException) {
@@ -1393,7 +1409,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     sourceLanguage = state.sourceLanguage,
                     targetLanguage = state.targetLanguage,
                     bypassOnlineCooldown = true,
-                    onStatus = { msg -> _uiState.update { it.copy(statusMessage = msg) } }
+                    onStatus = { msg -> _uiState.update { it.copy(statusMessage = msg) } },
+                    onPartialTranslation = { partial ->
+                        if (partial.isNotBlank()) {
+                            _uiState.update { it.copy(currentTranslation = partial) }
+                        }
+                    }
                 )
                 refreshMlKitModels()
                 _uiState.update {
