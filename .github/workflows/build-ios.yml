@@ -59,7 +59,18 @@ jobs:
       - name: Install XcodeGen and generate Xcode project
         run: |
           if ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen
+            TMP_XG="$(mktemp -d)"
+            if curl -fL --retry 3 -o "$TMP_XG/xcodegen.zip" "https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip"; then
+              unzip -q "$TMP_XG/xcodegen.zip" -d "$TMP_XG"
+              mkdir -p "$HOME/.local/bin" "$HOME/.local/share"
+              cp -R "$TMP_XG/xcodegen/bin/." "$HOME/.local/bin/"
+              cp -R "$TMP_XG/xcodegen/share/." "$HOME/.local/share/"
+              chmod +x "$HOME/.local/bin/xcodegen"
+              export PATH="$HOME/.local/bin:$PATH"
+            else
+              HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install xcodegen
+            fi
+            rm -rf "$TMP_XG"
           fi
           cd ios
           xcodegen generate

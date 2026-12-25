@@ -523,13 +523,9 @@ public final class IOSQwenLocalTranslator: NSObject, ObservableObject {
                             )
                             let maxTok = IOSQwenPromptHelper.computeMaxTokens(text: piece, targetLanguage: targetLanguage)
                             let timeoutMs = isInterim ? 2200 : 12000
-                            let raw = try session.generate(
-                                prompt: prompt,
-                                maxTokens: maxTok,
-                                timeoutMs: timeoutMs,
-                                stopStrings: IOSQwenPromptHelper.stopStrings,
-                                cancelCheck: nil,
-                                onPartialText: onPartial == nil ? nil : { partialRaw in
+                            let llamaPartialHandler: CohereLlamaPartialHandler?
+                            if let onPartial {
+                                llamaPartialHandler = { (partialRaw: String) in
                                     let cleanedPartial = IOSQwenPromptHelper.cleanTranslationOutput(partialRaw)
                                     guard !cleanedPartial.isEmpty else { return }
                                     let merged: String
@@ -538,8 +534,18 @@ public final class IOSQwenLocalTranslator: NSObject, ObservableObject {
                                     } else {
                                         merged = addSpace ? "\(prefix) \(cleanedPartial)" : "\(prefix)\(cleanedPartial)"
                                     }
-                                    onPartial?(merged)
+                                    onPartial(merged)
                                 }
+                            } else {
+                                llamaPartialHandler = nil
+                            }
+                            let raw = try session.generate(
+                                prompt: prompt,
+                                maxTokens: maxTok,
+                                timeoutMs: timeoutMs,
+                                stopStrings: IOSQwenPromptHelper.stopStrings,
+                                cancelCheck: nil,
+                                onPartialText: llamaPartialHandler
                             )
                             return IOSQwenPromptHelper.cleanTranslationOutput(raw)
                         }

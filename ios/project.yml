@@ -88,6 +88,7 @@ targets:
             mkdir -p "${BUILT_PRODUCTS_DIR}/${FRAMEWORKS_FOLDER_PATH}"
             rm -rf "$DST"
             cp -R "$SRC" "$DST"
+            rm -rf "$DST/Headers" "$DST/Modules"
           fi
     dependencies:
       - framework: Vendor/onnxruntime.xcframework

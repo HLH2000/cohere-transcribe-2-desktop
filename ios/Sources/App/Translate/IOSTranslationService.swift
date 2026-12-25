@@ -541,8 +541,16 @@ public final class IOSTranslationRouter {
 
         case .localQwen:
             let convertTw = (req.targetLanguage == .zhTW && req.convertChineseToTraditional)
-            let onPartial = req.onPartialTranslation
-            let out = try await qwenTranslator.translate(
+            let partialHandler: (@Sendable (String) -> Void)?
+            if let onPartial = req.onPartialTranslation {
+                partialHandler = { @Sendable (partial: String) in
+                    let displayPartial = convertTw ? OpenCcBundleLoader.shared.toTraditional(partial) : partial
+                    onPartial(displayPartial)
+                }
+            } else {
+                partialHandler = nil
+            }
+            let out: TranslationOutput = try await qwenTranslator.translate(
                 text: cleanText,
                 sourceLanguage: req.sourceLanguage,
                 targetLanguage: req.targetLanguage,
@@ -550,10 +558,7 @@ public final class IOSTranslationRouter {
                 isInterim: req.isInterim,
                 numThreads: req.numThreads,
                 useMetal: req.qwenUseMetal,
-                onPartial: onPartial == nil ? nil : { partial in
-                    let displayPartial = convertTw ? OpenCcBundleLoader.shared.toTraditional(partial) : partial
-                    onPartial?(displayPartial)
-                }
+                onPartial: partialHandler
             )
             return postProcessZhTw(out, req: req)
 
