@@ -58,6 +58,112 @@ jobs:
           desktop\appResources\windows-x64\cohere-win-audio.exe --list-devices
           desktop\appResources\windows-x64\cohere-win-audio.exe --list-gpus
 
+      - name: Cache native CTranslate2 worker (Windows x64)
+        id: cache-ct2-win
+        uses: actions/cache@v4
+        with:
+          path: desktop/appResources/windows-x64/ct2
+          key: ct2-worker-v4.9.5-spm-v0.2.0-win-x64-${{ hashFiles('desktop/native/ct2/**') }}
+
+      - name: Build native CTranslate2 worker (Windows x64)
+        if: steps.cache-ct2-win.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ct2Src = Join-Path $env:RUNNER_TEMP "ct2-src"
+          $ct2Build = Join-Path $env:RUNNER_TEMP "ct2-build"
+          $ct2Prefix = Join-Path $env:RUNNER_TEMP "ct2-prefix"
+          $spmSrc = Join-Path $env:RUNNER_TEMP "spm-src"
+          $spmBuild = Join-Path $env:RUNNER_TEMP "spm-build"
+          $spmPrefix = Join-Path $env:RUNNER_TEMP "spm-prefix"
+          $workerBuild = Join-Path $env:RUNNER_TEMP "ct2-worker-build"
+          $destDir = (Resolve-Path ".").Path + "\desktop\appResources\windows-x64\ct2"
+
+          git clone --depth 1 --branch v4.9.5 --recurse-submodules --shallow-submodules https://github.com/OpenNMT/CTranslate2.git $ct2Src
+          cmake -S $ct2Src -B $ct2Build -A x64 `
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 `
+            -DCMAKE_INSTALL_PREFIX="$ct2Prefix" `
+            -DWITH_MKL=OFF -DWITH_RUY=ON -DOPENMP_RUNTIME=NONE `
+            -DBUILD_CLI=OFF -DBUILD_TESTS=OFF -DBUILD_SHARED_LIBS=ON
+          cmake --build $ct2Build --config Release --parallel
+          cmake --install $ct2Build --config Release
+
+          git clone --depth 1 --branch v0.2.0 https://github.com/google/sentencepiece.git $spmSrc
+          cmake -S $spmSrc -B $spmBuild -A x64 `
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 `
+            -DCMAKE_INSTALL_PREFIX="$spmPrefix" `
+            -DSPM_ENABLE_SHARED=OFF -DSPM_ENABLE_TCMALLOC=OFF `
+            -DSPM_BUILD_TEST=OFF -DSPM_ENABLE_MSVC_MT_BUILD=OFF
+          cmake --build $spmBuild --config Release --parallel
+          cmake --install $spmBuild --config Release
+
+          cmake -S "desktop\native\ct2" -B $workerBuild -A x64 `
+            -DCT2_INSTALL_DIR="$ct2Prefix" `
+            -DSPM_INSTALL_DIR="$spmPrefix"
+          cmake --build $workerBuild --config Release --parallel
+
+          if (Test-Path $destDir) { Remove-Item -Recurse -Force $destDir }
+          New-Item -ItemType Directory -Force -Path $destDir | Out-Null
+          Copy-Item (Join-Path $workerBuild "Release\cohere-ct2-worker.exe") $destDir -Force
+          Get-ChildItem (Join-Path $ct2Prefix "bin") -Filter "*.dll" | ForEach-Object {
+            Copy-Item $_.FullName $destDir -Force
+          }
+          Get-ChildItem $destDir | Select-Object Name, Length
+
+      - name: Smoke test Windows CTranslate2 worker
+        shell: pwsh
+        run: |
+          desktop\appResources\windows-x64\ct2\cohere-ct2-worker.exe --version
+          if (-not (Test-Path "desktop\appResources\windows-x64\ct2\ctranslate2.dll")) {
+            Write-Error "Missing ctranslate2.dll"
+            exit 1
+          }
+
+      - name: Cache embedded llama-server Vulkan (Windows x64)
+        id: cache-llama-win
+        uses: actions/cache@v4
+        with:
+          path: desktop/appResources/windows-x64/llama
+          key: llama-server-b13729-win-vulkan-x64
+
+      - name: Fetch & stage minimal llama-server Vulkan (b13729)
+        if: steps.cache-llama-win.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $destDir = (Resolve-Path ".").Path + "\desktop\appResources\windows-x64\llama"
+          $tmpZip = Join-Path $env:RUNNER_TEMP "llama-win-vulkan.zip"
+          $url = "https://github.com/ggml-org/llama.cpp/releases/download/b13729/llama-b13729-bin-win-vulkan-x64.zip"
+          Write-Host "Downloading $url ..."
+          Invoke-WebRequest -Uri $url -OutFile $tmpZip -UseBasicParsing
+          if (Test-Path $destDir) { Remove-Item -Recurse -Force $destDir }
+          New-Item -ItemType Directory -Force -Path $destDir | Out-Null
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead($tmpZip)
+          try {
+            foreach ($entry in $zip.Entries) {
+              if ($entry.FullName.EndsWith('/')) { continue }
+              $name = [System.IO.Path]::GetFileName($entry.FullName)
+              if ($name -ieq "llama-server.exe" -or $name.EndsWith(".dll", [System.StringComparison]::OrdinalIgnoreCase)) {
+                $outPath = Join-Path $destDir $name
+                [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $outPath, $true)
+              }
+            }
+          } finally {
+            $zip.Dispose()
+            Remove-Item -Force -ErrorAction SilentlyContinue $tmpZip
+          }
+          Get-ChildItem $destDir | Select-Object Name, Length
+
+      - name: Smoke test Windows embedded llama-server Vulkan
+        shell: pwsh
+        run: |
+          desktop\appResources\windows-x64\llama\llama-server.exe --version
+          if (-not (Test-Path "desktop\appResources\windows-x64\llama\ggml-vulkan.dll")) {
+            Write-Error "Missing ggml-vulkan.dll"
+            exit 1
+          }
+
       - name: Cache WebGPU Plugin EP 0.6.0 (AMD / NVIDIA / Intel)
         id: cache-webgpu-ep
         uses: actions/cache@v4
@@ -127,7 +233,7 @@ jobs:
             Get-Content $_.FullName
           }
 
-      - name: Verify helper, WebGPU EP, and package Windows deliverables
+      - name: Verify helper, runtimes, and package Windows deliverables
         shell: pwsh
         run: |
           $appDir = "desktop\build\compose\binaries\main\app\CohereTranscribe2"
@@ -136,7 +242,11 @@ jobs:
             "cohere-win-audio.exe",
             "ort-ep\webgpu\onnxruntime_providers_webgpu.dll",
             "ort-ep\webgpu\dxcompiler.dll",
-            "ort-ep\webgpu\D3D12\D3D12Core.dll"
+            "ort-ep\webgpu\D3D12\D3D12Core.dll",
+            "llama\llama-server.exe",
+            "llama\ggml-vulkan.dll",
+            "ct2\cohere-ct2-worker.exe",
+            "ct2\ctranslate2.dll"
           )) {
             $p = Join-Path $resDir $rel
             if (-not (Test-Path $p)) {
@@ -152,8 +262,8 @@ jobs:
             Write-Error "No MSI produced"
             exit 1
           }
-          Copy-Item $msi.FullName "CohereTranscribe2-1.4.0.msi" -Force
-          Get-Item "CohereTranscribe2-Windows-x64-Portable.zip", "CohereTranscribe2-1.4.0.msi" | Format-Table Name, Length
+          Copy-Item $msi.FullName "CohereTranscribe2-2.0.0.msi" -Force
+          Get-Item "CohereTranscribe2-Windows-x64-Portable.zip", "CohereTranscribe2-2.0.0.msi" | Format-Table Name, Length
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
@@ -161,7 +271,7 @@ jobs:
           name: cohere-transcribe-windows-x64
           path: |
             CohereTranscribe2-Windows-x64-Portable.zip
-            CohereTranscribe2-1.4.0.msi
+            CohereTranscribe2-2.0.0.msi
 
   build-macos:
     name: macOS Apple Silicon (DMG)
@@ -205,23 +315,140 @@ jobs:
           cp desktop/native/macos/CohereMacAudio/.build/release/cohere-mac-audio desktop/appResources/macos-arm64/cohere-mac-audio
           chmod +x desktop/appResources/macos-arm64/cohere-mac-audio
 
+      - name: Cache native CTranslate2 worker (macOS arm64)
+        id: cache-ct2-mac
+        uses: actions/cache@v4
+        with:
+          path: desktop/appResources/macos-arm64/ct2
+          key: ct2-worker-v4.9.5-spm-v0.2.0-macos-arm64-${{ hashFiles('desktop/native/ct2/**') }}
+
+      - name: Build native CTranslate2 worker (macOS arm64)
+        if: steps.cache-ct2-mac.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          CT2_SRC="${RUNNER_TEMP}/ct2-src"
+          CT2_BUILD="${RUNNER_TEMP}/ct2-build"
+          CT2_PREFIX="${RUNNER_TEMP}/ct2-prefix"
+          SPM_SRC="${RUNNER_TEMP}/spm-src"
+          SPM_BUILD="${RUNNER_TEMP}/spm-build"
+          SPM_PREFIX="${RUNNER_TEMP}/spm-prefix"
+          WORKER_BUILD="${RUNNER_TEMP}/ct2-worker-build"
+          DEST="desktop/appResources/macos-arm64/ct2"
+
+          git clone --depth 1 --branch v4.9.5 --recurse-submodules --shallow-submodules https://github.com/OpenNMT/CTranslate2.git "$CT2_SRC"
+          cmake -S "$CT2_SRC" -B "$CT2_BUILD" \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
+            -DCMAKE_INSTALL_PREFIX="$CT2_PREFIX" \
+            -DWITH_ACCELERATE=ON -DWITH_MKL=OFF -DWITH_RUY=ON -DOPENMP_RUNTIME=NONE \
+            -DBUILD_CLI=OFF -DBUILD_TESTS=OFF -DBUILD_SHARED_LIBS=ON
+          cmake --build "$CT2_BUILD" --parallel
+          cmake --install "$CT2_BUILD"
+
+          git clone --depth 1 --branch v0.2.0 https://github.com/google/sentencepiece.git "$SPM_SRC"
+          cmake -S "$SPM_SRC" -B "$SPM_BUILD" \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
+            -DCMAKE_INSTALL_PREFIX="$SPM_PREFIX" \
+            -DSPM_ENABLE_SHARED=OFF -DSPM_ENABLE_TCMALLOC=OFF -DSPM_BUILD_TEST=OFF
+          cmake --build "$SPM_BUILD" --parallel
+          cmake --install "$SPM_BUILD"
+
+          cmake -S desktop/native/ct2 -B "$WORKER_BUILD" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCT2_INSTALL_DIR="$CT2_PREFIX" \
+            -DSPM_INSTALL_DIR="$SPM_PREFIX"
+          cmake --build "$WORKER_BUILD" --parallel
+
+          rm -rf "$DEST"
+          mkdir -p "$DEST"
+          cp "$WORKER_BUILD/cohere-ct2-worker" "$DEST/cohere-ct2-worker"
+          cp -a "$CT2_PREFIX"/lib/libctranslate2*.dylib "$DEST/"
+          chmod +x "$DEST/cohere-ct2-worker"
+
+          otool -L "$DEST/cohere-ct2-worker" | awk '{print $1}' | grep -E "libctranslate2" | while read -r dep; do
+            case "$dep" in
+              @*|/usr/*|/System/*) ;;
+              *)
+                base="$(basename "$dep")"
+                install_name_tool -change "$dep" "@executable_path/$base" "$DEST/cohere-ct2-worker"
+                ;;
+            esac
+          done
+          otool -L "$DEST/cohere-ct2-worker"
+          ls -lh "$DEST"
+
+      - name: Smoke test macOS CTranslate2 worker
+        run: |
+          chmod +x desktop/appResources/macos-arm64/ct2/cohere-ct2-worker
+          desktop/appResources/macos-arm64/ct2/cohere-ct2-worker --version
+
+      - name: Cache embedded llama-server Metal (macOS arm64)
+        id: cache-llama-mac
+        uses: actions/cache@v4
+        with:
+          path: desktop/appResources/macos-arm64/llama
+          key: llama-server-b13729-macos-arm64
+
+      - name: Fetch & stage minimal llama-server Metal (b13729)
+        if: steps.cache-llama-mac.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          TMP_TGZ="${RUNNER_TEMP}/llama-mac.tar.gz"
+          TMP_DIR="${RUNNER_TEMP}/llama-mac-extract"
+          DEST="desktop/appResources/macos-arm64/llama"
+          URL="https://github.com/ggml-org/llama.cpp/releases/download/b13729/llama-b13729-bin-macos-arm64.tar.gz"
+          echo "Downloading $URL ..."
+          curl -fsSL "$URL" -o "$TMP_TGZ"
+          rm -rf "$TMP_DIR" "$DEST"
+          mkdir -p "$TMP_DIR" "$DEST"
+          tar -xzf "$TMP_TGZ" -C "$TMP_DIR" --strip-components=1
+          cp "$TMP_DIR/llama-server" "$DEST/llama-server"
+          cp -a "$TMP_DIR"/*.dylib "$DEST/"
+          chmod +x "$DEST/llama-server"
+          rm -rf "$TMP_TGZ" "$TMP_DIR"
+          ls -lh "$DEST"
+
+      - name: Smoke test macOS embedded llama-server Metal
+        run: |
+          chmod +x desktop/appResources/macos-arm64/llama/llama-server
+          desktop/appResources/macos-arm64/llama/llama-server --version
+
       - name: Run core and desktop tests
         run: ./gradlew -PdesktopOnly=true :cohere-asr-core:test :desktop:test --no-daemon
 
       - name: Build macOS app bundle, ad-hoc sign, and package DMG
         run: |
+          set -euo pipefail
           ./gradlew -PdesktopOnly=true :desktop:createDistributable --no-daemon
           APP="desktop/build/compose/binaries/main/app/CohereTranscribe2.app"
           if [ ! -d "$APP" ]; then
             echo "ERROR: Missing $APP" >&2
             exit 1
           fi
-          if [ -f "$APP/Contents/app/resources/cohere-mac-audio" ]; then
-            chmod +x "$APP/Contents/app/resources/cohere-mac-audio"
-          fi
+          for req in \
+            "$APP/Contents/app/resources/cohere-mac-audio" \
+            "$APP/Contents/app/resources/llama/llama-server" \
+            "$APP/Contents/app/resources/ct2/cohere-ct2-worker"; do
+            if [ ! -f "$req" ]; then
+              echo "ERROR: Missing bundled macOS resource: $req" >&2
+              exit 1
+            fi
+            chmod +x "$req"
+          done
           mkdir -p "$APP/Contents/Resources/native"
           cp desktop/appResources/macos-arm64/cohere-mac-audio "$APP/Contents/Resources/native/cohere-mac-audio"
           chmod +x "$APP/Contents/Resources/native/cohere-mac-audio"
+          # Explicitly sign all real dylibs and helper executables before deep signing the bundle.
+          find "$APP/Contents/app/resources" -type f \( -name '*.dylib' -o -name 'llama-server' -o -name 'cohere-ct2-worker' -o -name 'cohere-mac-audio' \) -print0 | \
+            while IFS= read -r -d '' f; do
+              codesign --force --sign - "$f"
+            done
           codesign --force --deep --sign - "$APP"
           codesign --verify --deep --strict "$APP"
           STAGE="$(mktemp -d)"
@@ -247,7 +474,7 @@ jobs:
           path: CohereTranscribe2-macOS-arm64.dmg
 
   publish-release:
-    name: Publish GitHub Release v1.4.0
+    name: Publish GitHub Release v2.0.0
     needs: [ build-windows, build-macos ]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
@@ -262,36 +489,40 @@ jobs:
         run: |
           cd release-assets
           ls -lh
-          sha256sum CohereTranscribe2-macOS-arm64.dmg CohereTranscribe2-1.4.0.msi CohereTranscribe2-Windows-x64-Portable.zip > SHA256SUMS.txt
+          sha256sum CohereTranscribe2-macOS-arm64.dmg CohereTranscribe2-2.0.0.msi CohereTranscribe2-Windows-x64-Portable.zip > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Create or update GitHub Release v1.4.0
+      - name: Create or update GitHub Release v2.0.0
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd release-assets
-          if gh release view v1.4.0 --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload v1.4.0 \
+          if gh release view v2.0.0 --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload v2.0.0 \
               CohereTranscribe2-macOS-arm64.dmg \
-              CohereTranscribe2-1.4.0.msi \
+              CohereTranscribe2-2.0.0.msi \
               CohereTranscribe2-Windows-x64-Portable.zip \
               SHA256SUMS.txt \
               --repo "${{ github.repository }}" \
               --clobber
           else
-            gh release create v1.4.0 \
+            gh release create v2.0.0 \
               CohereTranscribe2-macOS-arm64.dmg \
-              CohereTranscribe2-1.4.0.msi \
+              CohereTranscribe2-2.0.0.msi \
               CohereTranscribe2-Windows-x64-Portable.zip \
               SHA256SUMS.txt \
               --repo "${{ github.repository }}" \
-              --title "Cohere Transcribe 2.0 Desktop v1.4.0 (PC GPU Acceleration / AMD・NVIDIA・Intel 顯卡加速)" \
-              --notes "Desktop v1.4.0 adds full **AMD / NVIDIA / Intel GPU acceleration** on Windows x64 via ONNX Runtime 1.32.0 Plugin Execution Providers:
+              --title "Cohere Transcribe 2.0 Desktop v2.0.0 (Zero-Ollama GPU MT + Native CTranslate2)" \
+              --notes "Desktop v2.0.0 overhauls translation speed, GPU simplicity, memory lifecycle, and UI clarity:
 
-          - **Built-in WebGPU (DirectX 12)**: Zero-setup GPU acceleration bundled directly for **AMD Radeon**, **NVIDIA GeForce/RTX**, and **Intel Arc / Iris Xe / UHD** (\`Microsoft.ML.OnnxRuntime.EP.WebGpu 0.6.0\`).
-          - **Intel OpenVINO™ 1.9.0 (1-click download)**: Self-contained runtime accelerating both INT8 and FP32 models on Intel GPU & Core Ultra NPU.
-          - **NVIDIA CUDA 13 / 12 Plugin EP 0.4.0 (1-click download)**: Auto-detects system CUDA & cuDNN 9 DLLs for peak NVIDIA RTX/GTX speed.
-          - **New GPU-Optimized Model**: Added **Cohere Transcribe 2.0 Nano (450M FP32)** (~1.84 GB) to avoid INT8 CPU fallback on WebGPU/CUDA.
-          - **DXGI Multi-GPU Discovery**: Automatically lists AMD/NVIDIA/Intel GPUs with VRAM, lets you choose your preferred adapter, and safely falls back to CPU if unavailable.
-          - **Assets**: \`CohereTranscribe2-1.4.0.msi\`, \`CohereTranscribe2-Windows-x64-Portable.zip\`, \`CohereTranscribe2-macOS-arm64.dmg\`, \`SHA256SUMS.txt\`."
+          - **Zero-Ollama Built-in GPU Translation (\`llama-server b13729\`)**: Bundled Vulkan backend (Windows: NVIDIA / AMD / Intel, zero CUDA Toolkit/cuDNN needed) and Metal backend (macOS Apple Silicon) with automatic CPU fallback:
+            - **Hy-MT3 1.8B** (\`Q4_K_M\` ~1.26 GiB, \`Q8_0\` ~1.78 GiB, 102 languages)
+            - **TranslateGemma 4B** (\`Q4_K_M\` ~2.32 GiB, 55 languages, exact Gemma 3 prompt format)
+            - Custom local \`.gguf\` import
+          - **Zero-Python Native C++ CTranslate2 (\`cohere-ct2-worker\`)**: Compiled with \`CTranslate2 v4.9.5\` + \`SentencePiece v0.2.0\` (0 MB VRAM):
+            - **M2M100-418M INT8** (~473 MiB, 15 languages in one pack)
+            - **16 curated OPUS-MT-tc-big / OPUS-MT** bilingual packs + English-pivot routing + custom CT2 folder import
+          - **Automatic Memory & VRAM Lifecycle Governor**: Zero eager translator loading, exclusive active translator slot, automatic idle unloading (default 3m translator / 6m ASR with transparent auto-reload), and 1-click **Release Memory** button.
+          - **Streamlined 3-Tab Settings UI**: Clean \`Core Models\`, \`Subtitles & Audio\`, and \`Advanced & Legacy\` tabs with a single **Auto GPU / CPU Only** toggle.
+          - **Assets**: \`CohereTranscribe2-2.0.0.msi\`, \`CohereTranscribe2-Windows-x64-Portable.zip\`, \`CohereTranscribe2-macOS-arm64.dmg\`, \`SHA256SUMS.txt\`."
           fi

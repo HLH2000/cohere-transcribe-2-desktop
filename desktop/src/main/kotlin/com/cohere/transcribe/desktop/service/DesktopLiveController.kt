@@ -75,11 +75,11 @@ class DesktopLiveController(
     private val workerSignal = Channel<Unit>(capacity = Channel.CONFLATED)
 
     fun start(source: LiveCaptureSource) {
-        if (hub.engine == null) {
+        if (hub.engine == null && !hub.prefs.selectedModelVariant.isDownloaded(customDirOverride = hub.prefs.customModelDir)) {
             hub.updateLiveOverlayState {
                 it.copy(
                     isRunning = false,
-                    errorMessage = "請先在「模型與設定」載入 Cohere Transcribe 2.0 模型"
+                    errorMessage = "請先在「設定 → 核心模型」下載 Cohere Transcribe 2.0 模型"
                 )
             }
             return
@@ -102,7 +102,9 @@ class DesktopLiveController(
                 isRunning = true,
                 isPaused = false,
                 captureSource = source,
-                statusText = if (source == LiveCaptureSource.SYSTEM_PLAYBACK) {
+                statusText = if (hub.engine == null) {
+                    startStrings.statusSpeechLoading
+                } else if (source == LiveCaptureSource.SYSTEM_PLAYBACK) {
                     startStrings.statusStartingSystem
                 } else {
                     startStrings.statusStartingMic
@@ -112,9 +114,7 @@ class DesktopLiveController(
 
         workerJob = scope.launch(Dispatchers.Default) { runInferenceWorker() }
         translationJob = scope.launch(Dispatchers.IO) { runTranslationWorker() }
-        if (hub.prefs.translatorBackend == DesktopTranslatorBackend.MARIAN_MT ||
-            hub.prefs.translatorBackend == DesktopTranslatorBackend.GOOGLE_DIRECT
-        ) {
+        if (hub.prefs.translatorBackend == DesktopTranslatorBackend.MARIAN_MT) {
             scope.launch(Dispatchers.IO) {
                 hub.marianTranslator.warmUp(hub.prefs.sourceLanguage, hub.prefs.targetLanguage, hub.prefs.numThreads)
             }
@@ -124,6 +124,21 @@ class DesktopLiveController(
             var stream: PcmFrameStream? = null
             var vad: SileroVadEngine? = null
             try {
+                if (hub.engine == null) {
+                    val loadRes = hub.ensureAsrModelLoaded()
+                    if (loadRes.isFailure) {
+                        val errMsg = loadRes.exceptionOrNull()?.message ?: hub.currentStrings().processFailed("")
+                        hub.updateLiveOverlayState {
+                            it.copy(
+                                isRunning = false,
+                                errorMessage = errMsg,
+                                statusText = hub.currentStrings().statusStopped
+                            )
+                        }
+                        return@launch
+                    }
+                }
+                if (stopFlag.get()) return@launch
                 stream = DesktopAudioCapture.openStream(source, deviceId) { line ->
                     if (line.startsWith("@ERROR")) {
                         hub.updateLiveOverlayState {
@@ -338,6 +353,7 @@ class DesktopLiveController(
         val canTranslate = hub.prefs.autoTranslate && (
             backend == DesktopTranslatorBackend.GOOGLE_DIRECT ||
                 backend == DesktopTranslatorBackend.APPLE_OFFLINE ||
+                (backend == DesktopTranslatorBackend.CTRANSLATE2 && hub.ctranslate2.hasAnyInstalledPack) ||
                 (backend == DesktopTranslatorBackend.MARIAN_MT && hub.marianTranslator.hasAnyInstalledPack)
             )
         val res = hub.transcribeAndTranslateDirect(

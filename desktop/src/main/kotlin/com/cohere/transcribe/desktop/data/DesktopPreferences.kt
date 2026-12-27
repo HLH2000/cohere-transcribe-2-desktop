@@ -126,8 +126,34 @@ class DesktopPreferences(
         set(value) = putBoolean("zh_to_tw", value)
 
     var translatorBackend: DesktopTranslatorBackend
-        get() = DesktopTranslatorBackend.fromId(getString("translator_backend", DesktopTranslatorBackend.MARIAN_MT.id))
+        get() = DesktopTranslatorBackend.fromId(getString("translator_backend", DesktopTranslatorBackend.EMBEDDED_GGUF.id))
         set(value) = putString("translator_backend", value.id)
+
+    var selectedGgufModelVariant: com.cohere.transcribe.desktop.translate.EmbeddedGgufModelVariant
+        get() = com.cohere.transcribe.desktop.translate.EmbeddedGgufModelVariant.fromId(
+            getString("gguf_model_variant", com.cohere.transcribe.desktop.translate.EmbeddedGgufModelVariant.HY_MT3_1_8B_Q4_K_M.id)
+        )
+        set(value) = putString("gguf_model_variant", value.id)
+
+    var customGgufModelPath: String
+        get() = getString("custom_gguf_model_path", "")
+        set(value) = putString("custom_gguf_model_path", value)
+
+    var ggufUseGpu: Boolean
+        get() = getBoolean("gguf_use_gpu", true)
+        set(value) = putBoolean("gguf_use_gpu", value)
+
+    var ct2PreferredMode: String
+        get() = getString("ct2_preferred_mode", "auto").takeIf { it in setOf("auto", "m2m100", "opus_mt") } ?: "auto"
+        set(value) = putString("ct2_preferred_mode", if (value in setOf("auto", "m2m100", "opus_mt")) value else "auto")
+
+    var customCt2ModelDir: String
+        get() = getString("custom_ct2_model_dir", "")
+        set(value) = putString("custom_ct2_model_dir", value)
+
+    var autoUnloadIdleMinutes: Int
+        get() = getInt("auto_unload_idle_minutes", 3).let { if (it in setOf(0, 1, 3, 5, 10)) it else 3 }
+        set(value) = putInt("auto_unload_idle_minutes", if (value in setOf(0, 1, 3, 5, 10)) value else 3)
 
     var apiEndpoint: String
         get() = getString("api_endpoint", "https://api.openai.com/v1/chat/completions")

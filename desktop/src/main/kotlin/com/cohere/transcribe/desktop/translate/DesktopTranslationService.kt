@@ -75,24 +75,34 @@ enum class DesktopTranslatorBackend(
     val displayNameZh: String,
     val shortBadgeZh: String
 ) {
+    EMBEDDED_GGUF(
+        id = "embedded_gguf",
+        displayNameZh = "內建 GPU 翻譯（Hy-MT3 1.8B / TranslateGemma 4B • 免裝 Ollama）",
+        shortBadgeZh = "內建 GGUF GPU"
+    ),
+    CTRANSLATE2(
+        id = "ctranslate2",
+        displayNameZh = "CTranslate2 原生離線（M2M100-418M / OPUS-MT-tc-big • 0 MB 顯存）",
+        shortBadgeZh = "CTranslate2"
+    ),
     MARIAN_MT(
         id = "marian_mt",
-        displayNameZh = "MarianMT 離線神經翻譯（主力推薦 • 極速免網路、約 110 MB）",
+        displayNameZh = "MarianMT 離線神經翻譯（舊版 ONNX • 約 110 MB）",
         shortBadgeZh = "MarianMT 離線"
     ),
     GOOGLE_DIRECT(
         id = "google_direct",
-        displayNameZh = "智慧直譯（Google 線上直譯 + MarianMT 離線自動備援）",
-        shortBadgeZh = "智慧直譯"
+        displayNameZh = "Google 線上直譯（免下載 • 離線自動備援）",
+        shortBadgeZh = "Google 直譯"
     ),
     LOCAL_LLM(
         id = "local_llm",
-        displayNameZh = "本機 Qwen LLM（Ollama / LM Studio • 高準確度、很吃運算資源）",
-        shortBadgeZh = "Qwen LLM"
+        displayNameZh = "外部 Qwen LLM（Ollama / LM Studio • 高準確度、很吃運算資源）",
+        shortBadgeZh = "外部 Qwen LLM"
     ),
     LOCAL_ONNX(
         id = "local_onnx",
-        displayNameZh = "NLLB / M2M100 全語系離線模型（15 語單包 • 含韓文輸出）",
+        displayNameZh = "NLLB / M2M100 全語系離線模型（舊版 ONNX • 15 語單包）",
         shortBadgeZh = "NLLB / M2M100"
     ),
     APPLE_OFFLINE(
@@ -108,14 +118,20 @@ enum class DesktopTranslatorBackend(
 
     companion object {
         fun fromId(id: String): DesktopTranslatorBackend {
-            return entries.firstOrNull { it.id == id } ?: MARIAN_MT
+            return entries.firstOrNull { it.id == id } ?: EMBEDDED_GGUF
         }
+
+        fun primaryList(): List<DesktopTranslatorBackend> = listOf(
+            EMBEDDED_GGUF,
+            CTRANSLATE2,
+            GOOGLE_DIRECT
+        )
 
         fun listForHost(): List<DesktopTranslatorBackend> {
             return if (DesktopPlatform.currentOs == DesktopOs.MACOS) {
-                listOf(MARIAN_MT, GOOGLE_DIRECT, LOCAL_LLM, LOCAL_ONNX, APPLE_OFFLINE, CUSTOM_API)
+                listOf(EMBEDDED_GGUF, CTRANSLATE2, GOOGLE_DIRECT, APPLE_OFFLINE, MARIAN_MT, LOCAL_ONNX, LOCAL_LLM, CUSTOM_API)
             } else {
-                listOf(MARIAN_MT, GOOGLE_DIRECT, LOCAL_LLM, LOCAL_ONNX, CUSTOM_API)
+                listOf(EMBEDDED_GGUF, CTRANSLATE2, GOOGLE_DIRECT, MARIAN_MT, LOCAL_ONNX, LOCAL_LLM, CUSTOM_API)
             }
         }
     }
@@ -126,17 +142,21 @@ fun TargetLanguage.displayName(lang: com.cohere.transcribe.core.ResolvedUiLangua
 }
 
 fun DesktopTranslatorBackend.displayName(lang: com.cohere.transcribe.core.ResolvedUiLanguage): String = when (this) {
-    DesktopTranslatorBackend.MARIAN_MT -> com.cohere.transcribe.core.pickText(lang, "MarianMT 離線神經翻譯（主力推薦 • 極速免網路、約 110 MB）", "MarianMT Offline Neural MT (Primary • Ultra-fast, ~110 MB)", "MarianMT オフライン翻訳（推奨・高速・約110 MB）", "MarianMT 오프라인 신경망 번역 (권장 • 초고속, 약 110 MB)", "MarianMT 离线神经翻译（主力推荐 • 极速免网络、约 110 MB）")
-    DesktopTranslatorBackend.GOOGLE_DIRECT -> com.cohere.transcribe.core.pickText(lang, "智慧直譯（Google 線上直譯 + MarianMT 離線自動備援）", "Hybrid Direct (Google Online + MarianMT Offline Fallback)", "ハイブリッド直訳（Google オンライン + MarianMT 予備）", "하이브리드 직역 (Google 온라인 + MarianMT 오프라인 백업)", "智能直译（Google 在线直译 + MarianMT 离线自动备用）")
-    DesktopTranslatorBackend.LOCAL_LLM -> com.cohere.transcribe.core.pickText(lang, "本機 Qwen LLM（Ollama / LM Studio • 高準確度、很吃運算資源）", "Local Qwen LLM (Ollama / LM Studio • High Accuracy, Heavy Compute)", "ローカル Qwen LLM（Ollama / LM Studio・高精度・高負荷）", "로컬 Qwen LLM (Ollama / LM Studio • 고정밀, 높은 연산량)", "本地 Qwen LLM（Ollama / LM Studio • 高准确度、很吃运算资源）")
-    DesktopTranslatorBackend.LOCAL_ONNX -> com.cohere.transcribe.core.pickText(lang, "NLLB / M2M100 全語系離線模型（15 語單包 • 含韓文輸出）", "NLLB / M2M100 Offline Pack (All 15 Languages incl. Korean)", "NLLB / M2M100 オフライン（全15言語・韓国語出力対応）", "NLLB / M2M100 오프라인 (15개 언어 단일 팩 • 한국어 포함)", "NLLB / M2M100 全语系离线模型（15 语单包 • 含韩文输出）")
+    DesktopTranslatorBackend.EMBEDDED_GGUF -> com.cohere.transcribe.core.pickText(lang, "內建 GPU 翻譯（Hy-MT3 1.8B / TranslateGemma 4B • 免裝 Ollama）", "Built-in GPU MT (Hy-MT3 1.8B / TranslateGemma 4B • No Ollama)", "内蔵 GPU 翻訳（Hy-MT3 1.8B / TranslateGemma 4B・Ollama 不要）", "내장 GPU 번역 (Hy-MT3 1.8B / TranslateGemma 4B • Ollama 불필요)", "内置 GPU 翻译（Hy-MT3 1.8B / TranslateGemma 4B • 免装 Ollama）")
+    DesktopTranslatorBackend.CTRANSLATE2 -> com.cohere.transcribe.core.pickText(lang, "CTranslate2 原生離線（M2M100-418M / OPUS-MT-tc-big • 0 MB 顯存）", "CTranslate2 Native Offline (M2M100-418M / OPUS-MT-tc-big • 0 MB VRAM)", "CTranslate2 ネイティブ（M2M100-418M / OPUS-MT-tc-big・VRAM 0 MB）", "CTranslate2 네이티브 오프라인 (M2M100-418M / OPUS-MT-tc-big • VRAM 0 MB)", "CTranslate2 原生离线（M2M100-418M / OPUS-MT-tc-big • 0 MB 显存）")
+    DesktopTranslatorBackend.MARIAN_MT -> com.cohere.transcribe.core.pickText(lang, "MarianMT 離線神經翻譯（舊版 ONNX • 約 110 MB）", "MarianMT Offline Neural MT (Legacy ONNX • ~110 MB)", "MarianMT オフライン翻訳（旧版 ONNX・約110 MB）", "MarianMT 오프라인 신경망 번역 (구버전 ONNX • 약 110 MB)", "MarianMT 离线神经翻译（旧版 ONNX • 约 110 MB）")
+    DesktopTranslatorBackend.GOOGLE_DIRECT -> com.cohere.transcribe.core.pickText(lang, "Google 線上直譯（免下載 • 離線自動備援）", "Google Online Direct (Zero Download • Offline Fallback)", "Google オンライン直訳（ダウンロード不要・オフライン自動予備）", "Google 온라인 직역 (다운로드 불필요 • 오프라인 백업)", "Google 在线直译（免下载 • 离线自动备用）")
+    DesktopTranslatorBackend.LOCAL_LLM -> com.cohere.transcribe.core.pickText(lang, "外部 Qwen LLM（Ollama / LM Studio • 高準確度、很吃運算資源）", "External Qwen LLM (Ollama / LM Studio • High Accuracy, Heavy Compute)", "外部 Qwen LLM（Ollama / LM Studio・高精度・高負荷）", "외부 Qwen LLM (Ollama / LM Studio • 고정밀, 높은 연산량)", "外部 Qwen LLM（Ollama / LM Studio • 高准确度、很吃运算资源）")
+    DesktopTranslatorBackend.LOCAL_ONNX -> com.cohere.transcribe.core.pickText(lang, "NLLB / M2M100 全語系離線模型（舊版 ONNX • 15 語單包）", "NLLB / M2M100 Offline Pack (Legacy ONNX • All 15 Languages)", "NLLB / M2M100 オフライン（旧版 ONNX・全15言語）", "NLLB / M2M100 오프라인 (구버전 ONNX • 15개 언어)", "NLLB / M2M100 全语系离线模型（旧版 ONNX • 15 语单包）")
     DesktopTranslatorBackend.APPLE_OFFLINE -> com.cohere.transcribe.core.pickText(lang, "Apple 原生離線翻譯（macOS 26+，免網路）", "Apple Offline Translation (macOS 26+)", "Apple オフライン翻訳（macOS 26+）", "Apple 기본 오프라인 번역 (macOS 26+)", "Apple 原生离线翻译（macOS 26+，免网络）")
     DesktopTranslatorBackend.CUSTOM_API -> com.cohere.transcribe.core.pickText(lang, "自訂遠端 OpenAI 相容 API", "Custom OpenAI-Compatible API", "カスタム OpenAI 互換 API", "사용자 지정 OpenAI 호환 API", "自定义远程 OpenAI 兼容 API")
 }
 
 fun DesktopTranslatorBackend.shortBadge(lang: com.cohere.transcribe.core.ResolvedUiLanguage): String = when (this) {
+    DesktopTranslatorBackend.EMBEDDED_GGUF -> com.cohere.transcribe.core.pickText(lang, "內建 GPU", "Built-in GPU", "内蔵 GPU", "내장 GPU", "内置 GPU")
+    DesktopTranslatorBackend.CTRANSLATE2 -> "CTranslate2"
     DesktopTranslatorBackend.MARIAN_MT -> com.cohere.transcribe.core.pickText(lang, "MarianMT 離線", "MarianMT", "MarianMT", "MarianMT", "MarianMT 离线")
-    DesktopTranslatorBackend.GOOGLE_DIRECT -> com.cohere.transcribe.core.pickText(lang, "智慧直譯", "Hybrid", "ハイブリッド", "하이브리드", "智能直译")
+    DesktopTranslatorBackend.GOOGLE_DIRECT -> com.cohere.transcribe.core.pickText(lang, "Google 直譯", "Google", "Google", "Google", "Google 直译")
     DesktopTranslatorBackend.LOCAL_LLM -> "Qwen LLM"
     DesktopTranslatorBackend.LOCAL_ONNX -> "NLLB / M2M100"
     DesktopTranslatorBackend.APPLE_OFFLINE -> com.cohere.transcribe.core.pickText(lang, "Apple 離線", "Apple Offline", "Apple 翻訳", "Apple 오프라인", "Apple 离线")
@@ -402,6 +422,10 @@ class DesktopCustomApiTranslator {
             .put("model", effectiveModel)
             .put("messages", messages)
             .put("temperature", 0.1)
+            .put("max_tokens", 256)
+        if (url.contains("127.0.0.1") || url.contains("localhost") || url.contains(":11434") || url.contains(":1234")) {
+            payload.put("think", false)
+        }
 
         val reqBuilder = Request.Builder()
             .url(url)
@@ -558,6 +582,8 @@ class AppleOfflineTranslatorBridge : Closeable {
  * - Automatic offline fallback when Google Direct is unreachable or rate-limited
  */
 class DesktopTranslationRouter(
+    val embeddedGguf: DesktopEmbeddedGgufTranslator = DesktopEmbeddedGgufTranslator(),
+    val ctranslate2: DesktopCTranslate2Translator = DesktopCTranslate2Translator(),
     val marianTranslator: DesktopMarianTranslator = DesktopMarianTranslator(),
     val googleDirect: DesktopGoogleDirectTranslator = DesktopGoogleDirectTranslator(),
     val localOnnx: DesktopLocalOnnxTranslator = DesktopLocalOnnxTranslator(),
@@ -580,6 +606,11 @@ class DesktopTranslationRouter(
         val targetLanguage: TargetLanguage,
         val backend: DesktopTranslatorBackend,
         val convertChineseToTraditional: Boolean,
+        val ggufVariant: EmbeddedGgufModelVariant = EmbeddedGgufModelVariant.HY_MT3_1_8B_Q4_K_M,
+        val customGgufPath: String = "",
+        val ggufUseGpu: Boolean = true,
+        val ct2PreferredMode: String = "auto",
+        val customCt2ModelDir: String = "",
         val localLlmEndpoint: String = LocalLlmServiceDetector.OLLAMA_CHAT_URL,
         val localLlmModel: String = "",
         val apiEndpoint: String = "",
@@ -631,6 +662,33 @@ class DesktopTranslationRouter(
         val slHint = computeGoogleSourceHint(cleanText, req.sourceLanguage, targetBase)
 
         return when (req.backend) {
+            DesktopTranslatorBackend.EMBEDDED_GGUF -> {
+                val out = embeddedGguf.translate(
+                    text = cleanText,
+                    sourceLanguage = req.sourceLanguage,
+                    targetLanguage = req.targetLanguage,
+                    variant = req.ggufVariant,
+                    useGpu = req.ggufUseGpu,
+                    numThreads = req.numThreads,
+                    customGgufPath = req.customGgufPath,
+                    convertChineseToTraditional = req.convertChineseToTraditional,
+                    isInterim = req.isInterim
+                )
+                postProcessZhTw(out, req)
+            }
+            DesktopTranslatorBackend.CTRANSLATE2 -> {
+                val out = ctranslate2.translate(
+                    text = cleanText,
+                    sourceLanguage = req.sourceLanguage,
+                    targetLanguage = req.targetLanguage,
+                    preferredMode = req.ct2PreferredMode,
+                    customModelDir = req.customCt2ModelDir,
+                    convertChineseToTraditional = req.convertChineseToTraditional,
+                    isInterim = req.isInterim,
+                    numThreads = req.numThreads
+                )
+                postProcessZhTw(out, req)
+            }
             DesktopTranslatorBackend.MARIAN_MT -> {
                 try {
                     val out = marianTranslator.translate(
@@ -735,7 +793,44 @@ class DesktopTranslationRouter(
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (googleErr: Throwable) {
-                    // Seamless automatic local fallback: MarianMT first (fastest), then NLLB/M2M100, then Local LLM
+                    // Seamless automatic local fallback: CTranslate2 -> Embedded GGUF (final only) -> MarianMT -> NLLB/M2M100 -> Local LLM
+                    if (ctranslate2.hasAnyInstalledPack) {
+                        runCatching {
+                            val ctOut = ctranslate2.translate(
+                                text = cleanText,
+                                sourceLanguage = req.sourceLanguage,
+                                targetLanguage = req.targetLanguage,
+                                preferredMode = req.ct2PreferredMode,
+                                customModelDir = req.customCt2ModelDir,
+                                convertChineseToTraditional = req.convertChineseToTraditional,
+                                isInterim = req.isInterim,
+                                numThreads = req.numThreads
+                            )
+                            return postProcessZhTw(
+                                ctOut.copy(usedBackendLabel = "${ctOut.usedBackendLabel}（離線備援）"),
+                                req
+                            )
+                        }
+                    }
+                    if (!req.isInterim && req.ggufVariant.isDownloaded(customPath = req.customGgufPath)) {
+                        runCatching {
+                            val gOut = embeddedGguf.translate(
+                                text = cleanText,
+                                sourceLanguage = req.sourceLanguage,
+                                targetLanguage = req.targetLanguage,
+                                variant = req.ggufVariant,
+                                useGpu = req.ggufUseGpu,
+                                numThreads = req.numThreads,
+                                customGgufPath = req.customGgufPath,
+                                convertChineseToTraditional = req.convertChineseToTraditional,
+                                isInterim = false
+                            )
+                            return postProcessZhTw(
+                                gOut.copy(usedBackendLabel = "${gOut.usedBackendLabel}（離線備援）"),
+                                req
+                            )
+                        }
+                    }
                     if (marianTranslator.hasAnyInstalledPack) {
                         runCatching {
                             val mOut = marianTranslator.translate(
@@ -883,9 +978,11 @@ class DesktopTranslationRouter(
     }
 
     override fun close() {
-        appleOffline.close()
-        marianTranslator.close()
-        localOnnx.close()
+        runCatching { embeddedGguf.close() }
+        runCatching { ctranslate2.close() }
+        runCatching { appleOffline.close() }
+        runCatching { marianTranslator.close() }
+        runCatching { localOnnx.close() }
     }
 
     companion object {

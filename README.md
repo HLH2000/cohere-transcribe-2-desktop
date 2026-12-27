@@ -2,14 +2,14 @@
 
 # Cohere Transcribe 2.0
 
-[![Desktop Release](https://img.shields.io/badge/Desktop-v1.4.0-2563EB?style=flat-square)](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.4.0)
+[![Desktop Release](https://img.shields.io/badge/Desktop-v2.0.0-2563EB?style=flat-square)](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v2.0.0)
 [![iOS & iPadOS Release](https://img.shields.io/badge/iOS_%2F_iPadOS-v1.3.0--ios-0EA5E9?style=flat-square)](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.3.0-ios)
 [![Android Source](https://img.shields.io/badge/Android-1.10.0_(Build_from_Source)-16A34A?style=flat-square)](#android)
 [![UI Languages](https://img.shields.io/badge/UI_Languages-5_+_Auto-7C3AED?style=flat-square)](#multi-language-ui--ux-highlights)
 
-Cross-platform, **local-first real-time speech recognition and bilingual subtitle translation** powered by **Cohere Transcribe 2.0 (ONNX Runtime)**, **Silero VAD v5**, **MarianMT** offline neural machine translation, and optional **Qwen3.5** on-device LLMs.
+Cross-platform, **local-first real-time speech recognition and bilingual subtitle translation** powered by **Cohere Transcribe 2.0 (ONNX Runtime)**, **Silero VAD v5**, **zero-Ollama built-in GPU GGUF translation (`Hy-MT3 1.8B` / `TranslateGemma 4B`)**, and **zero-Python native C++ `CTranslate2` (`M2M100-418M` / `OPUS-MT-tc-big`)**.
 
-Works across **Windows x64** (with **AMD / NVIDIA / Intel GPU acceleration**), **macOS (Apple Silicon arm64)**, **Android (arm64-v8a)**, and **iOS / iPadOS 18+** — capturing **system-wide audio**, **live microphone input**, or **local video/audio files**.
+Works across **Windows x64** (with **NVIDIA / AMD / Intel Vulkan & WebGPU acceleration**), **macOS (Apple Silicon arm64)** (**Metal & CoreML**), **Android (arm64-v8a)**, and **iOS / iPadOS 18+** — capturing **system-wide audio**, **live microphone input**, or **local video/audio files**.
 
 ---
 
@@ -19,13 +19,14 @@ Works across **Windows x64** (with **AMD / NVIDIA / Intel GPU acceleration**), *
 flowchart LR
     A["Audio Source (System Audio / Mic / Video & Audio File)"] --> B["Silero VAD v5 (Low-Latency Speech Chunking)"]
     B --> C["Cohere Transcribe 2.0 (ONNX Runtime: Nano 450M / Full 2.1B)"]
-    C --> D["Translation Engine (MarianMT Primary / Qwen3.5 / Hybrid / Apple Offline / API)"]
+    C --> D["Translation Engine (Hy-MT3 1.8B / TranslateGemma 4B / Native CTranslate2 / Google Direct)"]
     D --> E["OpenCC Post-Processing (Traditional Chinese Conversion + Kanji Protection)"]
     E --> F["Outputs (Floating Overlay / PiP Captions / Live Feed / SRT & TXT Export)"]
 ```
 
-- **Privacy-first**: Speech recognition, VAD chunking, MarianMT translation, and optional Qwen3.5 GGUF inference run completely on-device without uploading audio.
-- **Shared core**: Kotlin Multiplatform-style shared logic in `cohere-asr-core/` drives Android and Desktop, while iOS/iPadOS runs a native Swift + Objective-C++ `OrtBridge` + `llama.cpp` (Metal GPU) stack.
+- **Privacy-first & zero external tools**: Desktop `v2.0.0` embeds both **`llama-server` (`b13729`, Vulkan/Metal)** and **native C++ `cohere-ct2-worker` (`CTranslate2 v4.9.5` + `SentencePiece v0.2.0`)** — no Ollama, no Python, no CUDA Toolkit required.
+- **Automatic RAM/VRAM lifecycle**: Never eagerly loads unused translators at startup, keeps only one translator resident at a time, automatically unloads idle models (default 3 min translator / 6 min ASR with transparent auto-reload), and provides a 1-click **Release Memory** button.
+- **Shared core**: Kotlin shared logic in `cohere-asr-core/` drives Android and Desktop, while iOS/iPadOS runs a native Swift + Objective-C++ `OrtBridge` + `llama.cpp` (Metal GPU) stack.
 
 ---
 
@@ -33,8 +34,8 @@ flowchart LR
 
 | Platform | Version | Artifact / Distribution | Minimum Requirement |
 | --- | --- | --- | --- |
-| **Windows (x64)** | `v1.4.0` | [CohereTranscribe2-1.4.0.msi](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.4.0) · [Portable ZIP](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.4.0) | Windows 10/11 x64 (DX12 GPU optional) |
-| **macOS (Apple Silicon)** | `v1.4.0` | [CohereTranscribe2-macOS-arm64.dmg](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.4.0) | macOS 13+ (`arm64` M1/M2/M3/M4) |
+| **Windows (x64)** | `v2.0.0` | [CohereTranscribe2-2.0.0.msi](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v2.0.0) · [Portable ZIP](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v2.0.0) | Windows 10/11 x64 (Vulkan / DX12 GPU optional) |
+| **macOS (Apple Silicon)** | `v2.0.0` | [CohereTranscribe2-macOS-arm64.dmg](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v2.0.0) | macOS 13+ (`arm64` M1/M2/M3/M4) |
 | **iOS / iPadOS** | `v1.3.0-ios` | [Full IPA (with Extension)](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.3.0-ios) · [SingleApp-NoExt IPA](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.3.0-ios) · [Xcode Source ZIP](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.3.0-ios) | iOS 18+ / iPadOS 18+ (`arm64`) |
 | **Android** | `1.10.0` (`versionCode 12`) | **Build from source** (`./gradlew :app:assembleRelease`) — see [Android Build Guide](#android) | Android 9+ (`minSdk 28`, `arm64-v8a`, 16 KB page aligned) |
 
@@ -44,19 +45,36 @@ Each GitHub Release also includes `SHA256SUMS.txt` for integrity verification.
 
 ---
 
+## Desktop `v2.0.0` Highlights (Zero-Ollama GPU MT & Simplified 3-Tab UI)
+
+- **Zero-Ollama Built-in GPU Translation (`llama-server b13729`)**:
+  - **Windows Vulkan** (`ggml-vulkan.dll`): runs natively on **NVIDIA RTX/GTX**, **AMD Radeon**, and **Intel Arc / Iris Xe / UHD** with **zero CUDA Toolkit or cuDNN install**.
+  - **macOS Metal**: native Apple Silicon acceleration with automatic CPU fallback.
+  - **`Hy-MT3 1.8B`** (`Q4_K_M` ~1.26 GiB default / `Q8_0` ~1.78 GiB, 102 languages) and **`TranslateGemma 4B`** (`Q4_K_M` ~2.32 GiB, 55 languages, exact Gemma 3 translation prompt format), plus custom local `.gguf` import.
+- **Zero-Python Native C++ `CTranslate2` (`cohere-ct2-worker`)**:
+  - Compiled directly with `CTranslate2 v4.9.5` + `SentencePiece v0.2.0` (**0 MB VRAM**).
+  - **`M2M100-418M INT8`** (~473 MiB, 15 languages in one pack) + **16 curated `OPUS-MT-tc-big` / `OPUS-MT`** bilingual packs with automatic English-pivot routing and custom CT2 folder import.
+- **Automatic Memory & VRAM Governor**:
+  - Switching engines immediately unloads/kills all other translator subprocesses/sessions.
+  - Idle watchdog frees translator RAM/VRAM after 3 min (configurable: 1 / 3 / 5 / 10 min / Off) and speech ASR after ~2× timeout, transparently reloading ASR on next Start Live / Media Transcribe.
+  - 1-click **Release Memory** button in both the sidebar and Settings.
+- **Streamlined 3-Tab Settings UI**:
+  - Replaces the old long single-scroll wall with **`Core Models`**, **`Subtitles & Audio`**, and **`Advanced & Legacy`**.
+  - Single **`Auto GPU` / `CPU Only`** toggle in `Core Models`; CUDA 12/13, OpenVINO 1.9.0, external Ollama/LM Studio, custom API, and legacy ONNX engines live cleanly in `Advanced & Legacy`.
+
+---
+
 ## PC GPU Acceleration (AMD / NVIDIA / Intel)
 
-Desktop `v1.4.0` brings **ONNX Runtime 1.32.0 Plugin Execution Provider** GPU acceleration to Windows x64 — with automatic DXGI hardware detection, multi-GPU adapter selection, and automatic fallback to CPU if a driver or plugin is unavailable.
+Desktop `v2.0.0` combines **Vulkan / Metal (`llama-server`)** for translation and **ONNX Runtime 1.32.0 Plugin Execution Providers** for speech recognition — with automatic DXGI hardware detection, multi-GPU adapter selection, and automatic CPU fallback.
 
-| Backend | Supported GPUs | Setup | Best Speech Model | Notes |
+| Backend | Supported GPUs | Setup | Best Model | Notes |
 | --- | --- | --- | --- | --- |
+| **Vulkan / Metal (`llama-server`)** *(Built-in)* | **NVIDIA RTX/GTX**, **AMD Radeon**, **Intel Arc**, **Apple Silicon** | **Zero setup** (bundled) | **Hy-MT3 1.8B Q4_K_M** or **TranslateGemma 4B** | Translation GPU acceleration without Ollama or CUDA Toolkit. |
 | **WebGPU (DirectX 12)** *(Built-in)* | **AMD Radeon**, **NVIDIA GeForce / RTX**, **Intel Arc / Iris Xe / UHD** | **Zero setup** (bundled in MSI & Portable ZIP) | **Nano 450M FP32 (GPU)** (~1.84 GB) | Uses Dawn over DirectX 12; FP32 avoids INT8 CPU fallback. |
-| **Intel OpenVINO™ GPU / NPU** | **Intel Arc / Iris Xe / UHD** & **Core Ultra NPU** | **1-click download** in Settings (~124 MB, self-contained) | **Nano 450M INT8** or **FP32** | Bundles OpenVINO runtime — no separate SDK install required. |
-| **NVIDIA CUDA 13 / 12 Plugin EP** | **NVIDIA RTX / GTX** discrete GPUs | **1-click download** in Settings (~146 MB / ~292 MB) + system CUDA Toolkit & cuDNN 9 | **Nano 450M FP32 (GPU)** or **INT8** | Peak NVIDIA throughput; falls back to `enable_cudnn=0` or WebGPU/CPU if needed. |
-| **Auto GPU (`gpu_auto`)** | All supported GPUs | Automatic | Matches detected GPU | Picks CUDA (if installed + NVIDIA), OpenVINO (if installed + Intel), or WebGPU. |
+| **Intel OpenVINO™ GPU / NPU** | **Intel Arc / Iris Xe / UHD** & **Core Ultra NPU** | **1-click download** in `Advanced & Legacy` (~124 MB) | **Nano 450M INT8** or **FP32** | Self-contained OpenVINO runtime. |
+| **NVIDIA CUDA 13 / 12 Plugin EP** | **NVIDIA RTX / GTX** discrete GPUs | **1-click download** in `Advanced & Legacy` + system CUDA Toolkit & cuDNN 9 | **Nano 450M FP32 (GPU)** or **INT8** | Peak NVIDIA ASR throughput; safely falls back to WebGPU/CPU if unavailable. |
 | **Apple CoreML** | Apple Silicon M-series (ANE / GPU) | Built-in on macOS | Nano 450M INT8 | macOS only. |
-
-> **Multi-GPU systems**: Use **Preferred GPU** in **Models & Settings** to pick a specific discrete GPU (for example, choosing AMD Radeon or NVIDIA RTX over an integrated GPU), then click **Apply & Reload Model**.
 
 ---
 
@@ -72,29 +90,19 @@ All four platforms ship with **instant live interface language switching** (no r
   - All others → **English**
 - **Manual overrides**: **繁體中文 (台灣)** (`zh-TW`), **English** (`en`), **日本語** (`ja`), **한국어** (`ko`), **简体中文** (`zh-CN`).
 
-### UX Improvements in `v1.4.0` / `v1.3.0` / `1.10.0` / `v1.3.0-ios`
-- **Quick-Start setup cards** on the main screen guide you straight to downloading/loading a speech model or MarianMT pack when missing.
-- **Instant language switcher** in the top app bar / toolbar AND in Settings, immediately updating tabs, notices, and iOS PiP subtitle placeholders.
-- **History & Export polish**: keyword search, input-mode filter chips, **Clear All** confirmation dialog, per-item copy confirmation (`✓`), and `.srt` / `.txt` bilingual export.
-- **Live Feed polish**: one-tap **Clear Feed** button, copy-bilingual feedback badges, and auto-dismissing status banners.
-- **Desktop Floating Overlay**: width presets (`Compact` / `Wide` / `Ultra Wide`), persisted drag position across sessions, and a one-click **Reset Position** button.
-- **iOS/iPadOS Ergonomics**: interactive **Swap Languages** button, slim-wide PiP subtitle presets, and direct in-app downloads for both **MarianMT** and **Qwen3.5 GGUF** models.
-
-> LLM translation system prompts remain untouched regardless of UI language to preserve translation accuracy.
+> LLM translation prompts remain untouched regardless of UI language to preserve translation accuracy.
 
 ---
 
 ## Translation Engines
 
-| Engine | Speed | Offline | Compute / Battery | Notes |
+| Engine | Speed | Offline | Compute / VRAM | Notes |
 | --- | --- | --- | --- | --- |
-| **MarianMT / Bergamot (Primary Recommended)** | Ultra-fast | Yes | Very Low | 6-layer neural MT with direct pairs and English-pivot routing (`MUL→EN→ZH`, `JA→EN→ZH`, `KO→EN→ZH`) + OpenCC Traditional Chinese conversion. |
-| **Qwen3.5 0.8B / 2B (On-Device LLM)** | Moderate–Slow | Yes | **Heavy compute, RAM & battery** | High translation accuracy and natural phrasing. Available via **direct in-app download** on iOS/iPadOS (`llama.cpp` + Metal GPU, `0.8B` ~508 MB / `2B` ~1.19 GB) and local GGUF / Ollama / llama.cpp backends on Desktop & Android. |
-| **Hybrid (Google Direct + Offline Fallback)** | Fast | Fallback | Very Low | Low-latency online translation with automatic fallback to MarianMT / Apple Native Offline (iOS 18+) when offline. |
-| **Apple Native Offline (`iOS 18+`)** | Fast | Yes | Low | Uses Apple's system `Translation` framework on-device. |
-| **Custom OpenAI / Ollama / LM Studio API** | Depends on host | Optional | Host-dependent | Point to any OpenAI-compatible local or remote endpoint. |
-
-> **Recommendation**: Use **MarianMT** for continuous live captions and battery efficiency. Switch to **Qwen3.5** when you prioritize natural, context-aware accuracy and have sufficient RAM/power headroom.
+| **Hy-MT3 1.8B (Built-in GGUF)** *(Default)* | Very Fast (GPU) | Yes | Low–Moderate (~1.3–1.9 GB) | Zero-Ollama built-in `llama-server` (Vulkan/Metal). 102 languages + OpenCC Taiwan Traditional Chinese conversion. |
+| **TranslateGemma 4B (Built-in GGUF)** | Fast (GPU) | Yes | Moderate (~2.4–3.5 GB) | Google's 55-language translation specialist with exact Gemma 3 prompt format; great on 6–10 GB+ GPUs. |
+| **CTranslate2 (`M2M100-418M` / `OPUS-MT-tc-big`)** | Ultra-fast (CPU) | Yes | **0 MB VRAM** | Native C++ `cohere-ct2-worker` (zero Python). Single 15-lang pack or 16 fast bilingual packs with English pivot. |
+| **Google Direct (+ Offline Fallback)** | Fast | Fallback | **0 MB** | Online translation that seamlessly falls back to downloaded offline engines if unavailable. |
+| **Legacy / External (`Advanced & Legacy`)** | Varies | Optional | Varies | External Ollama / LM Studio (with `think: false` & `max_tokens` guard), Custom OpenAI API, MarianMT ONNX, NLLB ONNX, Apple Offline (macOS). |
 
 ### Speech Recognition Models (Cohere Transcribe 2.0 ONNX)
 | Variant | Size | Recommended Hardware |
@@ -107,17 +115,17 @@ All four platforms ship with **instant live interface language switching** (no r
 
 ## Installation Guide
 
-### Windows (`v1.4.0`)
-1. Download `CohereTranscribe2-1.4.0.msi` (installer) or `CohereTranscribe2-Windows-x64-Portable.zip` (no install) from [Release v1.4.0](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.4.0).
+### Windows (`v2.0.0`)
+1. Download `CohereTranscribe2-2.0.0.msi` (installer) or `CohereTranscribe2-Windows-x64-Portable.zip` (no install) from [Release v2.0.0](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v2.0.0).
 2. Because binaries are unsigned, Windows SmartScreen may show *"Windows protected your PC"* — click **More info** → **Run anyway**.
 3. System-wide audio capture uses **WASAPI Loopback** (no extra virtual audio cable required).
-4. In **Models & Settings**:
-   - **Zero-setup GPU acceleration (AMD / NVIDIA / Intel)**: select **Auto GPU** or **WebGPU Universal GPU**, and download **Cohere Transcribe 2.0 Nano (450M FP32 • GPU Recommended)**.
-   - **Intel Arc / Iris Xe / UHD**: optionally download **Intel OpenVINO 1.9.0** directly inside Settings.
-   - **NVIDIA RTX / GTX (CUDA Toolkit installed)**: optionally download **CUDA 13 / 12 Plugin EP** directly inside Settings.
+4. In **Models & Settings → Core Models**:
+   - Leave **Auto GPU** enabled (works out-of-the-box on NVIDIA / AMD / Intel via Vulkan & WebGPU).
+   - Pick **Hy-MT3 1.8B** (fast GPU recommended), **TranslateGemma 4B**, or **CTranslate2 (`M2M100-418M` / `OPUS-MT-tc-big`)** and click **Download**.
+   - Optional: Open **Advanced & Legacy** only if you need OpenVINO 1.9.0, CUDA 12/13 Plugin EP, external Ollama/LM Studio, or custom APIs.
 
-### macOS (`v1.4.0`, Apple Silicon `arm64`)
-1. Download `CohereTranscribe2-macOS-arm64.dmg` from [Release v1.4.0](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.4.0) and drag **CohereTranscribe2.app** into `/Applications`.
+### macOS (`v2.0.0`, Apple Silicon `arm64`)
+1. Download `CohereTranscribe2-macOS-arm64.dmg` from [Release v2.0.0](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v2.0.0) and drag **CohereTranscribe2.app** into `/Applications`.
 2. Remove the Gatekeeper quarantine flag (required for ad-hoc signed builds):
    ```bash
    xattr -cr /Applications/CohereTranscribe2.app

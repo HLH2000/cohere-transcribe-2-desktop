@@ -2,14 +2,14 @@
 
 # Cohere Transcribe 2.0
 
-[![桌面版 Release](https://img.shields.io/badge/Desktop-v1.4.0-2563EB?style=flat-square)](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.4.0)
+[![桌面版 Release](https://img.shields.io/badge/Desktop-v2.0.0-2563EB?style=flat-square)](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v2.0.0)
 [![iOS 與 iPadOS Release](https://img.shields.io/badge/iOS_%2F_iPadOS-v1.3.0--ios-0EA5E9?style=flat-square)](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.3.0-ios)
 [![Android 原始碼建置](https://img.shields.io/badge/Android-1.10.0_(原始碼建置)-16A34A?style=flat-square)](#android)
 [![介面語系](https://img.shields.io/badge/介面語言-5_國語言_+_自動-7C3AED?style=flat-square)](#多國語言介面與體驗優化)
 
-跨平台、**本機優先的即時語音辨識與雙語字幕翻譯工具**，核心採用 **Cohere Transcribe 2.0 (ONNX Runtime)**、**Silero VAD v5**、**MarianMT** 離線神經翻譯（主力推薦），並支援選用 **Qwen3.5** 本機離線 LLM。
+跨平台、**本機優先的即時語音辨識與雙語字幕翻譯工具**，桌面版 `v2.0.0` 核心採用 **Cohere Transcribe 2.0 (ONNX Runtime)**、**Silero VAD v5**、**免裝 Ollama 內建 GPU 翻譯引擎（`Hy-MT3 1.8B` / `TranslateGemma 4B`）**，以及 **免裝 Python 原生 C++ `CTranslate2`（`M2M100-418M` / `OPUS-MT-tc-big`）**。
 
-完整涵蓋 **Windows x64**（支援 **AMD / NVIDIA / Intel 顯卡加速**）、**macOS (Apple Silicon arm64)**、**Android (arm64-v8a)** 與 **iOS / iPadOS 18+**，支援**全系統音訊擷取**、**麥克風即時收音**與**影片／音檔離線轉錄**。
+完整涵蓋 **Windows x64**（支援 **NVIDIA / AMD / Intel Vulkan 與 WebGPU 加速**）、**macOS (Apple Silicon arm64)**（**Metal 與 CoreML**）、**Android (arm64-v8a)** 與 **iOS / iPadOS 18+**，支援**全系統音訊擷取**、**麥克風即時收音**與**影片／音檔離線轉錄**。
 
 ---
 
@@ -19,12 +19,13 @@
 flowchart LR
     A["音訊來源 (系統音訊 / 麥克風 / 影片與音檔)"] --> B["Silero VAD v5 (低延遲人聲切片)"]
     B --> C["Cohere Transcribe 2.0 (ONNX Runtime: Nano 450M / Full 2.1B)"]
-    C --> D["翻譯引擎 (MarianMT 主力 / Qwen3.5 / 混合直譯 / Apple 離線 / API)"]
+    C --> D["翻譯引擎 (Hy-MT3 1.8B / TranslateGemma 4B / 原生 CTranslate2 / Google 直譯)"]
     D --> E["OpenCC 後處理 (台灣繁中轉換與日文漢字保護)"]
     E --> F["輸出介面 (懸浮字幕 / PiP 子母畫面 / 即時動態 / SRT 與 TXT 匯出)"]
 ```
 
-- **隱私優先**：語音辨識、VAD 切片、MarianMT 翻譯與 Qwen3.5 GGUF 推論皆可在裝置本機離線完成，不會上傳音訊。
+- **隱私優先、免裝外部工具**：桌面版 `v2.0.0` 直接內建 **`llama-server`（`b13729`，Vulkan / Metal）** 與 **原生 C++ `cohere-ct2-worker`（`CTranslate2 v4.9.5` + `SentencePiece v0.2.0`）**，免裝 Ollama、免裝 Python、免裝 CUDA Toolkit 即可運行。
+- **自動記憶體／顯存卸載**：啟動時不預先載入閒置翻譯模型；切換引擎時立即卸載其他翻譯程序；閒置逾時（預設翻譯 3 分鐘、語音 6 分鐘，下次開始自動重載）自動釋放 RAM / VRAM，並提供一鍵**立即釋放記憶體**按鈕。
 - **跨平台核心共用**：Android 與 Desktop 共用 `cohere-asr-core/` 核心邏輯；iOS / iPadOS 則採用原生 Swift + Objective-C++ `OrtBridge` 與 `llama.cpp`（支援 Metal GPU）。
 
 ---
@@ -33,8 +34,8 @@ flowchart LR
 
 | 平台 | 版本 | 下載方式／檔案 | 最低系統需求 |
 | --- | --- | --- | --- |
-| **Windows (x64)** | `v1.4.0` | [CohereTranscribe2-1.4.0.msi](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.4.0) · [免安裝 Portable ZIP](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.4.0) | Windows 10/11 x64（支援 DX12 顯卡加速） |
-| **macOS (Apple Silicon)** | `v1.4.0` | [CohereTranscribe2-macOS-arm64.dmg](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.4.0) | macOS 13+（`arm64` M1/M2/M3/M4） |
+| **Windows (x64)** | `v2.0.0` | [CohereTranscribe2-2.0.0.msi](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v2.0.0) · [免安裝 Portable ZIP](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v2.0.0) | Windows 10/11 x64（支援 Vulkan / DX12 顯卡加速） |
+| **macOS (Apple Silicon)** | `v2.0.0` | [CohereTranscribe2-macOS-arm64.dmg](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v2.0.0) | macOS 13+（`arm64` M1/M2/M3/M4） |
 | **iOS / iPadOS** | `v1.3.0-ios` | [完整版 IPA（含 Extension）](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.3.0-ios) · [單包相容版 SingleApp-NoExt IPA](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.3.0-ios) · [Xcode 原始碼包](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.3.0-ios) | iOS 18+ / iPadOS 18+（`arm64`） |
 | **Android** | `1.10.0`（`versionCode 12`） | **由原始碼自行建置**（`./gradlew :app:assembleRelease`）— 詳見 [Android 建置與安裝](#android) | Android 9+（`minSdk 28`、`arm64-v8a`、16 KB 對齊） |
 
@@ -44,19 +45,35 @@ flowchart LR
 
 ---
 
+## 桌面版 `v2.0.0` 重點更新（免 Ollama GPU 翻譯與精簡三頁設定）
+
+- **免裝 Ollama 內建 GPU 翻譯引擎（`llama-server b13729`）**：
+  - **Windows Vulkan**（`ggml-vulkan.dll`）：原生支援 **NVIDIA RTX/GTX**、**AMD Radeon** 與 **Intel Arc / Iris Xe / UHD**，**完全免裝 CUDA Toolkit 與 cuDNN**。
+  - **macOS Metal**：原生支援 Apple Silicon 加速並可自動回退 CPU。
+  - 內建支援 **`Hy-MT3 1.8B`**（`Q4_K_M` 約 1.26 GiB 推薦預設 / `Q8_0` 約 1.78 GiB，102 語）與 **`TranslateGemma 4B`**（`Q4_K_M` 約 2.32 GiB，55 語原生 Gemma 3 提示格式），另支援匯入本機自訂 `.gguf`。
+- **免裝 Python 原生 C++ `CTranslate2`（`cohere-ct2-worker`）**：
+  - 以 `CTranslate2 v4.9.5` + `SentencePiece v0.2.0` 原生編譯（**0 MB 顯存佔用**）。
+  - 提供 **`M2M100-418M INT8`**（約 473 MiB，單包 15 語互譯）與 **16 組精選 `OPUS-MT-tc-big` / `OPUS-MT` 雙語包**（支援英文樞紐自動轉譯與自訂 CT2 資料夾）。
+- **自動記憶體與顯存生命週期管理**：
+  - 切換翻譯引擎時立即終止並卸載其他翻譯程序，避免記憶體／顯存疊加。
+  - 閒置自動卸載（預設翻譯 3 分鐘、語音模型約 2 倍時間，可在設定頁調整為 1 / 3 / 5 / 10 分鐘或關閉）；側邊欄與設定頁皆提供一鍵**立即釋放記憶體**按鈕。
+- **全新精簡三頁設定介面**：
+  - 將原本冗長的單頁設定重構為 **`核心模型`**、**`字幕與語音`**、**`進階與相容`** 三個清晰分頁。
+  - `核心模型` 提供單一 **`自動 GPU 加速` / `僅 CPU`** 切換；CUDA 12/13、OpenVINO 1.9.0、外部 Ollama / LM Studio、自訂 API 與舊版 ONNX 引擎皆整齊收納至 `進階與相容`。
+
+---
+
 ## PC 顯卡硬體加速（AMD / NVIDIA / Intel）
 
-桌面版 `v1.4.0` 導入 **ONNX Runtime 1.32.0 Plugin Execution Provider** 架構，Windows x64 版支援 **DXGI 自動顯卡偵測**、**多顯卡指定切換**，以及失敗自動回退 CPU：
+桌面版 `v2.0.0` 結合 **Vulkan / Metal（`llama-server`）翻譯加速** 與 **ONNX Runtime 1.32.0 Plugin Execution Provider 語音辨識加速**，支援 DXGI 自動顯卡偵測、多顯卡指定切換，以及失敗自動回退 CPU：
 
-| 加速後端 | 支援顯卡 | 安裝方式 | 推薦語音模型 | 說明 |
+| 加速後端 | 支援顯卡 | 安裝方式 | 推薦模型 | 說明 |
 | --- | --- | --- | --- | --- |
+| **Vulkan / Metal（`llama-server`）**（內建） | **NVIDIA RTX/GTX**、**AMD Radeon**、**Intel Arc**、**Apple Silicon** | **隨版內建免設定** | **Hy-MT3 1.8B Q4_K_M** 或 **TranslateGemma 4B** | 免裝 Ollama、免裝 CUDA Toolkit 即可用顯卡加速翻譯。 |
 | **WebGPU (DirectX 12)**（內建） | **AMD Radeon**、**NVIDIA GeForce / RTX**、**Intel Arc / Iris Xe / UHD** | **隨版內建免設定**（MSI / Portable ZIP） | **Nano 450M FP32 (GPU)**（約 1.84 GB） | 透過 Dawn + DirectX 12 加速；FP32 可避免 INT8 部分算子回退 CPU。 |
-| **Intel OpenVINO™ GPU / NPU** | **Intel Arc / Iris Xe / UHD** 與 **Core Ultra NPU** | 設定頁**一鍵下載**（約 124 MB，內含完整執行庫） | **Nano 450M INT8** 或 **FP32** | 免另裝 OpenVINO SDK，同時支援 INT8 與 FP32。 |
-| **NVIDIA CUDA 13 / 12 Plugin EP** | **NVIDIA RTX / GTX** 獨立顯卡 | 設定頁**一鍵下載**（約 146 MB / 292 MB）+ 系統 CUDA Toolkit 與 cuDNN 9 | **Nano 450M FP32 (GPU)** 或 **INT8** | NVIDIA 最高效能路徑；若缺少 cuDNN 9 會自動嘗試 `enable_cudnn=0` 或回退 WebGPU/CPU。 |
-| **自動 GPU (`gpu_auto`)** | 全部支援顯卡 | 自動偵測 | 依顯卡自動對應 | 自動優先 CUDA（NVIDIA + 已安裝）→ OpenVINO（Intel + 已安裝）→ WebGPU。 |
+| **Intel OpenVINO™ GPU / NPU** | **Intel Arc / Iris Xe / UHD** 與 **Core Ultra NPU** | 於 `進階與相容` **一鍵下載**（約 124 MB） | **Nano 450M INT8** 或 **FP32** | 內含完整 OpenVINO 執行庫，同時支援 INT8 與 FP32。 |
+| **NVIDIA CUDA 13 / 12 Plugin EP** | **NVIDIA RTX / GTX** 獨立顯卡 | 於 `進階與相容` **一鍵下載** + 系統 CUDA Toolkit 與 cuDNN 9 | **Nano 450M FP32 (GPU)** 或 **INT8** | NVIDIA 語音辨識最高效能路徑；缺乏時自動回退 WebGPU / CPU。 |
 | **Apple CoreML** | Apple Silicon M 系列（ANE / GPU） | macOS 內建 | Nano 450M INT8 | 僅限 macOS。 |
-
-> **多顯卡電腦**：可在「模型與設定」的**指定顯卡**選單手動指定獨顯（例如 AMD Radeon 或 NVIDIA RTX），並按下**套用並重新載入目前模型**。
 
 ---
 
@@ -72,29 +89,19 @@ flowchart LR
   - 其餘語系 → **English**
 - **手動指定**：**繁體中文 (台灣)**（`zh-TW`）、**English**（`en`）、**日本語**（`ja`）、**한국어**（`ko`）、**简体中文**（`zh-CN`）。
 
-### `v1.4.0` / `v1.3.0` / `1.10.0` / `v1.3.0-ios` 體驗優化重點
-- **快速開始檢查卡**：主畫面偵測到尚未載入語音模型或尚未安裝 MarianMT 語言包時，直接提供一鍵前往設定的引導。
-- **即時語言切換器**：頂部工具列與設定頁皆可秒切介面語系，並同步更新 iOS 子母畫面（PiP）預設提示文字。
-- **紀錄與匯出升級**：支援關鍵字搜尋、輸入模式篩選標籤、**全部清空**確認對話框、逐筆複製成功提示（`✓`），以及 `.srt` / `.txt` 雙語字幕匯出。
-- **即時動態優化**：新增一鍵**清空字幕**按鈕、雙語複製回饋提示與自動淡出狀態橫幅。
-- **桌面版懸浮字幕視窗**：支援寬度預設切換（`精簡` / `加寬` / `超寬`）、自動記憶拖曳位置與一鍵**重置位置**。
-- **iOS / iPadOS 操作優化**：新增來源／目標語言**一鍵互換**按鈕、扁長低遮擋 PiP 字幕比例預設，以及 App 內**直接下載 MarianMT 與 Qwen3.5 GGUF 模型**。
-
-> 為確保翻譯品質穩定，LLM 翻譯系統提示詞（system prompt）維持固定，不隨介面語系改變。
+> 為確保翻譯品質穩定，LLM 翻譯系統提示詞維持固定，不隨介面語系改變。
 
 ---
 
 ## 翻譯引擎比較
 
-| 翻譯引擎 | 速度 | 離線運作 | 算力／耗電 | 說明 |
+| 翻譯引擎 | 速度 | 離線運作 | 算力／顯存 | 說明 |
 | --- | --- | --- | --- | --- |
-| **MarianMT / Bergamot（主力推薦）** | 極快 | 是 | 極低 | 6 層神經機器翻譯，支援直譯與英文樞紐轉譯（`MUL→EN→ZH`、`JA→EN→ZH`、`KO→EN→ZH`）並搭配 OpenCC 繁中轉換。 |
-| **Qwen3.5 0.8B / 2B（本機 LLM）** | 中等～偏慢 | 是 | **非常吃算力、記憶體與電量** | 語意最自然精準。iOS / iPadOS 提供**App 內直接下載**（`llama.cpp` + Metal GPU，`0.8B` 約 508 MB / `2B` 約 1.19 GB）；桌面與 Android 支援本機 GGUF / Ollama / llama.cpp。 |
-| **混合智慧直譯（Google + 離線備援）** | 快 | 斷線備援 | 極低 | 優先低延遲線上直譯，斷線自動回退至 MarianMT 或 Apple 原生離線翻譯（iOS 18+）。 |
-| **Apple 原生離線翻譯（`iOS 18+`）** | 快 | 是 | 低 | 呼叫系統內建 `Translation` 框架免網路翻譯。 |
-| **自訂 OpenAI / Ollama / LM Studio API** | 視主機而定 | 選用 | 視主機而定 | 支援任何相容 OpenAI 格式的本機或遠端端點。 |
-
-> **使用建議**：日常即時字幕與長時觀看請優先使用 **MarianMT**；若追求最高語意精準度且裝置記憶體與電力充足，再切換至 **Qwen3.5**。
+| **Hy-MT3 1.8B（內建 GGUF）**（預設推薦） | 極快（GPU） | 是 | 低～中（約 1.3–1.9 GB） | 免裝 Ollama 內建 `llama-server`（Vulkan / Metal），支援 102 語並搭配 OpenCC 台灣繁中轉換。 |
+| **TranslateGemma 4B（內建 GGUF）** | 快（GPU） | 是 | 中（約 2.4–3.5 GB） | Google 55 語專精翻譯模型，原生 Gemma 3 提示格式；適合 6–10 GB 以上顯存顯卡。 |
+| **CTranslate2（`M2M100-418M` / `OPUS-MT-tc-big`）** | 極快（CPU） | 是 | **0 MB 顯存** | 原生 C++ `cohere-ct2-worker`（免裝 Python），支援 15 語單包或 16 組雙語高速包與英文樞紐轉譯。 |
+| **Google 線上直譯（＋離線備援）** | 快 | 斷線備援 | **0 MB** | 線上快速翻譯，斷線或受限時自動回退至已下載的離線引擎。 |
+| **相容／外部引擎（`進階與相容`）** | 視主機而定 | 選用 | 視主機而定 | 外部 Ollama / LM Studio（已補齊 `think: false` 與 `max_tokens` 防護）、自訂 OpenAI API、舊版 MarianMT / NLLB ONNX、Apple 離線（macOS）。 |
 
 ### 語音辨識模型（Cohere Transcribe 2.0 ONNX）
 | 模型版本 | 檔案大小 | 建議裝置 |
@@ -107,17 +114,17 @@ flowchart LR
 
 ## 四大平台安裝教學
 
-### Windows（`v1.4.0`）
-1. 前往 [Release v1.4.0](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.4.0) 下載 `CohereTranscribe2-1.4.0.msi`（安裝版）或 `CohereTranscribe2-Windows-x64-Portable.zip`（免安裝版）。
+### Windows（`v2.0.0`）
+1. 前往 [Release v2.0.0](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v2.0.0) 下載 `CohereTranscribe2-2.0.0.msi`（安裝版）或 `CohereTranscribe2-Windows-x64-Portable.zip`（免安裝版）。
 2. 因未購買商業程式碼簽章，若 Windows SmartScreen 跳出「Windows 已保護您的電腦」，請點選**其他資訊** → **仍要執行**。
 3. 系統音訊擷取採用 **WASAPI Loopback**，免裝額外虛擬音效線材。
-4. 於「模型與設定」啟用顯卡加速：
-   - **免設定通用顯卡（AMD / NVIDIA / Intel）**：選擇**自動 GPU 加速**或 **WebGPU 通用顯卡**，並下載 **Nano 450M FP32（GPU 加速推薦）**。
-   - **Intel Arc / Iris Xe / UHD**：可一鍵下載內建完整執行庫的 **Intel OpenVINO™ 1.9.0** 插件。
-   - **NVIDIA RTX / GTX（已裝 CUDA Toolkit）**：可一鍵下載 **CUDA 13 / 12 Plugin EP** 取得最高效能。
+4. 於「模型與設定 → 核心模型」開始使用：
+   - 保持**自動 GPU 加速**開啟（NVIDIA / AMD / Intel 皆免裝 Ollama 或 CUDA Toolkit，直接走 Vulkan 與 WebGPU）。
+   - 選擇 **Hy-MT3 1.8B**（推薦）、**TranslateGemma 4B** 或 **CTranslate2（`M2M100-418M` / `OPUS-MT-tc-big`）** 並一鍵下載。
+   - 若需 OpenVINO 1.9.0、CUDA 12/13 Plugin EP、外部 Ollama / LM Studio 或自訂 API，請切換至**進階與相容**分頁。
 
-### macOS（`v1.4.0`，Apple Silicon `arm64`）
-1. 前往 [Release v1.4.0](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.4.0) 下載 `CohereTranscribe2-macOS-arm64.dmg`，開啟後將 **CohereTranscribe2.app** 拖入「應用程式」（`/Applications`）。
+### macOS（`v2.0.0`，Apple Silicon `arm64`）
+1. 前往 [Release v2.0.0](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v2.0.0) 下載 `CohereTranscribe2-macOS-arm64.dmg`，開啟後將 **CohereTranscribe2.app** 拖入「應用程式」（`/Applications`）。
 2. Ad-hoc 簽章版本請先於終端機解除 Gatekeeper 隔離屬性：
    ```bash
    xattr -cr /Applications/CohereTranscribe2.app

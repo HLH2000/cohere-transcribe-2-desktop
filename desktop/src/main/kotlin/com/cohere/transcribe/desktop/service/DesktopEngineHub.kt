@@ -33,7 +33,10 @@ import com.cohere.transcribe.desktop.model.ModeLatencyStats
 import com.cohere.transcribe.desktop.model.displayName
 import com.cohere.transcribe.desktop.platform.DesktopOs
 import com.cohere.transcribe.desktop.platform.DesktopPlatform
+import com.cohere.transcribe.desktop.translate.Ct2ModelPack
 import com.cohere.transcribe.desktop.translate.DesktopTranslationRouter
+import com.cohere.transcribe.desktop.translate.DesktopTranslatorBackend
+import com.cohere.transcribe.desktop.translate.EmbeddedGgufModelVariant
 import com.cohere.transcribe.desktop.translate.LocalMtEngineSnapshot
 import com.cohere.transcribe.desktop.translate.LocalOnnxTranslationEngine
 import com.cohere.transcribe.desktop.translate.LocalTranslationModelDownloadManager
@@ -46,10 +49,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -95,6 +100,13 @@ data class LiveOverlayState(
     val recentLines: List<LiveSubtitleLine> = emptyList()
 )
 
+data class DesktopMemorySnapshot(
+    val asrLoadedLabel: String = "",
+    val translatorLoadedLabel: String = "",
+    val heapUsedMb: Long = 0L,
+    val lastAutoUnloadNotice: String? = null
+)
+
 data class EngineSessionSnapshot(
     val activeVariant: DesktopModelVariant? = null,
     val activeProviderLabel: String = "",
@@ -138,14 +150,29 @@ class DesktopEngineHub(
     @Volatile
     private var vadModelFile: File? = null
 
+    @Volatile
+    private var lastAsrUsedMs: Long = 0L
+
+    @Volatile
+    private var lastTranslatorUsedMs: Long = 0L
+
     private val _engineSnapshot = MutableStateFlow(EngineSessionSnapshot())
     val engineSnapshot: StateFlow<EngineSessionSnapshot> = _engineSnapshot.asStateFlow()
+
+    private val _memorySnapshot = MutableStateFlow(DesktopMemorySnapshot())
+    val memorySnapshot: StateFlow<DesktopMemorySnapshot> = _memorySnapshot.asStateFlow()
 
     private val _detectedGpus = MutableStateFlow<List<DetectedGpuAdapter>>(emptyList())
     val detectedGpus: StateFlow<List<DetectedGpuAdapter>> = _detectedGpus.asStateFlow()
 
     private val _systemCudaInfo = MutableStateFlow(SystemCudaRuntimeInfo())
     val systemCudaInfo: StateFlow<SystemCudaRuntimeInfo> = _systemCudaInfo.asStateFlow()
+
+    val embeddedGguf
+        get() = translationRouter.embeddedGguf
+
+    val ctranslate2
+        get() = translationRouter.ctranslate2
 
     val localMtSnapshot: StateFlow<LocalMtEngineSnapshot>
         get() = translationRouter.localOnnx.snapshot
@@ -175,6 +202,182 @@ class DesktopEngineHub(
         bgIoScope.launch {
             refreshGpuHardwareInternal(force = false)
         }
+        bgIoScope.launch {
+            runIdleMemoryWatchdog()
+        }
+    }
+
+    private suspend fun runIdleMemoryWatchdog() {
+        while (bgIoScope.isActive) {
+            delay(15_000L)
+            val idleMins = prefs.autoUnloadIdleMinutes
+            if (idleMins > 0) {
+                val live = _liveOverlayState.value
+                val isActivelyCapturing = live.isRunning && !live.isPaused
+                if (!isActivelyCapturing) {
+                    val now = System.currentTimeMillis()
+                    val txIdleLimitMs = idleMins * 60_000L
+                    val asrIdleLimitMs = max(idleMins * 2, 5) * 60_000L
+
+                    val anyTxLoaded = hasAnyLoadedTranslator()
+                    val txRefMs = max(lastTranslatorUsedMs, max(embeddedGguf.lastUsedMs, ctranslate2.lastUsedMs))
+                    if (anyTxLoaded && txRefMs > 0L && now - txRefMs >= txIdleLimitMs) {
+                        unloadAllTranslators()
+                        val lang = _uiLanguage.value.resolve()
+                        refreshMemorySnapshot(
+                            notice = pickText(
+                                lang,
+                                "閒置 ${idleMins} 分鐘，已自動卸載翻譯模型釋放記憶體",
+                                "Auto-unloaded idle translator after ${idleMins}m",
+                                "${idleMins}分間アイドル状態のため翻訳モデルを自動解放しました",
+                                "${idleMins}분 유휴 상태로 번역 모델을 자동 해제했습니다",
+                                "闲置 ${idleMins} 分钟，已自动卸载翻译模型释放内存"
+                            )
+                        )
+                    }
+
+                    if (engine != null && lastAsrUsedMs > 0L && now - lastAsrUsedMs >= asrIdleLimitMs) {
+                        unloadModel()
+                        val lang = _uiLanguage.value.resolve()
+                        val asrMins = max(idleMins * 2, 5)
+                        refreshMemorySnapshot(
+                            notice = pickText(
+                                lang,
+                                "閒置 ${asrMins} 分鐘，已自動卸載語音模型釋放記憶體",
+                                "Auto-unloaded idle speech model after ${asrMins}m",
+                                "${asrMins}分間アイドル状態のため音声モデルを自動解放しました",
+                                "${asrMins}분 유휴 상태로 음성 모델을 자동 해제했습니다",
+                                "闲置 ${asrMins} 分钟，已自动卸载语音模型释放内存"
+                            )
+                        )
+                    }
+                }
+            }
+            refreshMemorySnapshot()
+        }
+    }
+
+    private fun hasAnyLoadedTranslator(): Boolean {
+        return embeddedGguf.isRunning ||
+            ctranslate2.isRunning ||
+            translationRouter.localOnnx.isLoaded ||
+            marianTranslator.hasLoadedSessions
+    }
+
+    private suspend fun unloadAllTranslators() {
+        runCatching { embeddedGguf.unload() }
+        runCatching { ctranslate2.unload() }
+        runCatching { translationRouter.localOnnx.unloadModel() }
+        runCatching { marianTranslator.unload() }
+        runCatching { translationRouter.appleOffline.close() }
+        lastTranslatorUsedMs = 0L
+    }
+
+    /**
+     * Switches translator backend cleanly while immediately unloading all inactive engines
+     * so RAM and VRAM never stack across Hy-MT3 / TranslateGemma / CTranslate2 / ONNX.
+     */
+    suspend fun selectTranslatorBackend(backend: DesktopTranslatorBackend) {
+        prefs.translatorBackend = backend
+        if (backend != DesktopTranslatorBackend.EMBEDDED_GGUF) {
+            runCatching { embeddedGguf.unload() }
+        }
+        if (backend != DesktopTranslatorBackend.CTRANSLATE2) {
+            runCatching { ctranslate2.unload() }
+        }
+        if (backend != DesktopTranslatorBackend.LOCAL_ONNX) {
+            runCatching { translationRouter.localOnnx.unloadModel() }
+        }
+        if (backend != DesktopTranslatorBackend.MARIAN_MT) {
+            runCatching { marianTranslator.unload() }
+        }
+        if (backend != DesktopTranslatorBackend.APPLE_OFFLINE) {
+            runCatching { translationRouter.appleOffline.close() }
+        }
+        refreshMemorySnapshot()
+    }
+
+    /**
+     * Selects a GGUF variant and immediately releases any other loaded translator/GGUF process.
+     */
+    suspend fun selectGgufVariant(variant: EmbeddedGgufModelVariant) {
+        val prev = prefs.selectedGgufModelVariant
+        prefs.selectedGgufModelVariant = variant
+        if (prev != variant || embeddedGguf.snapshot.value.activeVariant != variant) {
+            runCatching { embeddedGguf.unload() }
+        }
+        runCatching { ctranslate2.unload() }
+        runCatching { translationRouter.localOnnx.unloadModel() }
+        runCatching { marianTranslator.unload() }
+        refreshMemorySnapshot()
+    }
+
+    /**
+     * Manually releases all idle/loaded translation engines (and optionally the ASR engine if not capturing).
+     */
+    suspend fun releaseAllUnusedMemory(includeAsr: Boolean = true) {
+        unloadAllTranslators()
+        val liveActive = _liveOverlayState.value.isRunning && !_liveOverlayState.value.isPaused
+        if (includeAsr && !liveActive && engine != null) {
+            unloadModel()
+        }
+        runCatching { System.gc() }
+        val lang = _uiLanguage.value.resolve()
+        refreshMemorySnapshot(
+            notice = pickText(
+                lang,
+                "已立即釋放未使用的記憶體與顯存",
+                "Released unused RAM & VRAM",
+                "未使用のメモリと VRAM を解放しました",
+                "미사용 메모리 및 VRAM을 해제했습니다",
+                "已立即释放未使用的内存与显存"
+            )
+        )
+    }
+
+    fun refreshMemorySnapshot(notice: String? = _memorySnapshot.value.lastAutoUnloadNotice) {
+        val rt = Runtime.getRuntime()
+        val heapMb = ((rt.totalMemory() - rt.freeMemory()) / (1024L * 1024L)).coerceAtLeast(1L)
+        val asrLabel = _engineSnapshot.value.activeVariant?.let {
+            "${it.id} (${_engineSnapshot.value.activeProviderLabel.ifBlank { "ready" }})"
+        }.orEmpty()
+        val txLabel = when {
+            embeddedGguf.isRunning -> embeddedGguf.snapshot.value.activeBackendLabel
+            ctranslate2.isRunning -> ctranslate2.snapshot.value.loadedPack?.shortBadgeZh ?: "CTranslate2"
+            translationRouter.localOnnx.isLoaded -> translationRouter.localOnnx.snapshot.value.activeLabel
+            marianTranslator.hasLoadedSessions -> "MarianMT ONNX"
+            else -> ""
+        }
+        _memorySnapshot.value = DesktopMemorySnapshot(
+            asrLoadedLabel = asrLabel,
+            translatorLoadedLabel = txLabel,
+            heapUsedMb = heapMb,
+            lastAutoUnloadNotice = notice
+        )
+    }
+
+    suspend fun ensureAsrModelLoaded(): Result<CohereTranscribeEngine> {
+        engine?.let {
+            lastAsrUsedMs = System.currentTimeMillis()
+            return Result.success(it)
+        }
+        val pref = prefs.selectedModelVariant
+        if (!pref.isDownloaded(customDirOverride = prefs.customModelDir)) {
+            val lang = _uiLanguage.value.resolve()
+            return Result.failure(
+                IllegalStateException(
+                    pickText(
+                        lang,
+                        "請先至設定頁下載語音辨識模型",
+                        "Please download a speech recognition model in Settings first",
+                        "設定画面で音声認識モデルをダウンロードしてください",
+                        "설정에서 음성 인식 모델을 먼저 다운로드하세요",
+                        "请先至设置页下载语音识别模型"
+                    )
+                )
+            )
+        }
+        return loadModel(pref, prefs.executionProvider, prefs.numThreads).map { it.first }
     }
 
     fun refreshGpuHardware() {
@@ -591,6 +794,7 @@ class DesktopEngineHub(
             }
             val (newEngine, notice) = outcome
             engine = newEngine
+            lastAsrUsedMs = System.currentTimeMillis()
             prefs.selectedModelVariant = variant
             _engineSnapshot.value = EngineSessionSnapshot(
                 activeVariant = variant,
@@ -598,6 +802,7 @@ class DesktopEngineHub(
                 isLoading = false,
                 loadError = notice
             )
+            refreshMemorySnapshot()
             Result.success(outcome)
         } catch (t: Throwable) {
             _engineSnapshot.value = EngineSessionSnapshot(
@@ -606,6 +811,7 @@ class DesktopEngineHub(
                 isLoading = false,
                 loadError = t.message ?: "Model load failed"
             )
+            refreshMemorySnapshot()
             Result.failure(t)
         }
     }
@@ -614,8 +820,10 @@ class DesktopEngineHub(
         withContext(Dispatchers.IO) {
             engine?.close()
             engine = null
+            lastAsrUsedMs = 0L
         }
         _engineSnapshot.value = EngineSessionSnapshot()
+        refreshMemorySnapshot()
     }
 
     private fun buildSessionConfigForAttempt(
@@ -699,12 +907,15 @@ class DesktopEngineHub(
         )
         if (result.isSuccess) {
             prefs.selectedTranslationModelVariant = variant
+            lastTranslatorUsedMs = System.currentTimeMillis()
         }
+        refreshMemorySnapshot()
         return result
     }
 
     suspend fun unloadTranslationModel() {
         translationRouter.localOnnx.unloadModel()
+        refreshMemorySnapshot()
     }
 
     suspend fun translateText(
@@ -714,13 +925,18 @@ class DesktopEngineHub(
         isInterim: Boolean = false,
         bypassOnlineCooldown: Boolean = false
     ): TranslationOutput {
-        return translationRouter.translate(
+        val out = translationRouter.translate(
             DesktopTranslationRouter.RouteRequest(
                 text = text,
                 sourceLanguage = sourceLanguage,
                 targetLanguage = targetLanguage,
                 backend = prefs.translatorBackend,
                 convertChineseToTraditional = prefs.convertChineseToTraditional,
+                ggufVariant = prefs.selectedGgufModelVariant,
+                customGgufPath = prefs.customGgufModelPath,
+                ggufUseGpu = prefs.ggufUseGpu,
+                ct2PreferredMode = prefs.ct2PreferredMode,
+                customCt2ModelDir = prefs.customCt2ModelDir,
                 localLlmEndpoint = prefs.localLlmEndpoint,
                 localLlmModel = prefs.localLlmModel,
                 apiEndpoint = prefs.apiEndpoint,
@@ -731,6 +947,9 @@ class DesktopEngineHub(
                 numThreads = prefs.numThreads
             )
         )
+        lastTranslatorUsedMs = System.currentTimeMillis()
+        refreshMemorySnapshot()
+        return out
     }
 
     suspend fun transcribeOnly(
@@ -745,6 +964,7 @@ class DesktopEngineHub(
         isCancelled: (() -> Boolean)? = null
     ): AsrOnlyResult? {
         val currentEngine = engine ?: return null
+        lastAsrUsedMs = System.currentTimeMillis()
         val useRepGuard = prefs.enableRepetitionGuard
         val useSanitizer = prefs.enableTranscriptSanitizer
         val asrResult = withContext(Dispatchers.Default) {

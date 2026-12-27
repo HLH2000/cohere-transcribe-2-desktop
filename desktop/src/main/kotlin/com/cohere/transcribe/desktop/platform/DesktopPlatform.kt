@@ -57,9 +57,66 @@ object DesktopPlatform {
 
     fun modelsRootDir(): File = File(appDataDir, "models").apply { mkdirs() }
     fun translationModelsRootDir(): File = File(appDataDir, "translation-models").apply { mkdirs() }
+    fun ggufModelsRootDir(): File = File(appDataDir, "gguf-models").apply { mkdirs() }
+    fun ct2ModelsRootDir(): File = File(appDataDir, "ct2-models").apply { mkdirs() }
+    fun embeddedRuntimeRootDir(): File = File(appDataDir, "runtimes").apply { mkdirs() }
     fun vadDir(): File = File(appDataDir, "vad").apply { mkdirs() }
     fun epPluginsRootDir(): File = File(appDataDir, "ep-plugins").apply { mkdirs() }
     fun epCacheRootDir(): File = File(appDataDir, "ep-cache").apply { mkdirs() }
+
+    /**
+     * Locates the embedded zero-Ollama `llama-server` binary (Vulkan on Windows, Metal on macOS).
+     */
+    fun locateLlamaServerBinary(): File? {
+        val binName = if (currentOs == DesktopOs.WINDOWS) "llama-server.exe" else "llama-server"
+        return locateBundledSubBinary("llama", binName)
+    }
+
+    /**
+     * Locates the embedded native C++ `cohere-ct2-worker` binary for CTranslate2 (M2M100 / OPUS-MT-tc-big).
+     */
+    fun locateCt2WorkerBinary(): File? {
+        val binName = if (currentOs == DesktopOs.WINDOWS) "cohere-ct2-worker.exe" else "cohere-ct2-worker"
+        return locateBundledSubBinary("ct2", binName)
+    }
+
+    private fun locateBundledSubBinary(subDir: String, binaryName: String): File? {
+        val appResDir = System.getProperty("compose.application.resources.dir")
+            ?.takeIf { it.isNotBlank() }
+            ?.let(::File)
+
+        val jarDir = runCatching {
+            val uri = DesktopPlatform::class.java.protectionDomain?.codeSource?.location?.toURI()
+            if (uri != null) File(uri).let { if (it.isFile) it.parentFile else it } else null
+        }.getOrNull()
+
+        val cwd = File(System.getProperty("user.dir").orEmpty())
+        val osArchFolder = when (currentOs) {
+            DesktopOs.WINDOWS -> "windows-x64"
+            DesktopOs.MACOS -> "macos-arm64"
+            DesktopOs.LINUX -> "linux-x64"
+        }
+
+        val candidates = listOfNotNull(
+            appResDir?.let { File(it, "$subDir/$binaryName") },
+            jarDir?.let { File(it, "$subDir/$binaryName") },
+            jarDir?.let { File(it, "resources/$subDir/$binaryName") },
+            jarDir?.parentFile?.let { File(it, "$subDir/$binaryName") },
+            jarDir?.parentFile?.let { File(it, "resources/$subDir/$binaryName") },
+            jarDir?.parentFile?.let { File(it, "Resources/$subDir/$binaryName") },
+            File(cwd, "$subDir/$binaryName"),
+            File(cwd, "desktop/appResources/$osArchFolder/$subDir/$binaryName"),
+            File(cwd, "appResources/$osArchFolder/$subDir/$binaryName"),
+            File(embeddedRuntimeRootDir(), "$subDir/$binaryName")
+        )
+        return candidates.firstOrNull { f ->
+            if (!f.isFile || f.length() <= 0L) return@firstOrNull false
+            if (currentOs != DesktopOs.WINDOWS && !f.canExecute()) {
+                runCatching { f.setExecutable(true) }
+            }
+            currentOs == DesktopOs.WINDOWS || f.canExecute()
+        }
+    }
 
     /**
      * Locates a bundled ONNX Runtime Plugin EP directory (`ort-ep/<subDir>`) staged in app resources.

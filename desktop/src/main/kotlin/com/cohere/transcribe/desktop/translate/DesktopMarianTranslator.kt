@@ -854,6 +854,13 @@ class DesktopMarianTranslator(
         _downloadProgress.update { it + (dp.pack to dp) }
     }
 
+    val hasLoadedSessions: Boolean
+        get() = synchronized(loadedSessions) { loadedSessions.isNotEmpty() }
+
+    fun unload() {
+        close()
+    }
+
     override fun close() {
         synchronized(loadedSessions) {
             loadedSessions.values.forEach { runCatching { it.close() } }
