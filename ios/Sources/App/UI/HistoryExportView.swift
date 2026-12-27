@@ -3,8 +3,14 @@ import UIKit
 
 struct HistoryExportView: View {
     @ObservedObject var hub: IOSEngineHub
+    @ObservedObject var prefs: IOSPreferences
     @State private var searchText = ""
     @State private var filterMode: InputMode?
+    @State private var copiedItemId: String?
+    @State private var showClearConfirm = false
+
+    private var lang: IOSResolvedLanguage { prefs.resolvedUiLanguage }
+    private var strings: IOSAppStrings { prefs.strings }
 
     private var filteredItems: [IOSHistoryItem] {
         hub.historyItems.filter { item in
@@ -22,12 +28,12 @@ struct HistoryExportView: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Menu {
-                    Button("全部模式") { filterMode = nil }
+                    Button(strings.allModes) { filterMode = nil }
                     ForEach(InputMode.allCases) { mode in
-                        Button(mode.displayNameZh) { filterMode = mode }
+                        Button(mode.displayName(in: lang)) { filterMode = mode }
                     }
                 } label: {
-                    Label(filterMode?.shortLabelZh ?? "全部", systemImage: "line.3.horizontal.decrease.circle")
+                    Label(filterMode?.shortLabel(in: lang) ?? strings.allShort, systemImage: "line.3.horizontal.decrease.circle")
                         .font(.caption.bold())
                 }
                 .buttonStyle(.bordered)
@@ -36,7 +42,7 @@ struct HistoryExportView: View {
 
                 if let srtURL = makeExportURL(ext: "srt") {
                     ShareLink(item: srtURL) {
-                        Label("匯出 SRT", systemImage: "captions.bubble")
+                        Label(strings.exportSrt, systemImage: "captions.bubble")
                             .font(.caption.bold())
                     }
                     .buttonStyle(.borderedProminent)
@@ -45,7 +51,7 @@ struct HistoryExportView: View {
 
                 if let txtURL = makeExportURL(ext: "txt") {
                     ShareLink(item: txtURL) {
-                        Label("匯出 TXT", systemImage: "doc.text")
+                        Label(strings.exportTxt, systemImage: "doc.text")
                             .font(.caption.bold())
                     }
                     .buttonStyle(.bordered)
@@ -57,9 +63,9 @@ struct HistoryExportView: View {
 
             if filteredItems.isEmpty {
                 ContentUnavailableView(
-                    "尚無轉錄紀錄",
+                    strings.historyEmptyTitle,
                     systemImage: "text.bubble",
-                    description: Text("開始即時字幕或匯入影片轉錄後，紀錄會自動儲存在此。")
+                    description: Text(strings.historyEmptyDesc)
                 )
             } else {
                 List {
@@ -85,13 +91,21 @@ struct HistoryExportView: View {
                                     .foregroundColor(Color(red: 125/255, green: 211/255, blue: 252/255))
                             }
                             HStack {
-                                Button("複製雙語") {
+                                Button(copiedItemId == item.id ? "✓ \(strings.copiedShort)" : strings.copyBilingual) {
                                     let combined = item.translatedText.isEmpty
                                         ? item.transcriptText
                                         : "\(item.transcriptText)\n\(item.translatedText)"
                                     UIPasteboard.general.string = combined
+                                    copiedItemId = item.id
+                                    let itemId = item.id
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                                        if copiedItemId == itemId {
+                                            copiedItemId = nil
+                                        }
+                                    }
                                 }
                                 .font(.caption2)
+                                .foregroundColor(copiedItemId == item.id ? .green : Color(red: 56/255, green: 189/255, blue: 248/255))
                                 Spacer()
                                 if !item.backendLabel.isEmpty {
                                     Text(item.backendLabel).font(.caption2).foregroundColor(.secondary)
@@ -109,15 +123,23 @@ struct HistoryExportView: View {
                 .listStyle(.plain)
             }
         }
-        .searchable(text: $searchText, prompt: "搜尋原文或譯文...")
+        .searchable(text: $searchText, prompt: strings.searchPlaceholder)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 if !hub.historyItems.isEmpty {
-                    Button("清空", role: .destructive) {
-                        hub.clearAllHistory()
+                    Button(strings.clear, role: .destructive) {
+                        showClearConfirm = true
                     }
                 }
             }
+        }
+        .alert(strings.clearHistoryTitle, isPresented: $showClearConfirm) {
+            Button(strings.clear, role: .destructive) {
+                hub.clearAllHistory()
+            }
+            Button(strings.cancel, role: .cancel) {}
+        } message: {
+            Text(strings.clearHistoryMessage)
         }
         .background(Color(red: 2/255, green: 6/255, blue: 23/255))
     }

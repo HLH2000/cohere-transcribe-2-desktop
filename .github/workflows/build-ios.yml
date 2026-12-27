@@ -208,7 +208,7 @@ jobs:
             CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip
 
   publish-ios-release:
-    name: Publish GitHub Release v1.2.0-ios
+    name: Publish GitHub Release v1.3.0-ios
     needs: [ build-and-test-ios ]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
@@ -229,13 +229,13 @@ jobs:
             CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Create or update GitHub Release v1.2.0-ios
+      - name: Create or update GitHub Release v1.3.0-ios
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd release-assets
-          if gh release view v1.2.0-ios --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload v1.2.0-ios \
+          if gh release view v1.3.0-ios --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload v1.3.0-ios \
               CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa \
               CohereTranscribe2-iOS-iPadOS-SingleApp-NoExt-unsigned.ipa \
               CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip \
@@ -243,20 +243,20 @@ jobs:
               --repo "${{ github.repository }}" \
               --clobber
           else
-            gh release create v1.2.0-ios \
+            gh release create v1.3.0-ios \
               CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa \
               CohereTranscribe2-iOS-iPadOS-SingleApp-NoExt-unsigned.ipa \
               CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip \
               SHA256SUMS.txt \
               --repo "${{ github.repository }}" \
-              --title "Cohere Transcribe 2.0 iOS / iPadOS v1.2.0-ios (本機 Qwen3.5 一鍵下載 Metal GPU + 扁長字幕條)" \
-              --notes "雲端虛擬 macOS (macos-15, Xcode 16.4) 實機編譯並通過 iOS 模擬器單元測試（含 Silero VAD v5 ONNX、MarianMT Unigram 分詞、Qwen3.5 本機推論橋接與扁長字幕條渲染測試）。
+              --title "Cohere Transcribe 2.0 iOS / iPadOS v1.3.0-ios (Multi-Language UI / 多國語言介面 + UX 優化)" \
+              --notes "雲端虛擬 macOS (macos-15-intel, Xcode 16.4) 實機編譯並通過 iOS 模擬器單元測試（含 Silero VAD v5 ONNX、MarianMT Unigram 分詞、Qwen3.5 Metal GPU 橋接、扁長字幕條渲染與 5 語介面本地化測試）。
 
-          **v1.2.0-ios 重點更新**：
-          - **iPadOS / iOS 本機 Qwen3.5 離線一鍵下載安裝（免設 API）**：內建官方 \`llama.cpp\` (\`llama.xcframework\`) 與 Apple **Metal GPU** 加速，直接在「模型與設定」一鍵下載並載入 **Qwen3.5 0.8B (Q4_K_M, 508 MB)** 或 **Qwen3.5 2B (Q4_K_M, 1.19 GB)**，亦支援從「檔案」App 匯入自訂 \`.gguf\`，並支援即時串流輸出譯文。
-          - **字幕框降低高度、拉長比例**：子母畫面（PiP）懸浮字幕預設改為 **扁長字幕條（1280×136，約 9.4:1）**，並新增設定切換 **超扁長條（1280×104）**／**扁長字幕條（1280×136）**／**標準寬條（1080×168）**，雙指拉寬可拉得更長、更低不遮影片；App 內即時字幕框同步壓低高度。
-          - **跨 App 螢幕廣播強化**：修復 \`NWConnection\` \`.waiting\` 狀態重連、以 \`withExtendedLifetime\` 保護 Release 音訊緩衝並新增 32-bit Int PCM 支援。
-          - **CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa**：完整版（含 ReplayKit 跨 App 螢幕廣播 Extension，支援 \`siboot\` / \`SideInstaller\` / \`SideStore\` / \`Sideloadly\`）。
+          **v1.3.0-ios 重點更新**：
+          - **5 國語言介面 + 跟隨系統自動偵測（即時切換）**：支援 System Auto、繁體中文（台灣）、English、日本語、한국어、简体中文，右上角 🌐 選單與設定頁皆可即時切換並同步更新 PiP 懸浮字幕佔位文字。
+          - **操作體驗優化**：新增快速開始檢查卡片、可點擊交換語言按鈕、即時／媒體雙語複製「✓」回饋、一鍵清除最近字幕與清除全部紀錄確認視窗。
+          - **完整保留 v1.2.0-ios 核心能力**：內建 MarianMT INT8 離線主力翻譯、本機 Qwen3.5 (0.8B / 2B) 一鍵下載與 Apple Metal GPU 推論（免設 API）、扁長低高度懸浮字幕條（1280×136 / 1280×104）與跨 App 螢幕廣播強化。
+          - **CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa**：完整版（含 ReplayKit Broadcast Extension）。
           - **CohereTranscribe2-iOS-iPadOS-SingleApp-NoExt-unsigned.ipa**：單包相容版（不含 Extension）。
           - **CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip**：完整 XcodeGen 原始碼專案包。"
           fi

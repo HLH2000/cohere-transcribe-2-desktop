@@ -40,6 +40,9 @@ data class BergamotPairSpec(
     val approxSizeMb: Int
 ) {
     val key: String get() = "$source->$target"
+
+    fun displayLabel(lang: com.cohere.transcribe.core.ResolvedUiLanguage): String =
+        com.cohere.transcribe.core.LocalizedLanguageNames.pairLabel(source, target, lang)
 }
 
 sealed class BergamotRoute {

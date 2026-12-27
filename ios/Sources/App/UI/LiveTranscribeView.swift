@@ -2,6 +2,7 @@ import AVFoundation
 import PhotosUI
 import ReplayKit
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 struct LiveTranscribeView: View {
@@ -14,6 +15,14 @@ struct LiveTranscribeView: View {
     @State private var latencyTab: InputMode = .systemAudio
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var showFileImporter = false
+    @State private var copiedLiveBanner = false
+    @State private var copiedMediaBanner = false
+
+    private var lang: IOSResolvedLanguage { prefs.resolvedUiLanguage }
+    private var strings: IOSAppStrings { prefs.strings }
+    private var needsMarianPack: Bool {
+        prefs.autoTranslate && prefs.translatorBackend == .marianMt && hub.marianTranslator.installedPacks.isEmpty
+    }
 
     private let accent = Color(red: 56/255, green: 189/255, blue: 248/255)
     private let cardBg = Color(red: 15/255, green: 23/255, blue: 42/255)
@@ -23,6 +32,10 @@ struct LiveTranscribeView: View {
             VStack(spacing: 14) {
                 if let banner = hub.memoryWarningBanner {
                     warningBanner(banner)
+                }
+
+                if hub.loadedEngine == nil || needsMarianPack {
+                    quickStartCard
                 }
 
                 modelStatusCard
@@ -63,11 +76,13 @@ struct LiveTranscribeView: View {
         }
         .onChange(of: selectedPhotoItem) { _, newItem in
             guard let newItem else { return }
+            let albumLabel = strings.albumVideoLabel
+            let errText = strings.cannotReadVideo
             Task {
                 if let movie = try? await newItem.loadTransferable(type: PickedMovieFile.self) {
-                    hub.transcribeMediaFile(url: movie.url, displayName: "相簿影片")
+                    hub.transcribeMediaFile(url: movie.url, displayName: albumLabel)
                 } else {
-                    hub.mediaStatusText = "無法讀取所選影片，請改用「檔案」App 匯入"
+                    hub.mediaStatusText = errText
                 }
             }
         }
@@ -87,13 +102,43 @@ struct LiveTranscribeView: View {
         .cornerRadius(12)
     }
 
+    private var quickStartCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Label(strings.quickStartTitle, systemImage: "sparkles")
+                    .font(.caption.weight(.bold))
+                    .foregroundColor(.orange)
+                Spacer()
+                Button(strings.quickStartGoSettings) {
+                    onGoToModels()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.mini)
+            }
+            if hub.loadedEngine == nil {
+                Text(strings.quickStartNeedModel)
+                    .font(.caption2)
+                    .foregroundColor(.white.opacity(0.88))
+            }
+            if needsMarianPack {
+                Text(strings.quickStartNeedMarian)
+                    .font(.caption2)
+                    .foregroundColor(.white.opacity(0.88))
+            }
+        }
+        .padding(12)
+        .background(Color.orange.opacity(0.12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.orange.opacity(0.35)))
+        .cornerRadius(12)
+    }
+
     private var modelStatusCard: some View {
         HStack(spacing: 10) {
             Circle()
                 .fill(hub.loadedEngine != nil ? Color.green : (hub.isModelLoading ? Color.yellow : Color.red.opacity(0.8)))
                 .frame(width: 10, height: 10)
             VStack(alignment: .leading, spacing: 2) {
-                Text(hub.loadedEngine != nil ? (hub.loadedModelVariant?.displayNameZh ?? "模型已就緒") : "尚未載入語音模型")
+                Text(hub.loadedEngine != nil ? (hub.loadedModelVariant?.displayName(in: lang) ?? strings.modelReady) : strings.speechModelMissing)
                     .font(.subheadline.weight(.semibold))
                     .foregroundColor(.white)
                 Text(hub.modelStatusMessage)
@@ -105,7 +150,7 @@ struct LiveTranscribeView: View {
             if hub.isModelLoading {
                 ProgressView()
             } else if hub.loadedEngine == nil {
-                Button(prefs.selectedModelVariant.isDownloaded(customPath: prefs.customModelPath) ? "載入" : "下載") {
+                Button(prefs.selectedModelVariant.isDownloaded(customPath: prefs.customModelPath) ? strings.load : strings.download) {
                     if prefs.selectedModelVariant.isDownloaded(customPath: prefs.customModelPath) {
                         hub.loadSelectedModel()
                     } else {
@@ -122,9 +167,9 @@ struct LiveTranscribeView: View {
     }
 
     private var modePicker: some View {
-        Picker("輸入模式", selection: $selectedMode) {
+        Picker(strings.inputModeLabel, selection: $selectedMode) {
             ForEach(InputMode.allCases) { mode in
-                Text(mode.shortLabelZh).tag(mode)
+                Text(mode.shortLabel(in: lang)).tag(mode)
             }
         }
         .pickerStyle(.segmented)
@@ -134,12 +179,12 @@ struct LiveTranscribeView: View {
         VStack(spacing: 10) {
             HStack(spacing: 10) {
                 Menu {
-                    ForEach(CohereLanguage.allCases) { lang in
-                        Button(lang.displayNameZh) { prefs.sourceLanguage = lang }
+                    ForEach(CohereLanguage.allCases) { option in
+                        Button(option.displayName(in: lang)) { prefs.sourceLanguage = option }
                     }
                 } label: {
                     HStack {
-                        Text(prefs.sourceLanguage.displayNameZh)
+                        Text(prefs.sourceLanguage.displayName(in: lang))
                             .lineLimit(1)
                         Image(systemName: "chevron.down").font(.caption2)
                     }
@@ -150,15 +195,25 @@ struct LiveTranscribeView: View {
                     .cornerRadius(10)
                 }
 
-                Image(systemName: "arrow.right").foregroundColor(accent).font(.caption.bold())
+                Button {
+                    swapLanguageSelection()
+                } label: {
+                    Image(systemName: "arrow.left.arrow.right")
+                        .foregroundColor(accent)
+                        .font(.caption.bold())
+                        .padding(8)
+                        .background(Color.white.opacity(0.06))
+                        .clipShape(Circle())
+                }
+                .accessibilityLabel(strings.swapLanguages)
 
                 Menu {
-                    ForEach(TargetLanguage.allCases) { lang in
-                        Button(lang.displayNameZh) { prefs.targetLanguage = lang }
+                    ForEach(TargetLanguage.allCases) { option in
+                        Button(option.displayName(in: lang)) { prefs.targetLanguage = option }
                     }
                 } label: {
                     HStack {
-                        Text(prefs.targetLanguage.displayNameZh)
+                        Text(prefs.targetLanguage.displayName(in: lang))
                             .lineLimit(1)
                         Image(systemName: "chevron.down").font(.caption2)
                     }
@@ -171,13 +226,13 @@ struct LiveTranscribeView: View {
             }
 
             HStack {
-                Toggle("自動翻譯", isOn: $prefs.autoTranslate)
+                Toggle(strings.autoTranslate, isOn: $prefs.autoTranslate)
                     .font(.caption)
                     .toggleStyle(.switch)
                 Spacer()
-                Picker("模式", selection: $prefs.transcriptMode) {
+                Picker(strings.modeLabel, selection: $prefs.transcriptMode) {
                     ForEach(TranscriptMode.allCases) { m in
-                        Text(m.displayNameZh).tag(m)
+                        Text(m.displayName(in: lang)).tag(m)
                     }
                 }
                 .pickerStyle(.menu)
@@ -189,17 +244,48 @@ struct LiveTranscribeView: View {
         .cornerRadius(14)
     }
 
+    private func swapLanguageSelection() {
+        let oldSource = prefs.sourceLanguage
+        let oldTarget = prefs.targetLanguage
+        if oldSource == .auto {
+            prefs.sourceLanguage = oldTarget.toCohereLanguage()
+            prefs.targetLanguage = (oldTarget == .en) ? .zhTW : .en
+        } else {
+            let newSource = oldTarget.toCohereLanguage()
+            let newTarget: TargetLanguage
+            switch oldSource {
+            case .zh: newTarget = prefs.convertChineseToTraditional ? .zhTW : .zhCN
+            case .en: newTarget = .en
+            case .ja: newTarget = .ja
+            case .ko: newTarget = .ko
+            case .fr: newTarget = .fr
+            case .de: newTarget = .de
+            case .es: newTarget = .es
+            case .it: newTarget = .it
+            case .pt: newTarget = .pt
+            case .nl: newTarget = .nl
+            case .pl: newTarget = .pl
+            case .el: newTarget = .el
+            case .vi: newTarget = .vi
+            case .ar: newTarget = .ar
+            case .auto: newTarget = .en
+            }
+            prefs.sourceLanguage = newSource
+            prefs.targetLanguage = newTarget
+        }
+    }
+
     private var systemBroadcastCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label("跨 App 螢幕廣播 + 子母畫面字幕", systemImage: "rectangle.inset.filled.and.person.filled")
+                Label(strings.crossAppTitle, systemImage: "rectangle.inset.filled.and.person.filled")
                     .font(.subheadline.weight(.semibold))
                     .foregroundColor(.white)
                 Spacer()
                 Circle()
                     .fill(hub.liveState.isBroadcastConnected ? Color.green : Color.gray)
                     .frame(width: 9, height: 9)
-                Text(hub.liveState.isBroadcastConnected ? "音訊串流中" : "等待廣播")
+                Text(hub.liveState.isBroadcastConnected ? strings.broadcastStreaming : strings.broadcastWaiting)
                     .font(.caption2)
                     .foregroundColor(.secondary)
             }
@@ -213,7 +299,7 @@ struct LiveTranscribeView: View {
                     }
                 } label: {
                     Label(
-                        hub.liveState.isRunning && hub.liveState.activeMode == .systemAudio ? "停止監聽" : "1. 啟動監聽",
+                        hub.liveState.isRunning && hub.liveState.activeMode == .systemAudio ? strings.step1StopListen : strings.step1StartListen,
                         systemImage: hub.liveState.isRunning && hub.liveState.activeMode == .systemAudio ? "stop.fill" : "ear.badge.waveform"
                     )
                     .frame(maxWidth: .infinity)
@@ -233,7 +319,7 @@ struct LiveTranscribeView: View {
                         pipManager.startPiP()
                     }
                 } label: {
-                    Label(pipManager.isPiPActive ? "關閉 PiP" : "2. PiP 懸浮字幕", systemImage: "pip")
+                    Label(pipManager.isPiPActive ? strings.step2StopPiP : strings.step2StartPiP, systemImage: "pip")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
@@ -247,16 +333,16 @@ struct LiveTranscribeView: View {
                         .cornerRadius(12)
 
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("3. 點擊左側圓形圖示開始「螢幕廣播」")
+                        Text(strings.step3Title)
                             .font(.caption.weight(.semibold))
                             .foregroundColor(.white)
-                        Text("選擇「Cohere 2.0 音訊廣播」即可即時擷取其他 App 音訊（DRM 影音／通話受系統保護時請改用麥克風模式；iPad 建議搭配 Split View）。")
+                        Text(strings.step3Body)
                             .font(.caption2)
                             .foregroundColor(.secondary)
                     }
                 }
             } else {
-                Text("目前為單包相容版（不含螢幕廣播延伸模組）：可直接使用「麥克風即時」或「影片／音檔」模式，或改以支援 App Extension 的憑證安裝完整版 IPA。")
+                Text(strings.singleAppNotice)
                     .font(.caption2)
                     .foregroundColor(.orange)
             }
@@ -281,7 +367,7 @@ struct LiveTranscribeView: View {
                 }
             } label: {
                 Label(
-                    hub.liveState.isRunning && hub.liveState.activeMode == .microphone ? "停止麥克風" : "開始麥克風即時字幕",
+                    hub.liveState.isRunning && hub.liveState.activeMode == .microphone ? strings.stopMicLive : strings.startMicLive,
                     systemImage: hub.liveState.isRunning && hub.liveState.activeMode == .microphone ? "stop.fill" : "mic.fill"
                 )
                 .frame(maxWidth: .infinity)
@@ -307,7 +393,7 @@ struct LiveTranscribeView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
                 PhotosPicker(selection: $selectedPhotoItem, matching: .videos) {
-                    Label("選取相簿影片", systemImage: "photo.on.rectangle")
+                    Label(strings.pickAlbumVideo, systemImage: "photo.on.rectangle")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
@@ -316,7 +402,7 @@ struct LiveTranscribeView: View {
                 Button {
                     showFileImporter = true
                 } label: {
-                    Label("匯入檔案", systemImage: "folder")
+                    Label(strings.importMediaFile, systemImage: "folder")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
@@ -329,7 +415,7 @@ struct LiveTranscribeView: View {
                 HStack {
                     Text(hub.mediaStatusText).font(.caption).foregroundColor(.secondary)
                     Spacer()
-                    Button("取消") { hub.cancelMediaTranscription() }
+                    Button(strings.cancel) { hub.cancelMediaTranscription() }
                         .font(.caption.bold())
                         .foregroundColor(.red)
                 }
@@ -339,6 +425,21 @@ struct LiveTranscribeView: View {
 
             if !hub.mediaResultOriginal.isEmpty || !hub.mediaResultTranslated.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Spacer()
+                        Button(copiedMediaBanner ? "✓ \(strings.copiedShort)" : strings.copyBilingual) {
+                            let combined = hub.mediaResultTranslated.isEmpty
+                                ? hub.mediaResultOriginal
+                                : "\(hub.mediaResultOriginal)\n\(hub.mediaResultTranslated)"
+                            UIPasteboard.general.string = combined
+                            copiedMediaBanner = true
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                                copiedMediaBanner = false
+                            }
+                        }
+                        .font(.caption2.bold())
+                        .foregroundColor(copiedMediaBanner ? .green : accent)
+                    }
                     Text(hub.mediaResultOriginal)
                         .font(.subheadline)
                         .foregroundColor(.white.opacity(0.88))
@@ -368,14 +469,14 @@ struct LiveTranscribeView: View {
                     .foregroundColor(.secondary)
                 Spacer()
                 if !hub.liveState.stickyAutoLangCode.isEmpty {
-                    Text("鎖定：\(hub.liveState.stickyAutoLangCode)")
+                    Text("\(strings.lockPrefix)\(hub.liveState.stickyAutoLangCode)")
                         .font(.caption2.bold())
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(accent.opacity(0.2))
                         .cornerRadius(6)
                 }
-                Text(hub.liveState.isVadSpeaking ? "人聲中" : "靜音")
+                Text(hub.liveState.isVadSpeaking ? strings.vadSpeaking : strings.vadSilence)
                     .font(.caption2.bold())
                     .foregroundColor(hub.liveState.isVadSpeaking ? .green : .secondary)
             }
@@ -390,7 +491,7 @@ struct LiveTranscribeView: View {
             VStack(alignment: .leading, spacing: 4) {
                 let showOrig = !hub.liveState.interimOriginal.isEmpty ? hub.liveState.interimOriginal : hub.liveState.latestOriginal
                 let showTrans = !hub.liveState.interimTranslated.isEmpty ? hub.liveState.interimTranslated : hub.liveState.latestTranslated
-                Text(showOrig.isEmpty ? "等待語音辨識中..." : showOrig)
+                Text(showOrig.isEmpty ? strings.waitingForSpeech : showOrig)
                     .font(.caption)
                     .foregroundColor(showOrig.isEmpty ? .secondary : .white.opacity(0.85))
                     .lineLimit(2)
@@ -409,6 +510,27 @@ struct LiveTranscribeView: View {
 
             if !hub.liveState.recentLines.isEmpty {
                 Divider().background(Color.white.opacity(0.1))
+                HStack {
+                    Spacer()
+                    Button(copiedLiveBanner ? "✓ \(strings.copiedShort)" : strings.copyBilingual) {
+                        let text = hub.liveState.recentLines.prefix(10).reversed().map { line in
+                            line.translatedText.isEmpty ? line.originalText : "\(line.originalText)\n\(line.translatedText)"
+                        }.joined(separator: "\n\n")
+                        UIPasteboard.general.string = text
+                        copiedLiveBanner = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                            copiedLiveBanner = false
+                        }
+                    }
+                    .font(.caption2.bold())
+                    .foregroundColor(copiedLiveBanner ? .green : accent)
+
+                    Button(strings.clear) {
+                        hub.clearLiveRecentLines()
+                    }
+                    .font(.caption2)
+                    .foregroundColor(.red.opacity(0.85))
+                }
                 ForEach(hub.liveState.recentLines.prefix(6)) { line in
                     VStack(alignment: .leading, spacing: 3) {
                         Text(line.originalText)
@@ -436,34 +558,34 @@ struct LiveTranscribeView: View {
         let stats = hub.statsByMode[latencyTab] ?? ModeLatencyStats(mode: latencyTab)
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label("三模式獨立延遲統計", systemImage: "speedometer")
+                Label(strings.latencyTitle, systemImage: "speedometer")
                     .font(.subheadline.weight(.semibold))
                     .foregroundColor(.white)
                 Spacer()
-                Button("重置") { hub.resetStats(for: latencyTab) }
+                Button(strings.reset) { hub.resetStats(for: latencyTab) }
                     .font(.caption2)
                     .foregroundColor(accent)
             }
 
-            Picker("統計模式", selection: $latencyTab) {
+            Picker(strings.statsModeLabel, selection: $latencyTab) {
                 ForEach(InputMode.allCases) { mode in
-                    Text(mode.shortLabelZh).tag(mode)
+                    Text(mode.shortLabel(in: lang)).tag(mode)
                 }
             }
             .pickerStyle(.segmented)
 
             if let latest = stats.latest {
                 HStack(spacing: 8) {
-                    metricPill("總延遲", LatencyFormatter.formatMs(latest.totalLatencyMs), avg: LatencyFormatter.formatMs(stats.avgTotalLatencyMs))
+                    metricPill(strings.metricTotal, LatencyFormatter.formatMs(latest.totalLatencyMs), avg: LatencyFormatter.formatMs(stats.avgTotalLatencyMs))
                     metricPill("TTFT", LatencyFormatter.formatMs(latest.firstTokenLatencyMs), avg: LatencyFormatter.formatMs(stats.avgFirstTokenLatencyMs))
                     metricPill("ASR", LatencyFormatter.formatMs(latest.asrLatencyMs), avg: LatencyFormatter.formatMs(stats.avgAsrLatencyMs))
-                    metricPill("翻譯", LatencyFormatter.formatMs(latest.translateLatencyMs), avg: LatencyFormatter.formatMs(stats.avgTranslateLatencyMs))
+                    metricPill(strings.metricTranslate, LatencyFormatter.formatMs(latest.translateLatencyMs), avg: LatencyFormatter.formatMs(stats.avgTranslateLatencyMs))
                 }
-                Text("樣本 \(stats.sampleCount) 筆 • 最新 RTF \(LatencyFormatter.formatRtf(latest.rtf)) • 平均 RTF \(LatencyFormatter.formatRtf(stats.avgRtf))")
+                Text(strings.latencySummary(count: stats.sampleCount, latestRtf: LatencyFormatter.formatRtf(latest.rtf), avgRtf: LatencyFormatter.formatRtf(stats.avgRtf)))
                     .font(.caption2)
                     .foregroundColor(.secondary)
             } else {
-                Text("尚無「\(latencyTab.displayNameZh)」的延遲紀錄")
+                Text(strings.noLatencySamples(latencyTab.displayName(in: lang)))
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -477,7 +599,7 @@ struct LiveTranscribeView: View {
         VStack(spacing: 2) {
             Text(title).font(.caption2).foregroundColor(.secondary)
             Text(latest).font(.caption.weight(.bold)).foregroundColor(.white)
-            Text("均 \(avg)").font(.system(size: 10)).foregroundColor(accent)
+            Text("\(strings.metricAvgPrefix)\(avg)").font(.system(size: 10)).foregroundColor(accent)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 8)

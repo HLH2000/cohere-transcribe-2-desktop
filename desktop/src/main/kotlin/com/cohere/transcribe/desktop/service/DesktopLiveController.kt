@@ -96,15 +96,16 @@ class DesktopLiveController(
             hub.prefs.preferredInputDeviceId
         }
 
+        val startStrings = hub.currentStrings()
         hub.updateLiveOverlayState {
             LiveOverlayState(
                 isRunning = true,
                 isPaused = false,
                 captureSource = source,
                 statusText = if (source == LiveCaptureSource.SYSTEM_PLAYBACK) {
-                    "正在啟動全系統音訊擷取..."
+                    startStrings.statusStartingSystem
                 } else {
-                    "正在啟動麥克風收音..."
+                    startStrings.statusStartingMic
                 }
             )
         }
@@ -131,7 +132,7 @@ class DesktopLiveController(
                     } else if (line.startsWith("@DEVICE")) {
                         val devName = line.removePrefix("@DEVICE").trim()
                         if (devName.isNotBlank()) {
-                            hub.updateLiveOverlayState { it.copy(statusText = "監聽中 • $devName") }
+                            hub.updateLiveOverlayState { it.copy(statusText = "${hub.currentStrings().statusListening} • $devName") }
                         }
                     }
                 }
@@ -145,7 +146,7 @@ class DesktopLiveController(
                     it.copy(
                         vadBackendName = vadName,
                         audioBackendName = stream.backendLabel,
-                        statusText = "監聽中（${stream.backendLabel}）"
+                        statusText = "${hub.currentStrings().statusListening} (${stream.backendLabel})"
                     )
                 }
 
@@ -218,12 +219,13 @@ class DesktopLiveController(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
+                val errStrings = hub.currentStrings()
                 hub.updateLiveOverlayState {
                     it.copy(
                         isRunning = false,
                         isVadSpeaking = false,
-                        errorMessage = e.message ?: "即時音訊擷取失敗",
-                        statusText = "已停止"
+                        errorMessage = e.message ?: errStrings.processFailed(""),
+                        statusText = errStrings.statusStopped
                     )
                 }
             } finally {
@@ -254,18 +256,20 @@ class DesktopLiveController(
         val next = !isPaused.get()
         isPaused.set(next)
         if (next) pendingInterim.set(null)
+        val strings = hub.currentStrings()
         hub.updateLiveOverlayState {
             it.copy(
                 isPaused = next,
                 isVadSpeaking = if (next) false else it.isVadSpeaking,
                 vadSpeechProb = if (next) 0f else it.vadSpeechProb,
-                statusText = if (next) "已暫停辨識" else "監聽中..."
+                statusText = if (next) strings.statusPausedRecognition else strings.statusListeningDots
             )
         }
     }
 
     fun stop() {
         stopWorkersAndStream()
+        val strings = hub.currentStrings()
         hub.updateLiveOverlayState {
             it.copy(
                 isRunning = false,
@@ -276,7 +280,7 @@ class DesktopLiveController(
                 drmSilenceWarning = false,
                 interimOriginal = "",
                 interimTranslated = "",
-                statusText = "已停止即時字幕"
+                statusText = strings.statusStoppedLive
             )
         }
     }
@@ -352,7 +356,7 @@ class DesktopLiveController(
                 interimOriginal = res.displayTranscript,
                 interimTranslated = res.translatedText,
                 errorMessage = res.translationError,
-                statusText = "辨識中..."
+                statusText = hub.currentStrings().statusTranscribing
             )
         }
     }
@@ -399,7 +403,7 @@ class DesktopLiveController(
         hub.updateLiveOverlayState {
             it.copy(
                 interimOriginal = asrOnly.displayTranscript,
-                statusText = if (hub.prefs.autoTranslate) "翻譯中..." else it.statusText
+                statusText = if (hub.prefs.autoTranslate) hub.currentStrings().statusTranslating else it.statusText
             )
         }
 
@@ -435,7 +439,7 @@ class DesktopLiveController(
                     it.copy(
                         interimOriginal = pending.displayTranscript,
                         interimTranslated = "",
-                        statusText = "翻譯中..."
+                        statusText = hub.currentStrings().statusTranslating
                     )
                 }
                 val txStartNs = System.nanoTime()
@@ -454,7 +458,7 @@ class DesktopLiveController(
                     throw ce
                 } catch (e: Exception) {
                     translateMs = max(1L, (System.nanoTime() - txStartNs) / 1_000_000L)
-                    txError = e.message ?: "翻譯失敗"
+                    txError = e.message ?: hub.currentStrings().processFailed("")
                 }
             }
 
@@ -474,10 +478,11 @@ class DesktopLiveController(
             }
 
             val totalLatencyMs = max(1L, (System.nanoTime() - pending.readyNs) / 1_000_000L)
+            val s = hub.currentStrings()
             val sourceLabel = if (pending.captureSource == LiveCaptureSource.SYSTEM_PLAYBACK) {
-                "全系統音訊內錄（${pending.reason}）"
+                "${s.sourceSystemPill} (${pending.reason})"
             } else {
-                "麥克風即時字幕（${pending.reason}）"
+                "${s.sourceMicPill} (${pending.reason})"
             }
 
             val line = LiveSubtitleLine(
@@ -504,7 +509,7 @@ class DesktopLiveController(
                     latestTtftMs = pending.asrResult.firstTokenLatencyMs,
                     latestRtf = pending.asrResult.rtf,
                     errorMessage = txError,
-                    statusText = "延遲 ${LatencyFormatter.formatMs(totalLatencyMs)} • RTF ${LatencyFormatter.formatRtf(pending.asrResult.rtf)}",
+                    statusText = "${s.metricLatency} ${LatencyFormatter.formatMs(totalLatencyMs)} • RTF ${LatencyFormatter.formatRtf(pending.asrResult.rtf)}",
                     recentLines = (listOf(line) + cur.recentLines).take(50)
                 )
             }

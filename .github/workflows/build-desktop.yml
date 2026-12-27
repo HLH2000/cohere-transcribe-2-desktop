@@ -89,8 +89,8 @@ jobs:
             Write-Error "No MSI produced"
             exit 1
           }
-          Copy-Item $msi.FullName "CohereTranscribe2-1.2.0.msi" -Force
-          Get-Item "CohereTranscribe2-Windows-x64-Portable.zip", "CohereTranscribe2-1.2.0.msi" | Format-Table Name, Length
+          Copy-Item $msi.FullName "CohereTranscribe2-1.3.0.msi" -Force
+          Get-Item "CohereTranscribe2-Windows-x64-Portable.zip", "CohereTranscribe2-1.3.0.msi" | Format-Table Name, Length
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
@@ -98,7 +98,7 @@ jobs:
           name: cohere-transcribe-windows-x64
           path: |
             CohereTranscribe2-Windows-x64-Portable.zip
-            CohereTranscribe2-1.2.0.msi
+            CohereTranscribe2-1.3.0.msi
 
   build-macos:
     name: macOS Apple Silicon (DMG)
@@ -184,7 +184,7 @@ jobs:
           path: CohereTranscribe2-macOS-arm64.dmg
 
   publish-release:
-    name: Publish GitHub Release v1.2.0
+    name: Publish GitHub Release v1.3.0
     needs: [ build-windows, build-macos ]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
@@ -199,35 +199,34 @@ jobs:
         run: |
           cd release-assets
           ls -lh
-          sha256sum CohereTranscribe2-macOS-arm64.dmg CohereTranscribe2-1.2.0.msi CohereTranscribe2-Windows-x64-Portable.zip > SHA256SUMS.txt
+          sha256sum CohereTranscribe2-macOS-arm64.dmg CohereTranscribe2-1.3.0.msi CohereTranscribe2-Windows-x64-Portable.zip > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Create or update GitHub Release v1.2.0
+      - name: Create or update GitHub Release v1.3.0
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd release-assets
-          if gh release view v1.2.0 --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload v1.2.0 \
+          if gh release view v1.3.0 --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload v1.3.0 \
               CohereTranscribe2-macOS-arm64.dmg \
-              CohereTranscribe2-1.2.0.msi \
+              CohereTranscribe2-1.3.0.msi \
               CohereTranscribe2-Windows-x64-Portable.zip \
               SHA256SUMS.txt \
               --repo "${{ github.repository }}" \
               --clobber
           else
-            gh release create v1.2.0 \
+            gh release create v1.3.0 \
               CohereTranscribe2-macOS-arm64.dmg \
-              CohereTranscribe2-1.2.0.msi \
+              CohereTranscribe2-1.3.0.msi \
               CohereTranscribe2-Windows-x64-Portable.zip \
               SHA256SUMS.txt \
               --repo "${{ github.repository }}" \
-              --title "Cohere Transcribe 2.0 Desktop v1.2.0 (MarianMT INT8 ONNX 主力離線 + 雙 Qwen3.5 + 極速串流)" \
-              --notes "Desktop v1.2.0 全面扶正 MarianMT INT8 ONNX 為預設主力離線翻譯引擎，同步聚焦 Qwen3.5 雙模型並優化轉錄與翻譯產出速度：
+              --title "Cohere Transcribe 2.0 Desktop v1.3.0 (Multi-Language UI / 多國語言介面 + UX 優化)" \
+              --notes "Desktop v1.3.0 introduces full 5-language UI localization (System Auto / 繁體中文 / English / 日本語 / 한국어 / 简体中文) and major UX improvements:
 
-          - **扶正 MarianMT INT8 ONNX（預設主力離線翻譯）**：新增 6 層極速神經翻譯模型（英→中、中→英、多語→英、英→多語、日→英、韓→英，單包約 110 MB），解碼速度較 600M 模型快 4–8 倍，並支援自動英文樞紐多語互譯與即時預覽翻譯。
-          - **本機 LLM 聚焦 Qwen3.5 雙推薦（0.8B / 2B）**：強調「翻譯準確但很吃運算資源」，一鍵套用 qwen3.5:0.8b / qwen3.5:2b 並自動過濾 <think> 標籤。
-          - **轉錄與翻譯管線全面加速**：ASR 核心採用可重用 Direct ByteBuffer 與扁平化 Mel 濾波組減少 GC/JNI 複製、即時字幕串流逐詞輸出、預覽階段 token 上限 48 與更緊湊的 750ms/600ms 觸發節奏。
-          - **CohereTranscribe2-1.2.0.msi / CohereTranscribe2-Windows-x64-Portable.zip**：Windows x64 安裝版與免安裝版。
-          - **CohereTranscribe2-macOS-arm64.dmg**：macOS Apple Silicon 安裝映像檔。"
+          - **Multi-Language UI (5 Languages + System Auto)**: Instant live switching from the left sidebar or Settings across every screen, dialog, latency badge, and floating subtitle overlay.
+          - **Floating Overlay UX**: Slim-wide width presets (Compact / Wide / Ultra Wide), persistent screen position remembering, and one-click Reset Position.
+          - **Workspace Polish**: Quick-Start setup checklist when models are missing, auto-dismissing status banners, Clear Feed button, History mode filter chips, and Clear All confirmation dialog.
+          - **Assets**: \`CohereTranscribe2-1.3.0.msi\`, \`CohereTranscribe2-Windows-x64-Portable.zip\`, \`CohereTranscribe2-macOS-arm64.dmg\`, \`SHA256SUMS.txt\`."
           fi

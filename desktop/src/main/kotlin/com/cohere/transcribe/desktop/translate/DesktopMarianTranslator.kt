@@ -986,3 +986,30 @@ class DesktopMarianTranslator(
         }
     }
 }
+
+fun MarianModelPack.displayName(lang: com.cohere.transcribe.core.ResolvedUiLanguage): String = when (this) {
+    MarianModelPack.EN_ZH -> com.cohere.transcribe.core.pickText(lang, "英文 → 中文 (MarianMT INT8 • 主力推薦)", "English → Chinese (MarianMT INT8 • Primary)", "英語 → 中国語 (MarianMT INT8・推奨)", "영어 → 중국어 (MarianMT INT8 • 권장)", "英文 → 中文 (MarianMT INT8 • 主力推荐)")
+    MarianModelPack.ZH_EN -> com.cohere.transcribe.core.pickText(lang, "中文 → 英文 (MarianMT INT8 • 主力推薦)", "Chinese → English (MarianMT INT8 • Primary)", "中国語 → 英語 (MarianMT INT8・推奨)", "중국어 → 영어 (MarianMT INT8 • 권장)", "中文 → 英文 (MarianMT INT8 • 主力推荐)")
+    MarianModelPack.MUL_EN -> com.cohere.transcribe.core.pickText(lang, "多語言 → 英文 (MarianMT INT8 • 樞紐必備)", "Multilingual → English (MarianMT INT8 • Pivot)", "多言語 → 英語 (MarianMT INT8・中継用)", "다국어 → 영어 (MarianMT INT8 • 피벗)", "多语言 → 英文 (MarianMT INT8 • 枢纽必备)")
+    MarianModelPack.EN_MUL -> com.cohere.transcribe.core.pickText(lang, "英文 → 多語言 (MarianMT INT8 • 13 語擴充)", "English → Multilingual (MarianMT INT8 • 13 Langs)", "英語 → 多言語 (MarianMT INT8・13言語)", "영어 → 다국어 (MarianMT INT8 • 13개 언어)", "英文 → 多语言 (MarianMT INT8 • 13 语扩充)")
+    MarianModelPack.JA_EN -> com.cohere.transcribe.core.pickText(lang, "日文 → 英文 (MarianMT INT8 • 日語專精)", "Japanese → English (MarianMT INT8 • Dedicated)", "日本語 → 英語 (MarianMT INT8・日本語特化)", "일본어 → 영어 (MarianMT INT8 • 일본어 전용)", "日文 → 英文 (MarianMT INT8 • 日语专精)")
+    MarianModelPack.KO_EN -> com.cohere.transcribe.core.pickText(lang, "韓文 → 英文 (MarianMT INT8 • 韓語專精)", "Korean → English (MarianMT INT8 • Dedicated)", "韓国語 → 英語 (MarianMT INT8・韓国語特化)", "한국어 → 영어 (MarianMT INT8 • 한국어 전용)", "韩文 → 英文 (MarianMT INT8 • 韩语专精)")
+}
+
+fun MarianModelPack.subtitle(lang: com.cohere.transcribe.core.ResolvedUiLanguage): String = when (this) {
+    MarianModelPack.EN_ZH -> com.cohere.transcribe.core.pickText(lang, "約 114 MB • 6 層極速神經翻譯，內建 OpenCC 台灣繁中轉換", "~114 MB • 6-layer fast neural MT with OpenCC Traditional Chinese", "約 114 MB • 6層高速神経翻訳（OpenCC 繁体字対応）", "약 114 MB • 6계층 고속 신경망 번역 (OpenCC 번체 지원)", "约 114 MB • 6 层极速神经翻译，内置 OpenCC 转换")
+    MarianModelPack.ZH_EN -> com.cohere.transcribe.core.pickText(lang, "約 114 MB • 支援繁／簡中文即時極速翻成英文", "~114 MB • Fast Traditional/Simplified Chinese to English", "約 114 MB • 中国語→英語を高速翻訳", "약 114 MB • 중국어 → 영어 실시간 초고속 번역", "约 114 MB • 支持繁／简中文实时极速翻成英文")
+    MarianModelPack.MUL_EN -> com.cohere.transcribe.core.pickText(lang, "約 112 MB • 支援日／韓／法／德／西／義／越／阿等語系翻英，並可串接英→中", "~112 MB • Translates JA/KO/FR/DE/ES/IT/VI/AR to EN (pivots to ZH)", "約 112 MB • 日/韓/欧米言語→英語、英→中と中継可能", "약 112 MB • 일/한/유럽어 → 영어 (EN→ZH 피벗 가능)", "约 112 MB • 支持日／韩／法／德／西／意／越／阿等语系翻英")
+    MarianModelPack.EN_MUL -> com.cohere.transcribe.core.pickText(lang, "約 112 MB • 支援翻成繁簡中／日／法／德／西／義／葡／荷／波／希／越／阿", "~112 MB • Translates EN to 13 languages incl. ZH/JA/FR/DE/ES", "約 112 MB • 英→中/日/仏/独/西/伊など13言語に対応", "약 112 MB • 영어 → 중/일/프/독/스 등 13개 언어 지원", "约 112 MB • 支持翻成繁简中／日／法／德／西／意／葡／荷／波／希／越／阿")
+    MarianModelPack.JA_EN -> com.cohere.transcribe.core.pickText(lang, "約 110 MB • 專為日文優化，搭配「英→中」可達極速高品質日翻中", "~110 MB • Dedicated Japanese model; pivots cleanly with EN→ZH", "約 110 MB • 日本語特化モデル（英→中との連携で高速日→中）", "약 110 MB • 일본어 특화 (EN→ZH와 연결해 고속 일→중)", "约 110 MB • 专为日文优化，搭配「英→中」可达极速日翻中")
+    MarianModelPack.KO_EN -> com.cohere.transcribe.core.pickText(lang, "約 114 MB • 專為韓文優化，搭配「英→中」可達極速高品質韓翻中", "~114 MB • Dedicated Korean model; pivots cleanly with EN→ZH", "約 114 MB • 韓国語特化モデル（英→中との連携で高速韓→中）", "약 114 MB • 한국어 특화 (EN→ZH와 연결해 고속 한→중)", "约 114 MB • 专为韩文优化，搭配「英→中」可达极速韩翻中")
+}
+
+fun MarianModelPack.shortBadge(lang: com.cohere.transcribe.core.ResolvedUiLanguage): String = when (this) {
+    MarianModelPack.EN_ZH -> "MarianMT " + com.cohere.transcribe.core.LocalizedLanguageNames.pairLabel("en", "zh", lang)
+    MarianModelPack.ZH_EN -> "MarianMT " + com.cohere.transcribe.core.LocalizedLanguageNames.pairLabel("zh", "en", lang)
+    MarianModelPack.MUL_EN -> "MarianMT " + com.cohere.transcribe.core.pickText(lang, "多語→英", "MUL→EN", "多言語→英", "다국어→영", "多语→英")
+    MarianModelPack.EN_MUL -> "MarianMT " + com.cohere.transcribe.core.pickText(lang, "英→多語", "EN→MUL", "英→多言語", "영→다국어", "英→多语")
+    MarianModelPack.JA_EN -> "MarianMT " + com.cohere.transcribe.core.LocalizedLanguageNames.pairLabel("ja", "en", lang)
+    MarianModelPack.KO_EN -> "MarianMT " + com.cohere.transcribe.core.LocalizedLanguageNames.pairLabel("ko", "en", lang)
+}

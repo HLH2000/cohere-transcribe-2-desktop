@@ -208,4 +208,22 @@ class DesktopPreferences(
     var overlayClickThrough: Boolean
         get() = getBoolean("overlay_click_through", false)
         set(value) = putBoolean("overlay_click_through", value)
+
+    var uiLanguage: com.cohere.transcribe.core.AppUiLanguage
+        get() = com.cohere.transcribe.core.AppUiLanguage.fromCode(
+            getString("ui_language", com.cohere.transcribe.core.AppUiLanguage.SYSTEM.code)
+        )
+        set(value) = putString("ui_language", value.code)
+
+    var overlayWidthPreset: String
+        get() = getString("overlay_width_preset", "wide").takeIf { it in setOf("compact", "wide", "ultra_wide") } ?: "wide"
+        set(value) = putString("overlay_width_preset", if (value in setOf("compact", "wide", "ultra_wide")) value else "wide")
+
+    var overlayPosX: Int
+        get() = getInt("overlay_pos_x", -1)
+        set(value) = putInt("overlay_pos_x", value)
+
+    var overlayPosY: Int
+        get() = getInt("overlay_pos_y", -1)
+        set(value) = putInt("overlay_pos_y", value)
 }

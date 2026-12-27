@@ -138,4 +138,10 @@ object DesktopPlatform {
         DesktopOs.MACOS -> "無系統音訊（請至「系統設定 → 隱私權 → 螢幕與系統音訊錄製」授權）• 點此切麥克風"
         DesktopOs.LINUX -> "Linux 目前僅支援麥克風與影音檔轉錄 • 點此切麥克風"
     }
+
+    fun silenceWarningText(strings: com.cohere.transcribe.core.AppStrings): String = when (currentOs) {
+        DesktopOs.WINDOWS -> strings.drmSilenceWarningWin
+        DesktopOs.MACOS -> strings.drmSilenceWarningMac
+        DesktopOs.LINUX -> strings.drmSilenceWarningWin
+    }
 }

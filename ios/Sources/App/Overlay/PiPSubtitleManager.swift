@@ -18,7 +18,8 @@ public enum PiPSubtitleRenderer {
         status: String,
         showOriginal: Bool,
         fontSize: CGFloat,
-        aspectPreset: PiPSubtitleAspectPreset = .slimWide
+        aspectPreset: PiPSubtitleAspectPreset = .slimWide,
+        emptyPlaceholder: String = "等待語音輸入中..."
     ) -> CVPixelBuffer? {
         let width = aspectPreset.pixelWidth
         let height = aspectPreset.pixelHeight
@@ -152,7 +153,7 @@ public enum PiPSubtitleRenderer {
             (origTrimmed as NSString).draw(in: origRect, withAttributes: origAttrs)
         }
 
-        let mainText = !transTrimmed.isEmpty ? transTrimmed : (!origTrimmed.isEmpty ? origTrimmed : "等待語音輸入中...")
+        let mainText = !transTrimmed.isEmpty ? transTrimmed : (!origTrimmed.isEmpty ? origTrimmed : emptyPlaceholder)
         let mainColor: UIColor = (!transTrimmed.isEmpty || !origTrimmed.isEmpty)
             ? .white
             : UIColor(red: 148/255, green: 163/255, blue: 184/255, alpha: 0.85)
@@ -208,6 +209,7 @@ public final class PiPSubtitleManager: NSObject, ObservableObject {
     private var lastOriginal: String = ""
     private var lastTranslated: String = ""
     private var lastStatus: String = "Cohere 2.0 即時字幕"
+    private var emptyPlaceholder: String = "等待語音輸入中..."
     private var showOriginal: Bool = true
     private var fontSize: CGFloat = 20
     private var aspectPreset: PiPSubtitleAspectPreset = .slimWide
@@ -216,6 +218,14 @@ public final class PiPSubtitleManager: NSObject, ObservableObject {
         super.init()
         displayLayer.videoGravity = .resizeAspect
         configureIfSupported()
+    }
+
+    public func applyLocalization(emptyPlaceholder: String, defaultStatus: String) {
+        self.emptyPlaceholder = emptyPlaceholder
+        if lastOriginal.isEmpty && lastTranslated.isEmpty {
+            self.lastStatus = defaultStatus
+        }
+        pushCurrentFrame()
     }
 
     public func configureIfSupported() {
@@ -309,7 +319,8 @@ public final class PiPSubtitleManager: NSObject, ObservableObject {
             status: lastStatus,
             showOriginal: showOriginal,
             fontSize: fontSize,
-            aspectPreset: aspectPreset
+            aspectPreset: aspectPreset,
+            emptyPlaceholder: emptyPlaceholder
         ) else { return }
 
         let now = CMClockGetTime(CMClockGetHostTimeClock())

@@ -51,18 +51,26 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.cohere.transcribe.core.AppUiLanguage
 import com.cohere.transcribe.core.TranscriptMode
+import com.cohere.transcribe.core.pickText
 import com.cohere.transcribe.translator.model.CohereModelVariant
 import com.cohere.transcribe.translator.model.ExecutionProviderMode
 import com.cohere.transcribe.translator.model.QwenLlmModelVariant
+import com.cohere.transcribe.translator.model.description
+import com.cohere.transcribe.translator.model.displayName
+import com.cohere.transcribe.translator.model.shortBadge
+import com.cohere.transcribe.translator.model.subtitle
 import com.cohere.transcribe.translator.translate.BergamotLanguageRouter
 import com.cohere.transcribe.translator.translate.TranslatorBackend
+import com.cohere.transcribe.translator.translate.displayName
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ModelsSettingsTab(
     state: MainUiState,
+    onUiLanguageSelected: (AppUiLanguage) -> Unit,
     onDownloadModel: (CohereModelVariant) -> Unit,
     onCancelDownload: (CohereModelVariant) -> Unit,
     onLoadModel: (CohereModelVariant) -> Unit,
@@ -99,6 +107,8 @@ fun ModelsSettingsTab(
     onSaveApiConfig: (String, String, String) -> Unit,
     onRefreshModels: () -> Unit
 ) {
+    val lang = LocalUiLanguage.current
+    val strings = LocalStrings.current
     val scrollState = rememberScrollState()
     val hw = state.hardwareProfile
 
@@ -122,6 +132,39 @@ fun ModelsSettingsTab(
     ) {
         Spacer(modifier = Modifier.height(2.dp))
 
+        // Section 0: Interface Language Card
+        Text(
+            text = strings.uiLanguageLabel,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold
+        )
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = strings.uiLanguageSubtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    AppUiLanguage.entries.forEach { option ->
+                        FilterChip(
+                            selected = state.uiLanguage == option,
+                            onClick = { onUiLanguageSelected(option) },
+                            label = { Text(option.nativeName) }
+                        )
+                    }
+                }
+            }
+        }
+
         // Section 1: Cohere Transcribe 2.0 Models
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -129,12 +172,12 @@ fun ModelsSettingsTab(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "語音模型",
+                text = strings.sectionSpeechModelsShort,
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold
             )
             IconButton(onClick = onRefreshModels, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Rounded.Refresh, contentDescription = "重新整理", modifier = Modifier.size(18.dp))
+                Icon(Icons.Rounded.Refresh, contentDescription = strings.refresh, modifier = Modifier.size(18.dp))
             }
         }
 
@@ -160,18 +203,18 @@ fun ModelsSettingsTab(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = variant.displayNameZh,
+                                text = variant.displayName(lang),
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
                                 text = if (variant.totalApproxBytes > 0L) {
-                                    "約 %.2f GB • 建議記憶體 ≥ %.0f GB".format(
+                                    "~%.2f GB • RAM ≥ %.0f GB".format(
                                         variant.totalApproxBytes / (1024.0 * 1024.0 * 1024.0),
                                         variant.recommendedMinRamGb
                                     )
                                 } else {
-                                    variant.subtitleZh
+                                    variant.subtitle(lang)
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -180,7 +223,7 @@ fun ModelsSettingsTab(
                         if (isActive) {
                             Icon(
                                 Icons.Rounded.CheckCircle,
-                                contentDescription = "使用中",
+                                contentDescription = strings.inUse,
                                 tint = MaterialTheme.colorScheme.secondary
                             )
                         }
@@ -216,40 +259,40 @@ fun ModelsSettingsTab(
                             OutlinedButton(onClick = onImportLocalFolder) {
                                 Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("匯入資料夾")
+                                Text(strings.importFolder)
                             }
                             if (isDownloaded && !isActive) {
                                 Button(onClick = { onLoadModel(variant) }, enabled = !state.isLoadingModel) {
-                                    Text("載入")
+                                    Text(strings.load)
                                 }
                             }
                             if (isDownloaded) {
                                 IconButton(onClick = { onDeleteModel(variant) }) {
-                                    Icon(Icons.Rounded.Delete, contentDescription = "刪除模型")
+                                    Icon(Icons.Rounded.Delete, contentDescription = strings.delete)
                                 }
                             }
                         } else if (dl?.isDownloading == true) {
                             OutlinedButton(onClick = { onCancelDownload(variant) }) {
-                                Text("暫停下載")
+                                Text(strings.pauseDownload)
                             }
                         } else if (isDownloaded) {
                             if (isActive) {
                                 OutlinedButton(onClick = { onLoadModel(variant) }, enabled = !state.isLoadingModel) {
-                                    Text("重新載入")
+                                    Text(strings.reload)
                                 }
                             } else {
                                 Button(onClick = { onLoadModel(variant) }, enabled = !state.isLoadingModel) {
-                                    Text("載入")
+                                    Text(strings.load)
                                 }
                             }
                             OutlinedButton(onClick = { onDeleteModel(variant) }) {
-                                Text("刪除")
+                                Text(strings.delete)
                             }
                         } else {
                             Button(onClick = { onDownloadModel(variant) }) {
                                 Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text(if ((dl?.downloadedBytes ?: 0L) > 0L) "繼續下載" else "下載")
+                                Text(if ((dl?.downloadedBytes ?: 0L) > 0L) strings.resumeDownload else strings.download)
                             }
                         }
                     }
@@ -259,7 +302,7 @@ fun ModelsSettingsTab(
 
         // Section 2: Recognition & Translation
         Text(
-            text = "辨識與翻譯",
+            text = strings.sectionRecognitionTranslation,
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.padding(top = 4.dp)
@@ -276,17 +319,17 @@ fun ModelsSettingsTab(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("辨識輸出模式", style = MaterialTheme.typography.bodyMedium)
+                    Text(strings.transcriptOutputMode, style = MaterialTheme.typography.bodyMedium)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(
                             selected = state.transcriptMode == TranscriptMode.CLEAN,
                             onClick = { onTranscriptModeSelected(TranscriptMode.CLEAN) },
-                            label = { Text("精簡") }
+                            label = { Text(strings.modeCleanChip) }
                         )
                         FilterChip(
                             selected = state.transcriptMode == TranscriptMode.VERBATIM,
                             onClick = { onTranscriptModeSelected(TranscriptMode.VERBATIM) },
-                            label = { Text("逐字") }
+                            label = { Text(strings.modeVerbatimChip) }
                         )
                     }
                 }
@@ -298,7 +341,7 @@ fun ModelsSettingsTab(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("自動翻譯", style = MaterialTheme.typography.bodyMedium)
+                    Text(strings.autoTranslateLabel, style = MaterialTheme.typography.bodyMedium)
                     Switch(checked = state.autoTranslate, onCheckedChange = onAutoTranslateToggled)
                 }
 
@@ -307,7 +350,7 @@ fun ModelsSettingsTab(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("中文轉台灣繁體（OpenCC）", style = MaterialTheme.typography.bodyMedium)
+                    Text(strings.convertTraditionalShort, style = MaterialTheme.typography.bodyMedium)
                     Switch(
                         checked = state.convertChineseToTraditional,
                         onCheckedChange = onConvertTraditionalToggled
@@ -327,7 +370,7 @@ fun ModelsSettingsTab(
                             selected = state.translatorBackend == backend,
                             onClick = { onTranslatorBackendSelected(backend) }
                         )
-                        Text(backend.displayNameZh, style = MaterialTheme.typography.bodyMedium)
+                        Text(backend.displayName(lang), style = MaterialTheme.typography.bodyMedium)
                     }
                 }
 
@@ -335,9 +378,9 @@ fun ModelsSettingsTab(
                     TranslatorBackend.BERGAMOT_MARIAN, TranslatorBackend.HYBRID_DIRECT -> {
                         Text(
                             text = if (state.translatorBackend == TranslatorBackend.BERGAMOT_MARIAN) {
-                                "主力離線引擎：Mozilla Firefox Translations（MarianMT / Bergamot）原生 ARM64 I8MM 引擎，僅 21–55 MB／語向、極速省電、支援經英文中轉（如日 → 英 → 繁中）。點選可預先下載或移除："
+                                strings.marianAndroidDesc
                             } else {
-                                "優先使用 Google 線上直譯；斷網或受限時自動切換至 MarianMT / Bergamot 離線神經翻譯（下方可預先下載離線備援語言包）："
+                                strings.hybridAndroidDesc
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -346,7 +389,7 @@ fun ModelsSettingsTab(
                             onClick = onTestBergamotTranslation,
                             enabled = !state.isTestingBergamot
                         ) {
-                            Text(if (state.isTestingBergamot) "測試／下載中..." else "測試 MarianMT / Bergamot 離線翻譯")
+                            Text(if (state.isTestingBergamot) strings.testingOrDownloading else strings.testMarianBtn)
                         }
                         if (state.bergamotTestResult != null) {
                             Text(
@@ -380,8 +423,8 @@ fun ModelsSettingsTab(
                                         Text(
                                             when {
                                                 dlStatus != null -> dlStatus
-                                                isInstalled -> "✓ ${spec.labelZh} ×"
-                                                else -> "↓ ${spec.labelZh} (${spec.approxSizeMb}MB)"
+                                                isInstalled -> "✓ ${spec.displayLabel(lang)} ×"
+                                                else -> "↓ ${spec.displayLabel(lang)} (${spec.approxSizeMb}MB)"
                                             }
                                         )
                                     }
@@ -393,9 +436,9 @@ fun ModelsSettingsTab(
                         val activeQwen = state.activeLoadedQwenVariant
                         Text(
                             text = if (activeQwen != null) {
-                                "● 本機 Qwen LLM 運作中：${activeQwen.displayNameZh}（${state.activeQwenLabel}）。語意準確度最高，但極度吃 CPU／記憶體與電量；追求最低延遲與省電請切換至 MarianMT / Bergamot。"
+                                "● ${activeQwen.displayName(lang)} (${state.activeQwenLabel})"
                             } else {
-                                "⚠ 尚未載入本機 Qwen 模型，請在下方下載 Qwen3.5 0.8B／2B 或匯入 .gguf 並點擊「載入」（高準確度，但很吃運算資源）。"
+                                strings.qwenWarningAndroid
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = if (activeQwen != null) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
@@ -405,7 +448,7 @@ fun ModelsSettingsTab(
                                 onClick = onTestQwenTranslation,
                                 enabled = !state.isTestingQwen && !state.isLoadingQwenModel
                             ) {
-                                Text(if (state.isTestingQwen) "測試中..." else "測試本機 ${activeQwen.shortBadgeZh} 翻譯")
+                                Text(if (state.isTestingQwen) strings.testingTranslation else "${strings.testTranslation} ${activeQwen.shortBadge(lang)}")
                             }
                         }
                         if (state.qwenTestResult != null) {
@@ -424,21 +467,21 @@ fun ModelsSettingsTab(
                         OutlinedTextField(
                             value = apiEndpointDraft,
                             onValueChange = { apiEndpointDraft = it },
-                            label = { Text("API Endpoint URL") },
+                            label = { Text(strings.apiEndpointLabel) },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
                         OutlinedTextField(
                             value = apiModelDraft,
                             onValueChange = { apiModelDraft = it },
-                            label = { Text("模型名稱（如 gpt-4o-mini）") },
+                            label = { Text(strings.apiModelLabel) },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
                         OutlinedTextField(
                             value = apiKeyDraft,
                             onValueChange = { apiKeyDraft = it },
-                            label = { Text("API Key（僅儲存於本機）") },
+                            label = { Text(strings.apiKeyLabel) },
                             visualTransformation = PasswordVisualTransformation(),
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
@@ -446,7 +489,7 @@ fun ModelsSettingsTab(
                         Button(
                             onClick = { onSaveApiConfig(apiEndpointDraft, apiKeyDraft, apiModelDraft) }
                         ) {
-                            Text("儲存 API 設定")
+                            Text(strings.saveApiConfig)
                         }
                     }
                 }
@@ -455,7 +498,7 @@ fun ModelsSettingsTab(
 
         // Section 2.5: Local Offline Qwen LLM Models (High Accuracy, Heavy Compute)
         Text(
-            text = "本機 Qwen LLM 離線翻譯（高準確度・很吃運算資源）",
+            text = strings.qwenSectionTitleAndroid,
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.padding(top = 4.dp)
@@ -466,7 +509,7 @@ fun ModelsSettingsTab(
             modifier = Modifier.fillMaxWidth()
         ) {
             Text(
-                text = "⚠ 效能與耗電提醒：Qwen3.5（0.8B / 2B）的上下文理解與翻譯準確度明顯高於傳統翻譯，但非常吃 CPU 算力、記憶體與電量，容易增加延遲與發熱。日常即時看片字幕建議優先使用上方的 MarianMT / Bergamot。",
+                text = strings.qwenWarningAndroid,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSecondaryContainer,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
@@ -503,18 +546,18 @@ fun ModelsSettingsTab(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = variant.displayNameZh,
+                                text = variant.displayName(lang),
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
                                 text = if (variant.expectedSizeBytes > 0L) {
-                                    "約 %.2f GB • 建議記憶體 ≥ %.0f GB".format(
+                                    "~%.2f GB • RAM ≥ %.0f GB".format(
                                         variant.expectedSizeBytes / (1024.0 * 1024.0 * 1024.0),
                                         variant.recommendedMinRamGb
                                     )
                                 } else {
-                                    variant.subtitleZh
+                                    variant.subtitle(lang)
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -522,9 +565,9 @@ fun ModelsSettingsTab(
                             if (variant.isBuiltInDownload) {
                                 Text(
                                     text = if (isActive && state.activeQwenLabel.isNotBlank()) {
-                                        "${variant.subtitleZh} • 目前：${state.activeQwenLabel}"
+                                        "${variant.subtitle(lang)} • ${strings.inUse}: ${state.activeQwenLabel}"
                                     } else {
-                                        variant.subtitleZh
+                                        variant.subtitle(lang)
                                     },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -532,7 +575,14 @@ fun ModelsSettingsTab(
                             }
                             if (lowRamFor2B) {
                                 Text(
-                                    text = "提醒：本機記憶體僅 %.1f GB，載入 Qwen3.5 2B 非常吃資源，建議改用 MarianMT 或 0.8B".format(hw.totalRamGb),
+                                    text = pickText(
+                                        lang,
+                                        "提醒：本機記憶體僅 %.1f GB，建議改用 MarianMT 或 0.8B",
+                                        "Notice: %.1f GB RAM detected. MarianMT or 0.8B is recommended.",
+                                        "注意: RAM %.1f GB のため MarianMT または 0.8B を推奨。",
+                                        "알림: RAM %.1f GB 감지. MarianMT 또는 0.8B 권장.",
+                                        "提醒：本机内存仅 %.1f GB，建议改用 MarianMT 或 0.8B"
+                                    ).format(hw.totalRamGb),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.error
                                 )
@@ -541,7 +591,7 @@ fun ModelsSettingsTab(
                         if (isActive) {
                             Icon(
                                 Icons.Rounded.CheckCircle,
-                                contentDescription = "使用中",
+                                contentDescription = strings.inUse,
                                 tint = MaterialTheme.colorScheme.secondary
                             )
                         }
@@ -565,7 +615,7 @@ fun ModelsSettingsTab(
                         } else {
                             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                             Text(
-                                text = "匯入中 %.1f MB...".format(dl.downloadedBytes / (1024.0 * 1024.0)),
+                                text = "${strings.loading} %.1f MB".format(dl.downloadedBytes / (1024.0 * 1024.0)),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary
                             )
@@ -589,44 +639,44 @@ fun ModelsSettingsTab(
                             ) {
                                 Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("匯入 .gguf")
+                                Text(pickText(lang, "匯入 .gguf", "Import .gguf", ".gguf を選択", ".gguf 가져오기", "导入 .gguf"))
                             }
                             if (isDownloaded) {
                                 if (isActive) {
                                     OutlinedButton(onClick = onUnloadQwenModel, enabled = !state.isLoadingQwenModel) {
-                                        Text("卸載")
+                                        Text(strings.unload)
                                     }
                                 } else {
                                     Button(onClick = { onLoadQwenModel(variant) }, enabled = !state.isLoadingQwenModel) {
-                                        Text(if (state.isLoadingQwenModel && state.selectedQwenVariant == variant) "載入中..." else "載入")
+                                        Text(if (state.isLoadingQwenModel && state.selectedQwenVariant == variant) strings.loading else strings.load)
                                     }
                                 }
                                 IconButton(onClick = { onDeleteQwenModel(variant) }) {
-                                    Icon(Icons.Rounded.Delete, contentDescription = "刪除模型")
+                                    Icon(Icons.Rounded.Delete, contentDescription = strings.delete)
                                 }
                             }
                         } else if (dl?.isDownloading == true) {
                             OutlinedButton(onClick = { onCancelQwenDownload(variant) }) {
-                                Text("暫停下載")
+                                Text(strings.pauseDownload)
                             }
                         } else if (isDownloaded) {
                             if (isActive) {
                                 OutlinedButton(onClick = onUnloadQwenModel, enabled = !state.isLoadingQwenModel) {
-                                    Text("卸載")
+                                    Text(strings.unload)
                                 }
                             } else {
                                 Button(onClick = { onLoadQwenModel(variant) }, enabled = !state.isLoadingQwenModel) {
-                                    Text(if (state.isLoadingQwenModel && state.selectedQwenVariant == variant) "載入中..." else "載入")
+                                    Text(if (state.isLoadingQwenModel && state.selectedQwenVariant == variant) strings.loading else strings.load)
                                 }
                             }
                             OutlinedButton(onClick = { onDeleteQwenModel(variant) }) {
-                                Text("刪除")
+                                Text(strings.delete)
                             }
                         } else {
                             Button(onClick = { onDownloadQwenModel(variant) }) {
                                 Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text(if ((dl?.downloadedBytes ?: 0L) > 0L) "繼續下載" else "下載")
+                                Text(if ((dl?.downloadedBytes ?: 0L) > 0L) strings.resumeDownload else strings.download)
                             }
                         }
                     }
@@ -639,14 +689,14 @@ fun ModelsSettingsTab(
                 onClick = { onTranslatorBackendSelected(TranslatorBackend.LOCAL_QWEN) },
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("立即切換為本機 ${state.activeLoadedQwenVariant.shortBadgeZh} 離線翻譯")
+                Text("${strings.load} ${state.activeLoadedQwenVariant.shortBadge(lang)}")
             }
             OutlinedButton(
                 onClick = onTestQwenTranslation,
                 enabled = !state.isTestingQwen && !state.isLoadingQwenModel,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text(if (state.isTestingQwen) "測試中..." else "測試本機 ${state.activeLoadedQwenVariant.shortBadgeZh} 翻譯")
+                Text(if (state.isTestingQwen) strings.testingTranslation else "${strings.testTranslation} ${state.activeLoadedQwenVariant.shortBadge(lang)}")
             }
             if (state.qwenTestResult != null) {
                 Text(
@@ -663,7 +713,7 @@ fun ModelsSettingsTab(
 
         // Section 3: Always-Visible Live Latency & Anti-Rewrite Switches
         Text(
-            text = "即時字幕延遲與防誤判開關",
+            text = strings.sectionVadAndroid,
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.padding(top = 4.dp)
@@ -676,7 +726,7 @@ fun ModelsSettingsTab(
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "斷句速度預設",
+                    text = strings.splitSpeedPreset,
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurface
                 )
@@ -691,7 +741,7 @@ fun ModelsSettingsTab(
                         FilterChip(
                             selected = selected,
                             onClick = { onApplyLatencyPreset(preset) },
-                            label = { Text(preset.labelZh) }
+                            label = { Text(preset.label(lang)) }
                         )
                     }
                 }
@@ -699,36 +749,36 @@ fun ModelsSettingsTab(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
 
                 ToggleSettingRow(
-                    title = "說話中即時預覽翻譯（Interim）",
-                    subtitle = "預設開：每 1 秒即時更新翻譯，延遲最低；關閉可避免句子改寫",
+                    title = strings.liveInterimTitle,
+                    subtitle = strings.liveInterimDesc,
                     checked = state.liveInterimEnabled,
                     onCheckedChange = onLiveInterimToggled
                 )
 
                 ToggleSettingRow(
-                    title = "自動語言黏性鎖定（Sticky AUTO）",
-                    subtitle = "預設關：關閉可避免自動辨識鎖錯語言或雙語影片異常",
+                    title = strings.stickyAutoTitle,
+                    subtitle = strings.stickyAutoDesc,
                     checked = state.enableStickyAutoLanguage,
                     onCheckedChange = onStickyAutoLangToggled
                 )
 
                 ToggleSettingRow(
-                    title = "防重複迴圈攔截（Repetition Guard）",
-                    subtitle = "預設關：關閉時輸出原始 Cohere 解碼結果不截斷",
+                    title = strings.repGuardTitle,
+                    subtitle = strings.repGuardDesc,
                     checked = state.enableRepetitionGuard,
                     onCheckedChange = onRepetitionGuardToggled
                 )
 
                 ToggleSettingRow(
-                    title = "純標點雜訊過濾（Transcript Sanitizer）",
-                    subtitle = "預設關：關閉時保留所有短句與標點輸出",
+                    title = strings.sanitizerTitle,
+                    subtitle = strings.sanitizerDesc,
                     checked = state.enableTranscriptSanitizer,
                     onCheckedChange = onTranscriptSanitizerToggled
                 )
 
                 ToggleSettingRow(
-                    title = "嚴格斷句過濾與平滑谷值（Strict VAD）",
-                    subtitle = "預設關：關閉時保留所有短語並採用最直接低延遲切分",
+                    title = strings.strictVadTitle,
+                    subtitle = strings.strictVadDesc,
                     checked = state.enableStrictVadFilter,
                     onCheckedChange = onStrictVadFilterToggled
                 )
@@ -738,7 +788,7 @@ fun ModelsSettingsTab(
                         onClick = onDisableAllAntiRewriteFilters,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("一鍵關閉所有防誤判（最低延遲）")
+                        Text(strings.disableAllFilters)
                     }
                 }
             }
@@ -767,19 +817,19 @@ fun ModelsSettingsTab(
                     Spacer(modifier = Modifier.width(8.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "進階設定（天璣 9200 / Silero VAD）",
+                            text = strings.advancedHardwareTitle,
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Medium
                         )
                         Text(
-                            text = "${if (hw.isDimensity9200Class) "天璣 9200" else hw.socModel} • ${state.numThreads}T • 停頓 ${state.vadHangoverMs}ms",
+                            text = "${hw.socModel} • ${state.numThreads}T • ${state.vadHangoverMs}ms",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     Icon(
                         imageVector = if (advancedExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                        contentDescription = if (advancedExpanded) "收合進階設定" else "展開進階設定"
+                        contentDescription = if (advancedExpanded) strings.metricCollapseDesc else strings.metricExpandDesc
                     )
                 }
 
@@ -791,7 +841,14 @@ fun ModelsSettingsTab(
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 
                         Text(
-                            text = "${hw.deviceModel} • ${hw.cpuCores} 核 • RAM %.1f GB • 剩餘儲存 %.2f GB".format(
+                            text = pickText(
+                                lang,
+                                "${hw.deviceModel} • ${hw.cpuCores} 核 • RAM %.1f GB • 可用 %.2f GB",
+                                "${hw.deviceModel} • ${hw.cpuCores} cores • RAM %.1f GB • Free %.2f GB",
+                                "${hw.deviceModel} • ${hw.cpuCores}コア • RAM %.1f GB • 空き %.2f GB",
+                                "${hw.deviceModel} • ${hw.cpuCores}코어 • RAM %.1f GB • 여유 %.2f GB",
+                                "${hw.deviceModel} • ${hw.cpuCores} 核 • RAM %.1f GB • 可用 %.2f GB"
+                            ).format(
                                 hw.totalRamGb,
                                 state.availableStorageBytes / (1024.0 * 1024.0 * 1024.0)
                             ),
@@ -811,13 +868,13 @@ fun ModelsSettingsTab(
                                     onClick = { onExecutionProviderSelected(ep) }
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(ep.displayNameZh, style = MaterialTheme.typography.bodyMedium)
-                                    Text(ep.descriptionZh, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(ep.displayName(lang), style = MaterialTheme.typography.bodyMedium)
+                                    Text(ep.description(lang), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                         }
 
-                        Text("CPU 推論執行緒：${state.numThreads}", style = MaterialTheme.typography.bodyMedium)
+                        Text(strings.cpuThreadsLabel(state.numThreads), style = MaterialTheme.typography.bodyMedium)
                         Slider(
                             value = state.numThreads.toFloat(),
                             onValueChange = { onNumThreadsChanged(it.roundToInt()) },
@@ -826,13 +883,13 @@ fun ModelsSettingsTab(
                         )
                         if (state.activeLoadedVariant != null) {
                             OutlinedButton(onClick = onApplyThreads, enabled = !state.isLoadingModel && !state.isTranscribing) {
-                                Text("套用執行緒數並重載模型")
+                                Text(strings.applyThreadsReload)
                             }
                         }
 
                         ToggleSettingRow(
-                            title = "CPU 積極喚醒（Allow Spinning）",
-                            subtitle = "預設關：開啟可再降低解碼延遲，但會增加耗電與發熱",
+                            title = strings.cpuAllowSpinningTitle,
+                            subtitle = strings.cpuAllowSpinningDesc,
                             checked = state.cpuAllowSpinning,
                             onCheckedChange = onCpuAllowSpinningToggled
                         )
@@ -840,7 +897,14 @@ fun ModelsSettingsTab(
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 
                         Text(
-                            text = "VAD 靈敏度門檻：${(state.vadThreshold * 100).roundToInt()}%",
+                            text = pickText(
+                                lang,
+                                "VAD 靈敏度門檻：${(state.vadThreshold * 100).roundToInt()}%",
+                                "VAD threshold: ${(state.vadThreshold * 100).roundToInt()}%",
+                                "VAD 感度しきい値: ${(state.vadThreshold * 100).roundToInt()}%",
+                                "VAD 민감도 임계값: ${(state.vadThreshold * 100).roundToInt()}%",
+                                "VAD 灵敏度阈值：${(state.vadThreshold * 100).roundToInt()}%"
+                            ),
                             style = MaterialTheme.typography.bodyMedium
                         )
                         Slider(
@@ -850,7 +914,14 @@ fun ModelsSettingsTab(
                         )
 
                         Text(
-                            text = "句尾停頓斷句：${state.vadHangoverMs} ms",
+                            text = pickText(
+                                lang,
+                                "句尾停頓斷句：${state.vadHangoverMs} ms",
+                                "Hangover split: ${state.vadHangoverMs} ms",
+                                "無音区切り待ち: ${state.vadHangoverMs} ms",
+                                "문장 끝 정지 분할: ${state.vadHangoverMs} ms",
+                                "句尾停顿断句：${state.vadHangoverMs} ms"
+                            ),
                             style = MaterialTheme.typography.bodyMedium
                         )
                         Slider(
@@ -860,7 +931,14 @@ fun ModelsSettingsTab(
                         )
 
                         Text(
-                            text = "強制切句上限：%.1f 秒".format(state.vadHardSplitMs / 1000.0),
+                            text = pickText(
+                                lang,
+                                "強制切句上限：%.1f 秒",
+                                "Hard split max: %.1f s",
+                                "最大強制区切り: %.1f 秒",
+                                "최대 강제 분할: %.1f 초",
+                                "强制切句上限：%.1f 秒"
+                            ).format(state.vadHardSplitMs / 1000.0),
                             style = MaterialTheme.typography.bodyMedium
                         )
                         Slider(

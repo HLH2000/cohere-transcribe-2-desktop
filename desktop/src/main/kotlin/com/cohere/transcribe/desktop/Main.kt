@@ -1,5 +1,6 @@
 package com.cohere.transcribe.desktop
 
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -10,19 +11,29 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import com.cohere.transcribe.core.AppStrings
 import com.cohere.transcribe.desktop.service.DesktopEngineHub
 import com.cohere.transcribe.desktop.service.DesktopLiveController
 import com.cohere.transcribe.desktop.ui.CohereDesktopTheme
 import com.cohere.transcribe.desktop.ui.DesktopFloatingOverlayWindow
 import com.cohere.transcribe.desktop.ui.DesktopMainScreen
+import com.cohere.transcribe.desktop.ui.LocalStrings
+import com.cohere.transcribe.desktop.ui.LocalUiLanguage
 
 fun main() = application {
     val hub = remember { DesktopEngineHub() }
     val liveController = remember { DesktopLiveController(hub) }
 
+    val uiLanguage by hub.uiLanguage.collectAsState()
+    val resolvedLang = remember(uiLanguage) { uiLanguage.resolve() }
+    val strings = remember(resolvedLang) { AppStrings.forLanguage(resolvedLang) }
+
     var overlayShowOriginal by remember { mutableStateOf(hub.prefs.overlayShowOriginal) }
     var overlayFontSizeSp by remember { mutableStateOf(hub.prefs.overlayFontSizeSp) }
     var overlayClickThrough by remember { mutableStateOf(hub.prefs.overlayClickThrough) }
+    var overlayWidthPreset by remember { mutableStateOf(hub.prefs.overlayWidthPreset) }
+    var overlayPosX by remember { mutableStateOf(hub.prefs.overlayPosX) }
+    var overlayPosY by remember { mutableStateOf(hub.prefs.overlayPosY) }
 
     DisposableEffect(Unit) {
         val hook = Thread {
@@ -39,58 +50,83 @@ fun main() = application {
 
     val liveState by hub.liveOverlayState.collectAsState()
 
-    CohereDesktopTheme {
-        Window(
-            onCloseRequest = {
-                liveController.close()
-                hub.close()
-                exitApplication()
-            },
-            title = "Cohere Transcribe 2.0 桌面版",
-            state = rememberWindowState(width = 1120.dp, height = 740.dp)
-        ) {
-            DesktopMainScreen(
-                hub = hub,
-                liveController = liveController,
-                overlayShowOriginal = overlayShowOriginal,
-                overlayFontSizeSp = overlayFontSizeSp,
-                overlayClickThrough = overlayClickThrough,
-                onOverlayShowOriginalChanged = {
-                    overlayShowOriginal = it
-                    hub.prefs.overlayShowOriginal = it
+    CompositionLocalProvider(
+        LocalUiLanguage provides resolvedLang,
+        LocalStrings provides strings
+    ) {
+        CohereDesktopTheme {
+            Window(
+                onCloseRequest = {
+                    liveController.close()
+                    hub.close()
+                    exitApplication()
                 },
-                onOverlayClickThroughChanged = {
-                    overlayClickThrough = it
-                    hub.prefs.overlayClickThrough = it
-                }
-            )
-        }
+                title = strings.desktopWindowTitle,
+                state = rememberWindowState(width = 1120.dp, height = 740.dp)
+            ) {
+                DesktopMainScreen(
+                    hub = hub,
+                    liveController = liveController,
+                    overlayShowOriginal = overlayShowOriginal,
+                    overlayFontSizeSp = overlayFontSizeSp,
+                    overlayClickThrough = overlayClickThrough,
+                    overlayWidthPreset = overlayWidthPreset,
+                    onOverlayShowOriginalChanged = {
+                        overlayShowOriginal = it
+                        hub.prefs.overlayShowOriginal = it
+                    },
+                    onOverlayClickThroughChanged = {
+                        overlayClickThrough = it
+                        hub.prefs.overlayClickThrough = it
+                    },
+                    onOverlayWidthPresetChanged = { preset ->
+                        overlayWidthPreset = preset
+                        hub.prefs.overlayWidthPreset = preset
+                    },
+                    onResetOverlayPosition = {
+                        overlayPosX = -1
+                        overlayPosY = -1
+                        hub.prefs.overlayPosX = -1
+                        hub.prefs.overlayPosY = -1
+                    }
+                )
+            }
 
-        if (liveState.isRunning) {
-            DesktopFloatingOverlayWindow(
-                state = liveState,
-                showOriginal = overlayShowOriginal,
-                fontSizeSp = overlayFontSizeSp,
-                clickThrough = overlayClickThrough,
-                onTogglePause = { liveController.togglePause() },
-                onClose = { liveController.stop() },
-                onToggleOriginal = {
-                    val next = !overlayShowOriginal
-                    overlayShowOriginal = next
-                    hub.prefs.overlayShowOriginal = next
-                },
-                onFontSizeChanged = { next ->
-                    overlayFontSizeSp = next
-                    hub.prefs.overlayFontSizeSp = next
-                },
-                onToggleCaptureSource = { liveController.toggleCaptureSource() },
-                onSwitchToMicrophone = { liveController.switchToMicrophone() },
-                onToggleClickThrough = {
-                    val next = !overlayClickThrough
-                    overlayClickThrough = next
-                    hub.prefs.overlayClickThrough = next
-                }
-            )
+            if (liveState.isRunning) {
+                DesktopFloatingOverlayWindow(
+                    state = liveState,
+                    showOriginal = overlayShowOriginal,
+                    fontSizeSp = overlayFontSizeSp,
+                    clickThrough = overlayClickThrough,
+                    widthPreset = overlayWidthPreset,
+                    savedPosX = overlayPosX,
+                    savedPosY = overlayPosY,
+                    onPositionSaved = { x, y ->
+                        overlayPosX = x
+                        overlayPosY = y
+                        hub.prefs.overlayPosX = x
+                        hub.prefs.overlayPosY = y
+                    },
+                    onTogglePause = { liveController.togglePause() },
+                    onClose = { liveController.stop() },
+                    onToggleOriginal = {
+                        val next = !overlayShowOriginal
+                        overlayShowOriginal = next
+                        hub.prefs.overlayShowOriginal = next
+                    },
+                    onFontSizeChanged = { next ->
+                        overlayFontSizeSp = next
+                        hub.prefs.overlayFontSizeSp = next
+                    },
+                    onToggleCaptureSource = { liveController.toggleCaptureSource() },
+                    onSwitchToMicrophone = { liveController.switchToMicrophone() },
+                    onToggleClickThrough = {
+                        val next = !overlayClickThrough
+                        overlayClickThrough = next
+                        hub.prefs.overlayClickThrough = next
+                    }
+                )
+            }
         }
     }
 }

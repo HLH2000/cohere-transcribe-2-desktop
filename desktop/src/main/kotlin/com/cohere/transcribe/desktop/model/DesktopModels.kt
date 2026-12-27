@@ -178,3 +178,29 @@ enum class DesktopModelVariant(
         }
     }
 }
+
+fun DesktopExecutionProvider.displayName(lang: com.cohere.transcribe.core.ResolvedUiLanguage): String = when (this) {
+    DesktopExecutionProvider.CPU -> com.cohere.transcribe.core.pickText(lang, "CPU 多核心（推薦／最穩定）", "CPU Multi-core (Recommended)", "CPU マルチコア（推奨・安定）", "CPU 멀티코어 (권장/안정)", "CPU 多核心（推荐／最稳定）")
+    DesktopExecutionProvider.COREML -> com.cohere.transcribe.core.pickText(lang, "Apple CoreML（ANE / GPU 加速）", "Apple CoreML (ANE / GPU)", "Apple CoreML（ANE / GPU 加速）", "Apple CoreML (ANE / GPU 가속)", "Apple CoreML（ANE / GPU 加速）")
+    DesktopExecutionProvider.DIRECTML -> com.cohere.transcribe.core.pickText(lang, "DirectML（Windows GPU 通用加速）", "DirectML (Windows GPU)", "DirectML（Windows GPU 加速）", "DirectML (Windows GPU 가속)", "DirectML（Windows GPU 通用加速）")
+    DesktopExecutionProvider.CUDA -> com.cohere.transcribe.core.pickText(lang, "NVIDIA CUDA（獨顯極速）", "NVIDIA CUDA (Discrete GPU)", "NVIDIA CUDA（GPU 高速化）", "NVIDIA CUDA (외장 GPU)", "NVIDIA CUDA（独显极速）")
+}
+
+fun DesktopExecutionProvider.description(lang: com.cohere.transcribe.core.ResolvedUiLanguage): String = when (this) {
+    DesktopExecutionProvider.CPU -> com.cohere.transcribe.core.pickText(lang, "支援 AVX2/NEON，Nano 與 Full 模型皆可直接穩定執行", "AVX2/NEON CPU execution for Nano and Full models", "AVX2/NEON 対応、Nano / Full 両モデルで安定動作", "AVX2/NEON 지원, Nano/Full 모델 안정 실행", "支持 AVX2/NEON，Nano 与 Full 模型皆可直接稳定运行")
+    DesktopExecutionProvider.COREML -> com.cohere.transcribe.core.pickText(lang, "macOS Apple Silicon 專用；若運算子不兼容自動回退 CPU", "macOS Apple Silicon only; falls back to CPU if needed", "macOS Apple Silicon 専用（非対応演算子は CPU へ）", "macOS Apple Silicon 전용 (미지원 시 CPU 전환)", "macOS Apple Silicon 专用；若算子不兼容自动回退 CPU")
+    DesktopExecutionProvider.DIRECTML -> com.cohere.transcribe.core.pickText(lang, "支援 NVIDIA / AMD / Intel 顯卡（需含 DirectML 的 ONNX Runtime）", "Supports NVIDIA / AMD / Intel GPUs with DirectML ORT", "NVIDIA / AMD / Intel GPU 対応（DirectML ORT 必須）", "NVIDIA / AMD / Intel GPU 지원 (DirectML ORT 필요)", "支持 NVIDIA / AMD / Intel 显卡（需含 DirectML 的 ONNX Runtime）")
+    DesktopExecutionProvider.CUDA -> com.cohere.transcribe.core.pickText(lang, "需搭配 onnxruntime_gpu 建置與 CUDA 驅動", "Requires onnxruntime_gpu build and CUDA drivers", "onnxruntime_gpu ビルドと CUDA ドライバが必要", "onnxruntime_gpu 빌드 및 CUDA 드라이버 필요", "需搭配 onnxruntime_gpu 构建与 CUDA 驱动")
+}
+
+fun DesktopModelVariant.displayName(lang: com.cohere.transcribe.core.ResolvedUiLanguage): String = when (this) {
+    DesktopModelVariant.COHERE_2_NANO_INT8 -> "Cohere Transcribe 2.0 Nano (450M INT8)"
+    DesktopModelVariant.COHERE_2_FULL_INT8 -> "Cohere Transcribe 2.0 Full (2.1B INT8)"
+    DesktopModelVariant.CUSTOM_LOCAL -> com.cohere.transcribe.core.pickText(lang, "自訂本地模型資料夾", "Custom Local Model Folder", "カスタムローカルモデルフォルダ", "사용자 지정 로컬 모델 폴더", "自定义本地模型文件夹")
+}
+
+fun DesktopModelVariant.subtitle(lang: com.cohere.transcribe.core.ResolvedUiLanguage): String = when (this) {
+    DesktopModelVariant.COHERE_2_NANO_INT8 -> com.cohere.transcribe.core.pickText(lang, "極速低延遲 • 14 語自動偵測 • 適合即時字幕與一般筆電", "Ultra-fast • 14 languages auto-detect • Best for live captions", "高速・低遅延 • 14言語自動検出 • ライブ字幕に最適", "초고속 저지연 • 14개 언어 자동 감지 • 실시간 자막 권장", "极速低延迟 • 14 语自动检测 • 适合实时字幕与一般笔记本")
+    DesktopModelVariant.COHERE_2_FULL_INT8 -> com.cohere.transcribe.core.pickText(lang, "最高辨識精準度 • 桌面記憶體充裕推薦（約 2.9 GB）", "Highest accuracy • Recommended for 16GB+ RAM (~2.9 GB)", "最高精度 • 大容量メモリ環境向け（約 2.9 GB）", "최고 정확도 • 16GB+ RAM 데스크톱 권장 (약 2.9 GB)", "最高识别准确度 • 桌面内存充裕推荐（约 2.9 GB）")
+    DesktopModelVariant.CUSTOM_LOCAL -> com.cohere.transcribe.core.pickText(lang, "匯入已下載的 Cohere Transcribe 2.0 ONNX 模型目錄", "Import an existing Cohere Transcribe 2.0 ONNX folder", "ダウンロード済み ONNX モデルフォルダをインポート", "다운로드한 Cohere 2.0 ONNX 모델 폴더 가져오기", "导入已下载的 Cohere Transcribe 2.0 ONNX 模型目录")
+}

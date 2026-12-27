@@ -7,28 +7,45 @@ struct SettingsModelsView: View {
     @ObservedObject var downloadManager: IOSModelDownloadManager
     @State private var showCustomModelPicker = false
 
+    private var lang: IOSResolvedLanguage { prefs.resolvedUiLanguage }
+    private var strings: IOSAppStrings { prefs.strings }
     private let accent = Color(red: 56/255, green: 189/255, blue: 248/255)
 
     var body: some View {
         Form {
-            Section("裝置記憶體與建議") {
+            Section {
+                Picker(strings.uiLanguageLabel, selection: $prefs.uiLanguage) {
+                    ForEach(IOSUiLanguage.allCases) { option in
+                        Text(option.nativeName).tag(option)
+                    }
+                }
+                .onChange(of: prefs.uiLanguage) { _, _ in
+                    hub.refreshLocalizedPlaceholders()
+                }
+            } header: {
+                Text(strings.uiLanguageLabel)
+            } footer: {
+                Text(strings.uiLanguageFooter)
+            }
+
+            Section(strings.sectionMemory) {
                 let ramGB = IOSModelVariant.physicalMemoryGB
                 HStack {
                     Image(systemName: IOSModelVariant.isFullModelMemoryRecommended ? "checkmark.shield.fill" : "memorychip")
                         .foregroundColor(IOSModelVariant.isFullModelMemoryRecommended ? .green : accent)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(String(format: "偵測到實體記憶體：%.1f GB", ramGB))
+                        Text(strings.detectedRam(ramGB))
                             .font(.subheadline.weight(.semibold))
                         Text(IOSModelVariant.isFullModelMemoryRecommended
-                             ? "記憶體充裕，可依需求嘗試 Full 2.1B 或預設 Nano 450M。"
-                             : "建議使用 Nano 450M INT8，避免 iOS 背景記憶體限制（Jetsam）閃退。")
+                             ? strings.ramSufficient
+                             : strings.ramRecommendNano)
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
                 }
             }
 
-            Section("Cohere Transcribe 2.0 模型") {
+            Section(strings.sectionCohereModels) {
                 ForEach(IOSModelVariant.allCases) { variant in
                     modelRow(variant)
                 }
@@ -39,7 +56,7 @@ struct SettingsModelsView: View {
                         HStack {
                             Text(active.statusText).font(.caption2).foregroundColor(.secondary)
                             Spacer()
-                            Button("取消下載", role: .destructive) { downloadManager.cancel() }
+                            Button(strings.cancelDownload, role: .destructive) { downloadManager.cancel() }
                                 .font(.caption2.bold())
                         }
                     }
@@ -49,42 +66,42 @@ struct SettingsModelsView: View {
                 }
             }
 
-            Section("推論引擎與硬體加速") {
+            Section(strings.sectionInference) {
                 Picker("Execution Provider", selection: $prefs.executionProvider) {
                     ForEach(IOSExecutionProvider.allCases) { ep in
-                        Text(ep.displayNameZh).tag(ep)
+                        Text(ep.displayName(in: lang)).tag(ep)
                     }
                 }
-                Text(prefs.executionProvider.descriptionZh)
+                Text(prefs.executionProvider.description(in: lang))
                     .font(.caption2)
                     .foregroundColor(.secondary)
 
-                Stepper("CPU 執行緒數：\(prefs.numThreads)", value: $prefs.numThreads, in: 1...8)
-                Toggle("允許 CPU Spin-Wait（低延遲但較耗電）", isOn: $prefs.cpuAllowSpinning)
+                Stepper(strings.cpuThreads(prefs.numThreads), value: $prefs.numThreads, in: 1...8)
+                Toggle(strings.cpuSpinWait, isOn: $prefs.cpuAllowSpinning)
 
                 if hub.loadedEngine != nil {
-                    Button("套用設定並重新載入模型") { hub.loadSelectedModel() }
-                    Button("卸載模型釋放記憶體", role: .destructive) { hub.unloadModel() }
+                    Button(strings.applyAndReload) { hub.loadSelectedModel() }
+                    Button(strings.unloadReleaseMem, role: .destructive) { hub.unloadModel() }
                 }
             }
 
-            Section("翻譯後端與繁體中文") {
-                Picker("翻譯引擎", selection: $prefs.translatorBackend) {
+            Section(strings.sectionTranslation) {
+                Picker(strings.translationEngine, selection: $prefs.translatorBackend) {
                     ForEach(IOSTranslatorBackend.allCases) { backend in
-                        Text(backend.displayNameZh).tag(backend)
+                        Text(backend.displayName(in: lang)).tag(backend)
                     }
                 }
-                Toggle("中文輸出轉為台灣繁體（OpenCC）", isOn: $prefs.convertChineseToTraditional)
+                Toggle(strings.convertTraditional, isOn: $prefs.convertChineseToTraditional)
 
                 if prefs.translatorBackend == .localQwen {
-                    Text("已選擇本機離線 Qwen3.5：請在下方「本機 Qwen3.5 離線 LLM」區塊一鍵下載並載入 0.8B 或 2B，免設 API、斷網可用。")
+                    Text(strings.localQwenHint)
                         .font(.caption2)
                         .foregroundColor(accent)
                 }
 
                 if prefs.translatorBackend == .customApi {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("選用雲端或區域網路 OpenAI / Ollama API（若想直接在 iPad 離線跑 Qwen3.5，請改選上方「本機 Qwen3.5 離線 LLM」一鍵下載）。")
+                        Text(strings.customApiHint)
                             .font(.caption2)
                             .foregroundColor(.secondary)
                         HStack(spacing: 8) {
@@ -105,29 +122,29 @@ struct SettingsModelsView: View {
                     TextField("API Endpoint URL", text: $prefs.apiEndpoint)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                    TextField("Model 名稱（例如 gpt-4o-mini / qwen3.5:0.8b）", text: $prefs.apiModel)
+                    TextField("Model (e.g. gpt-4o-mini / qwen3.5:0.8b)", text: $prefs.apiModel)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                    SecureField("API Key（本機 Ollama 可留空）", text: $prefs.apiKey)
+                    SecureField("API Key (optional for Ollama)", text: $prefs.apiKey)
                 }
             }
 
-            IOSMarianPacksSection(marian: hub.marianTranslator, accent: accent)
+            IOSMarianPacksSection(marian: hub.marianTranslator, prefs: prefs, accent: accent)
 
             IOSQwenLocalSection(qwen: hub.qwenTranslator, prefs: prefs, accent: accent)
 
-            Section("子母畫面（PiP）懸浮字幕外觀") {
-                Picker("字幕框高度與比例", selection: $prefs.pipAspectPreset) {
+            Section(strings.sectionPiP) {
+                Picker(strings.pipAspectLabel, selection: $prefs.pipAspectPreset) {
                     ForEach(PiPSubtitleAspectPreset.allCases) { preset in
-                        Text(preset.displayNameZh).tag(preset)
+                        Text(preset.displayName(in: lang)).tag(preset)
                     }
                 }
-                Toggle("同時顯示原文", isOn: $prefs.pipShowOriginal)
+                Toggle(strings.pipShowOrig, isOn: $prefs.pipShowOriginal)
                 VStack(alignment: .leading) {
-                    Text("字幕字體大小：\(Int(prefs.pipFontSize)) pt").font(.caption)
+                    Text(strings.pipFontLabel(Int(prefs.pipFontSize))).font(.caption)
                     Slider(value: $prefs.pipFontSize, in: 14...30, step: 1)
                 }
-                Text("提示：預設已調整為扁長字幕條（1280×136），在 iPad 觀看影片時雙指拉寬可拉得更長、高度更低不遮畫面。")
+                Text(strings.pipHint)
                     .font(.caption2)
                     .foregroundColor(.secondary)
             }
@@ -141,21 +158,21 @@ struct SettingsModelsView: View {
                 hub.pipManager.applyAppearance(showOriginal: prefs.pipShowOriginal, fontSize: newSize, aspectPreset: prefs.pipAspectPreset)
             }
 
-            Section("即時字幕速度與 Silero VAD v5") {
+            Section(strings.sectionVad) {
                 HStack(spacing: 8) {
-                    Button("極速即時") {
+                    Button(strings.presetFast) {
                         prefs.vadThreshold = 0.42
                         prefs.vadHangoverMs = 240
                         prefs.vadHardSplitMs = 3_200
                         prefs.liveInterimEnabled = true
                     }.buttonStyle(.bordered)
-                    Button("平衡推薦") {
+                    Button(strings.presetBalanced) {
                         prefs.vadThreshold = 0.45
                         prefs.vadHangoverMs = 300
                         prefs.vadHardSplitMs = 3_800
                         prefs.liveInterimEnabled = true
                     }.buttonStyle(.borderedProminent)
-                    Button("完整長句") {
+                    Button(strings.presetLong) {
                         prefs.vadThreshold = 0.50
                         prefs.vadHangoverMs = 550
                         prefs.vadHardSplitMs = 6_000
@@ -164,19 +181,19 @@ struct SettingsModelsView: View {
                 }
 
                 VStack(alignment: .leading) {
-                    Text(String(format: "VAD 觸發門檻：%.2f", prefs.vadThreshold)).font(.caption)
+                    Text(strings.vadThresholdLabel(prefs.vadThreshold)).font(.caption)
                     Slider(value: $prefs.vadThreshold, in: 0.25...0.75, step: 0.01)
                 }
-                Stepper("停頓切句等待：\(prefs.vadHangoverMs) ms", value: $prefs.vadHangoverMs, in: 180...1000, step: 20)
-                Stepper("強制切句上限：\(prefs.vadHardSplitMs) ms", value: $prefs.vadHardSplitMs, in: 2500...9000, step: 200)
-                Toggle("啟用句中即時預覽（Interim）", isOn: $prefs.liveInterimEnabled)
+                Stepper(strings.vadHangoverLabel(prefs.vadHangoverMs), value: $prefs.vadHangoverMs, in: 180...1000, step: 20)
+                Stepper(strings.vadHardSplitLabel(prefs.vadHardSplitMs), value: $prefs.vadHardSplitMs, in: 2500...9000, step: 200)
+                Toggle(strings.enableInterim, isOn: $prefs.liveInterimEnabled)
             }
 
-            Section(header: Text("進階防重寫／過濾選項（預設全部關閉以維持最低延遲）")) {
-                Toggle("鎖定自動偵測語言（Sticky Auto-Lang）", isOn: $prefs.enableStickyAutoLanguage)
-                Toggle("解碼重複迴圈防護（Repetition Guard）", isOn: $prefs.enableRepetitionGuard)
-                Toggle("純標點雜訊清理（Transcript Sanitizer）", isOn: $prefs.enableTranscriptSanitizer)
-                Toggle("嚴格 VAD 雜訊過濾（Strict VAD Filter）", isOn: $prefs.enableStrictVadFilter)
+            Section(header: Text(strings.sectionFilters)) {
+                Toggle(strings.toggleSticky, isOn: $prefs.enableStickyAutoLanguage)
+                Toggle(strings.toggleRepGuard, isOn: $prefs.enableRepetitionGuard)
+                Toggle(strings.toggleSanitizer, isOn: $prefs.enableTranscriptSanitizer)
+                Toggle(strings.toggleStrictVad, isOn: $prefs.enableStrictVadFilter)
             }
         }
         .fileImporter(
@@ -200,15 +217,15 @@ struct SettingsModelsView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(variant.displayNameZh)
+                    Text(variant.displayName(in: lang))
                         .font(.subheadline.weight(.semibold))
-                    Text(variant.subtitleZh)
+                    Text(variant.subtitle(in: lang))
                         .font(.caption2)
                         .foregroundColor(.secondary)
                 }
                 Spacer()
                 if isSelected && hub.loadedModelVariant == variant {
-                    Text("使用中")
+                    Text(strings.inUse)
                         .font(.caption2.bold())
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
@@ -219,18 +236,18 @@ struct SettingsModelsView: View {
 
             HStack(spacing: 10) {
                 if variant == .customLocal {
-                    Button("選擇模型資料夾") { showCustomModelPicker = true }
+                    Button(strings.chooseModelFolder) { showCustomModelPicker = true }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                 } else if downloaded {
-                    Button(hub.loadedModelVariant == variant ? "重新載入" : "載入模型") {
+                    Button(hub.loadedModelVariant == variant ? strings.reload : strings.loadModel) {
                         prefs.selectedModelVariant = variant
                         hub.loadSelectedModel()
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
 
-                    Button("刪除檔案", role: .destructive) {
+                    Button(strings.deleteFiles, role: .destructive) {
                         if hub.loadedModelVariant == variant {
                             hub.unloadModel()
                         }
@@ -239,7 +256,7 @@ struct SettingsModelsView: View {
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                 } else {
-                    Button("下載（\(LatencyFormatter.formatBytes(variant.totalApproxBytes))）") {
+                    Button("\(strings.download) (\(LatencyFormatter.formatBytes(variant.totalApproxBytes)))") {
                         prefs.selectedModelVariant = variant
                         Task {
                             try? await downloadManager.download(variant: variant)
@@ -260,20 +277,24 @@ struct SettingsModelsView: View {
 
 private struct IOSMarianPacksSection: View {
     @ObservedObject var marian: IOSMarianOnnxTranslator
+    @ObservedObject var prefs: IOSPreferences
     let accent: Color
 
+    private var lang: IOSResolvedLanguage { prefs.resolvedUiLanguage }
+    private var strings: IOSAppStrings { prefs.strings }
+
     var body: some View {
-        Section("MarianMT 極速離線翻譯（主力推薦 • 6 層 INT8 ONNX）") {
+        Section(strings.sectionMarian) {
             if let activePack = marian.activeDownloadPack {
                 VStack(alignment: .leading, spacing: 6) {
                     ProgressView(value: marian.downloadFraction).tint(accent)
                     HStack {
                         Text(marian.downloadStatusText).font(.caption2).foregroundColor(.secondary)
                         Spacer()
-                        Button("取消下載", role: .destructive) { marian.cancelDownload() }
+                        Button(strings.cancelDownload, role: .destructive) { marian.cancelDownload() }
                             .font(.caption2.bold())
                     }
-                    Text("下載中：\(activePack.displayNameZh)")
+                    Text("\(strings.downloadingPrefix)\(activePack.displayName(in: lang))")
                         .font(.caption2)
                         .foregroundColor(.secondary)
                 }
@@ -286,21 +307,21 @@ private struct IOSMarianPacksSection: View {
                 let installed = marian.installedPacks.contains(pack)
                 HStack(alignment: .center, spacing: 10) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(pack.displayNameZh)
+                        Text(pack.displayName(in: lang))
                             .font(.subheadline.weight(.semibold))
-                        Text(installed ? "● 已就緒 • \(pack.subtitleZh)" : pack.subtitleZh)
+                        Text(installed ? "\(strings.readyPrefix)\(pack.subtitle(in: lang))" : pack.subtitle(in: lang))
                             .font(.caption2)
                             .foregroundColor(installed ? .green : .secondary)
                     }
                     Spacer()
                     if installed {
-                        Button("移除", role: .destructive) {
+                        Button(strings.remove, role: .destructive) {
                             marian.deletePack(pack)
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                     } else {
-                        Button("下載") {
+                        Button(strings.download) {
                             marian.downloadPack(pack)
                         }
                         .buttonStyle(.borderedProminent)
@@ -320,21 +341,24 @@ private struct IOSQwenLocalSection: View {
     let accent: Color
     @State private var showGgufImporter = false
 
+    private var lang: IOSResolvedLanguage { prefs.resolvedUiLanguage }
+    private var strings: IOSAppStrings { prefs.strings }
+
     var body: some View {
-        Section("本機 Qwen3.5 離線 LLM（直接下載安裝 • 免設 API）") {
+        Section(strings.sectionQwen) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("⚠ 準確度最高但很吃運算資源與記憶體：支援直接在 iPad / iPhone 內下載 Qwen3.5 GGUF 並以 Apple Metal GPU 離線推論；日常極速省電仍建議 MarianMT。")
+                Text(strings.qwenWarning)
                     .font(.caption2)
                     .foregroundColor(.orange)
                 if !qwen.loadedBackendLabel.isEmpty {
-                    Text("目前載入：\(qwen.loadedBackendLabel)")
+                    Text("\(strings.currentLoadedPrefix)\(qwen.loadedBackendLabel)")
                         .font(.caption2.bold())
                         .foregroundColor(.green)
                 }
             }
             .padding(.vertical, 2)
 
-            Toggle("啟用 Apple Metal GPU 加速（iPad 推薦開啟）", isOn: $prefs.qwenUseMetal)
+            Toggle(strings.enableMetal, isOn: $prefs.qwenUseMetal)
                 .font(.caption)
 
             if let activeVar = qwen.activeDownloadVariant {
@@ -345,12 +369,12 @@ private struct IOSQwenLocalSection: View {
                             .font(.caption2)
                             .foregroundColor(.secondary)
                         Spacer()
-                        Button("取消下載", role: .destructive) {
+                        Button(strings.cancelDownload, role: .destructive) {
                             qwen.cancelDownload()
                         }
                         .font(.caption2.bold())
                     }
-                    Text("下載中：\(activeVar.displayNameZh)")
+                    Text("\(strings.downloadingPrefix)\(activeVar.displayName(in: lang))")
                         .font(.caption2)
                         .foregroundColor(.secondary)
                 }
@@ -359,7 +383,7 @@ private struct IOSQwenLocalSection: View {
             if qwen.isLoadingModel {
                 HStack(spacing: 8) {
                     ProgressView()
-                    Text("正在載入本機 Qwen3.5 模型並預熱 Metal GPU...")
+                    Text(strings.loadingQwenMetal)
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
@@ -375,15 +399,15 @@ private struct IOSQwenLocalSection: View {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(variant.displayNameZh)
+                            Text(variant.displayName(in: lang))
                                 .font(.subheadline.weight(.semibold))
-                            Text(installed ? "● 已下載就緒 • \(variant.subtitleZh)" : variant.subtitleZh)
+                            Text(installed ? "\(strings.readyPrefix)\(variant.subtitle(in: lang))" : variant.subtitle(in: lang))
                                 .font(.caption2)
                                 .foregroundColor(installed ? .green : .secondary)
                         }
                         Spacer()
                         if isLoaded {
-                            Text("使用中")
+                            Text(strings.inUse)
                                 .font(.caption2.bold())
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
@@ -394,7 +418,7 @@ private struct IOSQwenLocalSection: View {
 
                     HStack(spacing: 10) {
                         if !variant.isBuiltInDownload {
-                            Button("從檔案匯入 .gguf") {
+                            Button(strings.importGguf) {
                                 showGgufImporter = true
                             }
                             .buttonStyle(.bordered)
@@ -402,7 +426,7 @@ private struct IOSQwenLocalSection: View {
                         }
 
                         if installed {
-                            Button(isLoaded ? "重新載入" : "載入並啟用") {
+                            Button(isLoaded ? strings.reload : strings.loadAndEnable) {
                                 prefs.selectedQwenVariant = variant
                                 prefs.translatorBackend = .localQwen
                                 qwen.loadModel(
@@ -416,20 +440,20 @@ private struct IOSQwenLocalSection: View {
                             .disabled(qwen.isLoadingModel)
 
                             if isLoaded {
-                                Button("卸載") {
+                                Button(strings.unload) {
                                     qwen.unloadModel()
                                 }
                                 .buttonStyle(.bordered)
                                 .controlSize(.small)
                             }
 
-                            Button("刪除", role: .destructive) {
+                            Button(strings.delete, role: .destructive) {
                                 qwen.deleteModel(variant)
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
                         } else if variant.isBuiltInDownload {
-                            Button("一鍵下載（\(LatencyFormatter.formatBytes(variant.expectedSizeBytes))）") {
+                            Button("\(strings.oneClickDownload) (\(LatencyFormatter.formatBytes(variant.expectedSizeBytes)))") {
                                 prefs.selectedQwenVariant = variant
                                 prefs.translatorBackend = .localQwen
                                 qwen.download(

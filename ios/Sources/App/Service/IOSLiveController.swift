@@ -32,9 +32,10 @@ public final class IOSLiveController {
                 guard let self else { return }
                 self.hub.liveState.isBroadcastConnected = connected
                 if self.hub.liveState.isRunning && self.activeMode == .systemAudio {
+                    let strings = self.hub.prefs.strings
                     self.hub.liveState.statusText = connected
-                        ? "已連線跨 App 螢幕廣播，即時辨識中"
-                        : "監聽中：請點擊上方螢幕廣播按鈕開始"
+                        ? strings.broadcastConnectedStatus
+                        : strings.broadcastListenPrompt
                 }
             }
         }
@@ -42,8 +43,9 @@ public final class IOSLiveController {
 
     public func start(mode: InputMode) {
         guard mode == .systemAudio || mode == .microphone else { return }
+        let strings = hub.prefs.strings
         guard hub.loadedEngine != nil else {
-            hub.liveState.errorMessage = "請先在「模型與設定」下載並載入 Cohere Transcribe 2.0 模型"
+            hub.liveState.errorMessage = strings.missingModelError
             return
         }
 
@@ -71,7 +73,7 @@ public final class IOSLiveController {
                 (try? vad.predictSpeechProbability(frame512: frame)) ?? fallback.adaptiveSpeechProbability(frame: frame)
             }
         } else {
-            vadName = "Energy VAD (備援)"
+            vadName = "Energy VAD"
             segmenter = LiveSpeechSegmenter(config: vadConfig) { frame in
                 fallback.adaptiveSpeechProbability(frame: frame)
             }
@@ -85,8 +87,8 @@ public final class IOSLiveController {
             activeMode: mode,
             vadBackendName: vadName,
             statusText: mode == .systemAudio
-                ? "已開啟接收埠（127.0.0.1:45821），請啟動螢幕廣播"
-                : "麥克風即時辨識中..."
+                ? strings.broadcastPortReady
+                : strings.micLiveStatus
         )
 
         if hub.prefs.translatorBackend == .marianMt || hub.prefs.translatorBackend == .hybridDirect {
@@ -124,7 +126,7 @@ public final class IOSLiveController {
                 }
             } catch {
                 stop()
-                hub.liveState.errorMessage = "麥克風啟動失敗：\(error.localizedDescription)"
+                hub.liveState.errorMessage = hub.prefs.strings.micFailed(error.localizedDescription)
             }
         }
     }

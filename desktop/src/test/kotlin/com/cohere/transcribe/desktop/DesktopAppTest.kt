@@ -113,6 +113,14 @@ class DesktopAppTest {
             prefs.targetLanguage = TargetLanguage.JA
             prefs.preferredOutputDeviceId = "dev-out-1"
             prefs.overlayClickThrough = true
+            assertEquals(com.cohere.transcribe.core.AppUiLanguage.SYSTEM, prefs.uiLanguage)
+            assertEquals("wide", prefs.overlayWidthPreset)
+            assertEquals(-1, prefs.overlayPosX)
+            assertEquals(-1, prefs.overlayPosY)
+            prefs.uiLanguage = com.cohere.transcribe.core.AppUiLanguage.JA
+            prefs.overlayWidthPreset = "ultra_wide"
+            prefs.overlayPosX = 120
+            prefs.overlayPosY = 640
 
             val reloaded = DesktopPreferences(tmpFile)
             assertEquals(240, reloaded.vadHangoverMs)
@@ -120,6 +128,10 @@ class DesktopAppTest {
             assertEquals(TargetLanguage.JA, reloaded.targetLanguage)
             assertEquals("dev-out-1", reloaded.preferredOutputDeviceId)
             assertTrue(reloaded.overlayClickThrough)
+            assertEquals(com.cohere.transcribe.core.AppUiLanguage.JA, reloaded.uiLanguage)
+            assertEquals("ultra_wide", reloaded.overlayWidthPreset)
+            assertEquals(120, reloaded.overlayPosX)
+            assertEquals(640, reloaded.overlayPosY)
         } finally {
             tmpFile.delete()
         }

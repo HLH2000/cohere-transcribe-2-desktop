@@ -222,6 +222,30 @@ class DesktopEngineHub(
         _mediaFileStats.update { it.reset() }
     }
 
+    private val _uiLanguage = MutableStateFlow(prefs.uiLanguage)
+    val uiLanguage: StateFlow<com.cohere.transcribe.core.AppUiLanguage> = _uiLanguage.asStateFlow()
+
+    fun setUiLanguage(lang: com.cohere.transcribe.core.AppUiLanguage) {
+        prefs.uiLanguage = lang
+        _uiLanguage.value = lang
+    }
+
+    fun currentStrings(): com.cohere.transcribe.core.AppStrings {
+        return com.cohere.transcribe.core.AppStrings.forLanguage(_uiLanguage.value.resolve())
+    }
+
+    fun clearLiveRecentLines() {
+        _liveOverlayState.update {
+            it.copy(
+                recentLines = emptyList(),
+                latestOriginal = "",
+                latestTranslated = "",
+                interimOriginal = "",
+                interimTranslated = ""
+            )
+        }
+    }
+
     fun updateLiveOverlayState(transform: (LiveOverlayState) -> LiveOverlayState) {
         _liveOverlayState.update(transform)
     }

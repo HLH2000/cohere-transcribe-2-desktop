@@ -1,6 +1,8 @@
 package com.cohere.transcribe.translator.service
 
 import android.content.Context
+import com.cohere.transcribe.core.AppStrings
+import com.cohere.transcribe.core.AppUiLanguage
 import com.cohere.transcribe.core.CohereLanguage
 import com.cohere.transcribe.core.CohereTranscribeEngine
 import com.cohere.transcribe.core.EnergyVadDetector
@@ -78,6 +80,8 @@ data class LiveOverlayState(
     val latestTtftMs: Long = 0L,
     val latestRtf: Double = 0.0,
     val statusText: String = "待命中",
+    val isDownloadingNotice: Boolean = false,
+    val isTranslatingNotice: Boolean = false,
     val errorMessage: String? = null,
     val recentLines: List<LiveSubtitleLine> = emptyList()
 )
@@ -135,7 +139,30 @@ class AppEngineHub(context: Context) {
     val qwenSnapshot: StateFlow<QwenSessionSnapshot>
         get() = qwenTranslator.snapshot
 
-    private val _liveOverlayState = MutableStateFlow(LiveOverlayState(captureSource = prefs.liveCaptureSource))
+    private val _uiLanguage = MutableStateFlow(prefs.uiLanguage)
+    val uiLanguage: StateFlow<AppUiLanguage> = _uiLanguage.asStateFlow()
+
+    fun currentStrings(): AppStrings = AppStrings.forLanguage(_uiLanguage.value.resolve())
+
+    fun setUiLanguage(language: AppUiLanguage) {
+        prefs.uiLanguage = language
+        _uiLanguage.value = language
+        val strings = currentStrings()
+        _liveOverlayState.update { state ->
+            if (!state.isRunning && state.errorMessage == null) {
+                state.copy(statusText = strings.statusStandby)
+            } else {
+                state
+            }
+        }
+    }
+
+    private val _liveOverlayState = MutableStateFlow(
+        LiveOverlayState(
+            captureSource = prefs.liveCaptureSource,
+            statusText = AppStrings.forLanguage(prefs.uiLanguage.resolve()).statusStandby
+        )
+    )
     val liveOverlayState: StateFlow<LiveOverlayState> = _liveOverlayState.asStateFlow()
 
     private val _history = MutableStateFlow<List<HistoryItem>>(emptyList())

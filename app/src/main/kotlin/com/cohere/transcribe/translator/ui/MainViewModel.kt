@@ -5,11 +5,15 @@ import android.net.Uri
 import android.speech.tts.TextToSpeech
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.cohere.transcribe.core.AppStrings
+import com.cohere.transcribe.core.AppUiLanguage
 import com.cohere.transcribe.core.CohereLanguage
+import com.cohere.transcribe.core.ResolvedUiLanguage
 import com.cohere.transcribe.core.SegmenterEvent
 import com.cohere.transcribe.core.SileroVadEngine
 import com.cohere.transcribe.core.StickyLanguageTracker
 import com.cohere.transcribe.core.TranscriptMode
+import com.cohere.transcribe.core.pickText
 import com.cohere.transcribe.translator.CohereTranslateApp
 import com.cohere.transcribe.translator.audio.AndroidMediaAudioDecoder
 import com.cohere.transcribe.translator.audio.AudioRecorderManager
@@ -56,10 +60,17 @@ enum class LatencyPreset(
 ) {
     ULTRA_FAST("極速即時", 300, 3_800, true),
     BALANCED("平衡", 450, 5_400, true),
-    COMPLETE_SENTENCE("完整句", 600, 7_000, false)
+    COMPLETE_SENTENCE("完整句", 600, 7_000, false);
+
+    fun label(lang: ResolvedUiLanguage): String = when (this) {
+        ULTRA_FAST -> pickText(lang, "極速即時", "Ultra Fast", "超高速", "초고속", "极速实时")
+        BALANCED -> pickText(lang, "平衡", "Balanced", "バランス", "균형", "平衡")
+        COMPLETE_SENTENCE -> pickText(lang, "完整句", "Complete", "長文安定", "긴 문장", "完整句")
+    }
 }
 
 data class MainUiState(
+    val uiLanguage: AppUiLanguage = AppUiLanguage.SYSTEM,
     val hardwareProfile: DimensityHardwareProfile,
     val selectedVariant: CohereModelVariant = CohereModelVariant.COHERE_2_NANO_INT8,
     val downloadedVariants: Set<CohereModelVariant> = emptySet(),
@@ -164,6 +175,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _uiState = MutableStateFlow(
         MainUiState(
+            uiLanguage = prefs.uiLanguage,
             hardwareProfile = hardwareProfile,
             selectedVariant = prefs.selectedModelVariant,
             selectedQwenVariant = prefs.selectedQwenVariant,
@@ -188,14 +200,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             enableRepetitionGuard = prefs.enableRepetitionGuard,
             enableTranscriptSanitizer = prefs.enableTranscriptSanitizer,
             enableStrictVadFilter = prefs.enableStrictVadFilter,
+            statusMessage = AppStrings.forLanguage(prefs.uiLanguage.resolve()).pleaseLoadModelFirst,
             availableStorageBytes = downloadManager.getAvailableStorageBytes(appContext.filesDir)
         )
     )
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
+    fun setUiLanguage(language: AppUiLanguage) {
+        hub.setUiLanguage(language)
+        val strings = AppStrings.forLanguage(language.resolve())
+        _uiState.update { cur ->
+            val updatedStatus = if (cur.activeLoadedVariant == null) strings.pleaseLoadModelFirst else cur.statusMessage
+            cur.copy(uiLanguage = language, statusMessage = updatedStatus)
+        }
+    }
+
     init {
         initTts()
         refreshDownloadedState()
+
+        viewModelScope.launch {
+            hub.uiLanguage.collect { lang ->
+                _uiState.update { it.copy(uiLanguage = lang) }
+            }
+        }
 
         viewModelScope.launch {
             hub.engineSnapshot.collect { snap ->

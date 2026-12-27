@@ -1046,3 +1046,21 @@ class DesktopLocalOnnxTranslator(
         private const val MAX_CACHE_ENTRIES = 256
     }
 }
+
+fun LocalTranslationModelVariant.displayName(lang: com.cohere.transcribe.core.ResolvedUiLanguage): String = when (this) {
+    LocalTranslationModelVariant.NLLB_200_DISTILLED_600M_INT8 -> com.cohere.transcribe.core.pickText(lang, "Meta NLLB-200 Distilled 600M (INT8 高精準推薦)", "Meta NLLB-200 Distilled 600M (INT8 Accurate)", "Meta NLLB-200 Distilled 600M (INT8 高精度)", "Meta NLLB-200 Distilled 600M (INT8 고정밀)", "Meta NLLB-200 Distilled 600M (INT8 高精准推荐)")
+    LocalTranslationModelVariant.M2M100_418M_INT8 -> com.cohere.transcribe.core.pickText(lang, "Meta M2M100 418M (INT8 極速輕量)", "Meta M2M100 418M (INT8 Lightweight)", "Meta M2M100 418M (INT8 軽量高速)", "Meta M2M100 418M (INT8 경량 고속)", "Meta M2M100 418M (INT8 极速轻量)")
+    LocalTranslationModelVariant.CUSTOM_LOCAL_MT -> com.cohere.transcribe.core.pickText(lang, "自訂本機翻譯 ONNX 資料夾", "Custom Local Translation ONNX Folder", "カスタム翻訳 ONNX フォルダ", "사용자 지정 로컬 번역 ONNX 폴더", "自定义本地翻译 ONNX 文件夹")
+}
+
+fun LocalTranslationModelVariant.subtitle(lang: com.cohere.transcribe.core.ResolvedUiLanguage): String = when (this) {
+    LocalTranslationModelVariant.NLLB_200_DISTILLED_600M_INT8 -> com.cohere.transcribe.core.pickText(lang, "支援全部 15 種目標語言離線互譯 • 翻譯自然度最佳（約 870 MB）", "All 15 target languages offline • Best quality (~870 MB)", "全15言語オフライン対応 • 自然な訳文（約 870 MB）", "15개 목표 언어 오프라인 지원 • 자연스러운 품질 (약 870 MB)", "支持全部 15 种目标语言离线互译 • 翻译自然度最佳（约 870 MB）")
+    LocalTranslationModelVariant.M2M100_418M_INT8 -> com.cohere.transcribe.core.pickText(lang, "支援全部 15 種目標語言離線互譯 • CPU 解碼速度更快（約 610 MB）", "All 15 target languages offline • Faster CPU decode (~610 MB)", "全15言語オフライン対応 • CPU 高速デコード（約 610 MB）", "15개 목표 언어 오프라인 지원 • 빠른 CPU 디코드 (약 610 MB)", "支持全部 15 种目标语言离线互译 • CPU 解码更快（约 610 MB）")
+    LocalTranslationModelVariant.CUSTOM_LOCAL_MT -> com.cohere.transcribe.core.pickText(lang, "匯入已下載的 NLLB-200 或 M2M100 Optimum ONNX 目錄", "Import an existing NLLB-200 or M2M100 ONNX directory", "ダウンロード済み NLLB-200 / M2M100 ONNX フォルダを読込", "다운로드한 NLLB-200 / M2M100 ONNX 폴더 가져오기", "导入已下载的 NLLB-200 或 M2M100 Optimum ONNX 目录")
+}
+
+fun LocalTranslationModelVariant.shortBadge(lang: com.cohere.transcribe.core.ResolvedUiLanguage): String = when (this) {
+    LocalTranslationModelVariant.NLLB_200_DISTILLED_600M_INT8 -> "NLLB-600M"
+    LocalTranslationModelVariant.M2M100_418M_INT8 -> "M2M100-418M"
+    LocalTranslationModelVariant.CUSTOM_LOCAL_MT -> com.cohere.transcribe.core.pickText(lang, "自訂 ONNX", "Custom ONNX", "カスタム ONNX", "커스텀 ONNX", "自定义 ONNX")
+}

@@ -121,6 +121,28 @@ enum class DesktopTranslatorBackend(
     }
 }
 
+fun TargetLanguage.displayName(lang: com.cohere.transcribe.core.ResolvedUiLanguage): String {
+    return com.cohere.transcribe.core.LocalizedLanguageNames.targetLanguageName(code, lang)
+}
+
+fun DesktopTranslatorBackend.displayName(lang: com.cohere.transcribe.core.ResolvedUiLanguage): String = when (this) {
+    DesktopTranslatorBackend.MARIAN_MT -> com.cohere.transcribe.core.pickText(lang, "MarianMT 離線神經翻譯（主力推薦 • 極速免網路、約 110 MB）", "MarianMT Offline Neural MT (Primary • Ultra-fast, ~110 MB)", "MarianMT オフライン翻訳（推奨・高速・約110 MB）", "MarianMT 오프라인 신경망 번역 (권장 • 초고속, 약 110 MB)", "MarianMT 离线神经翻译（主力推荐 • 极速免网络、约 110 MB）")
+    DesktopTranslatorBackend.GOOGLE_DIRECT -> com.cohere.transcribe.core.pickText(lang, "智慧直譯（Google 線上直譯 + MarianMT 離線自動備援）", "Hybrid Direct (Google Online + MarianMT Offline Fallback)", "ハイブリッド直訳（Google オンライン + MarianMT 予備）", "하이브리드 직역 (Google 온라인 + MarianMT 오프라인 백업)", "智能直译（Google 在线直译 + MarianMT 离线自动备用）")
+    DesktopTranslatorBackend.LOCAL_LLM -> com.cohere.transcribe.core.pickText(lang, "本機 Qwen LLM（Ollama / LM Studio • 高準確度、很吃運算資源）", "Local Qwen LLM (Ollama / LM Studio • High Accuracy, Heavy Compute)", "ローカル Qwen LLM（Ollama / LM Studio・高精度・高負荷）", "로컬 Qwen LLM (Ollama / LM Studio • 고정밀, 높은 연산량)", "本地 Qwen LLM（Ollama / LM Studio • 高准确度、很吃运算资源）")
+    DesktopTranslatorBackend.LOCAL_ONNX -> com.cohere.transcribe.core.pickText(lang, "NLLB / M2M100 全語系離線模型（15 語單包 • 含韓文輸出）", "NLLB / M2M100 Offline Pack (All 15 Languages incl. Korean)", "NLLB / M2M100 オフライン（全15言語・韓国語出力対応）", "NLLB / M2M100 오프라인 (15개 언어 단일 팩 • 한국어 포함)", "NLLB / M2M100 全语系离线模型（15 语单包 • 含韩文输出）")
+    DesktopTranslatorBackend.APPLE_OFFLINE -> com.cohere.transcribe.core.pickText(lang, "Apple 原生離線翻譯（macOS 26+，免網路）", "Apple Offline Translation (macOS 26+)", "Apple オフライン翻訳（macOS 26+）", "Apple 기본 오프라인 번역 (macOS 26+)", "Apple 原生离线翻译（macOS 26+，免网络）")
+    DesktopTranslatorBackend.CUSTOM_API -> com.cohere.transcribe.core.pickText(lang, "自訂遠端 OpenAI 相容 API", "Custom OpenAI-Compatible API", "カスタム OpenAI 互換 API", "사용자 지정 OpenAI 호환 API", "自定义远程 OpenAI 兼容 API")
+}
+
+fun DesktopTranslatorBackend.shortBadge(lang: com.cohere.transcribe.core.ResolvedUiLanguage): String = when (this) {
+    DesktopTranslatorBackend.MARIAN_MT -> com.cohere.transcribe.core.pickText(lang, "MarianMT 離線", "MarianMT", "MarianMT", "MarianMT", "MarianMT 离线")
+    DesktopTranslatorBackend.GOOGLE_DIRECT -> com.cohere.transcribe.core.pickText(lang, "智慧直譯", "Hybrid", "ハイブリッド", "하이브리드", "智能直译")
+    DesktopTranslatorBackend.LOCAL_LLM -> "Qwen LLM"
+    DesktopTranslatorBackend.LOCAL_ONNX -> "NLLB / M2M100"
+    DesktopTranslatorBackend.APPLE_OFFLINE -> com.cohere.transcribe.core.pickText(lang, "Apple 離線", "Apple Offline", "Apple 翻訳", "Apple 오프라인", "Apple 离线")
+    DesktopTranslatorBackend.CUSTOM_API -> com.cohere.transcribe.core.pickText(lang, "自訂 API", "Custom API", "カスタム API", "API", "自定义 API")
+}
+
 data class TranslationOutput(
     val translatedText: String,
     val detectedSourceLanguageCode: String,

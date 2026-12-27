@@ -65,6 +65,18 @@ public enum PiPSubtitleAspectPreset: String, CaseIterable, Identifiable, Codable
 public final class IOSPreferences: ObservableObject {
     private let defaults: UserDefaults
 
+    @Published public var uiLanguage: IOSUiLanguage {
+        didSet { defaults.set(uiLanguage.rawValue, forKey: "ui_language") }
+    }
+
+    public var resolvedUiLanguage: IOSResolvedLanguage {
+        uiLanguage.resolve()
+    }
+
+    public var strings: IOSAppStrings {
+        IOSAppStrings.forLanguage(resolvedUiLanguage)
+    }
+
     @Published public var selectedModelVariant: IOSModelVariant {
         didSet { defaults.set(selectedModelVariant.rawValue, forKey: "model_variant") }
     }
@@ -160,6 +172,7 @@ public final class IOSPreferences: ObservableObject {
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         let defaultThreads = min(6, max(2, ProcessInfo.processInfo.activeProcessorCount))
+        self.uiLanguage = IOSUiLanguage.fromCode(defaults.string(forKey: "ui_language") ?? "system")
         self.selectedModelVariant = IOSModelVariant(rawValue: defaults.string(forKey: "model_variant") ?? "") ?? .nanoInt8
         self.customModelPath = defaults.string(forKey: "custom_model_path") ?? ""
         self.sourceLanguage = CohereLanguage.fromCode(defaults.string(forKey: "source_lang") ?? "auto")

@@ -129,12 +129,15 @@ class LiveSubtitleService : Service() {
                 if (nowPaused) {
                     pendingInterim.set(null)
                 }
+                val strings = hub.currentStrings()
                 hub.updateLiveOverlayState {
                     it.copy(
                         isPaused = nowPaused,
                         isVadSpeaking = if (nowPaused) false else it.isVadSpeaking,
                         vadSpeechProb = if (nowPaused) 0f else it.vadSpeechProb,
-                        statusText = if (nowPaused) "已暫停辨識" else "即時監聽中..."
+                        statusText = if (nowPaused) strings.statusPausedRecognition else strings.statusListeningDots,
+                        isDownloadingNotice = false,
+                        isTranslatingNotice = false
                     )
                 }
                 overlay?.update(hub.liveOverlayState.value)
@@ -149,8 +152,9 @@ class LiveSubtitleService : Service() {
                     intent.getParcelableExtra(EXTRA_RESULT_DATA)
                 }
                 if (resultCode != Activity.RESULT_OK || resultData == null) {
+                    val strings = hub.currentStrings()
                     hub.updateLiveOverlayState {
-                        it.copy(isRunning = false, errorMessage = "未取得系統音訊錄製授權")
+                        it.copy(isRunning = false, errorMessage = strings.processFailed("MediaProjection"))
                     }
                     stopSelf()
                     return START_NOT_STICKY
@@ -173,9 +177,10 @@ class LiveSubtitleService : Service() {
         hub.prefs.liveCaptureSource = LiveCaptureSource.SYSTEM_PLAYBACK
         isPaused.set(false)
         stopFlag.set(false)
+        val strings = hub.currentStrings()
 
         // Android 14/15/16 requires calling startForeground with MEDIA_PROJECTION BEFORE getMediaProjection()
-        val notif = buildNotification("全系統音訊即時字幕運行中（所有 App／喇叭／耳機）")
+        val notif = buildNotification("${strings.sourceSystemPill} • ${strings.statusListening}")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ServiceCompat.startForeground(
                 this,
@@ -188,14 +193,14 @@ class LiveSubtitleService : Service() {
         }
 
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            reportFatalError("全系統音訊內錄需要 Android 10 (API 29) 以上版本，請改用「麥克風收音」")
+            reportFatalError(strings.processFailed("Android 10+ required"))
             return
         }
 
         val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         val projection = runCatching { mpm.getMediaProjection(resultCode, resultData) }.getOrNull()
         if (projection == null) {
-            reportFatalError("無法建立 MediaProjection 音訊擷取工作階段")
+            reportFatalError(strings.processFailed("MediaProjection"))
             return
         }
         mediaProjection = projection
@@ -217,7 +222,7 @@ class LiveSubtitleService : Service() {
                 isRunning = true,
                 isPaused = false,
                 captureSource = LiveCaptureSource.SYSTEM_PLAYBACK,
-                statusText = "正在啟動全系統音訊內錄..."
+                statusText = strings.statusStartingSystem
             )
         }
         overlay?.update(hub.liveOverlayState.value)
@@ -233,8 +238,9 @@ class LiveSubtitleService : Service() {
         hub.prefs.liveCaptureSource = LiveCaptureSource.MICROPHONE
         isPaused.set(false)
         stopFlag.set(false)
+        val strings = hub.currentStrings()
 
-        val notif = buildNotification("即時麥克風懸浮字幕運行中")
+        val notif = buildNotification("${strings.sourceMicPill} • ${strings.statusListening}")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             ServiceCompat.startForeground(
                 this,
@@ -252,7 +258,7 @@ class LiveSubtitleService : Service() {
                 isRunning = true,
                 isPaused = false,
                 captureSource = LiveCaptureSource.MICROPHONE,
-                statusText = "正在啟動麥克風即時收音..."
+                statusText = strings.statusStartingMic
             )
         }
         overlay?.update(hub.liveOverlayState.value)
@@ -646,20 +652,23 @@ class LiveSubtitleService : Service() {
             var txError: String? = null
 
             if (hub.prefs.autoTranslate && !stopFlag.get()) {
+                val strings = hub.currentStrings()
                 val backend = hub.prefs.translatorBackend
                 val qwenBadge = hub.qwenSnapshot.value.activeVariant?.shortBadgeZh ?: "Qwen LLM"
                 val txStatusLabel = when (backend) {
-                    TranslatorBackend.BERGAMOT_MARIAN -> "MarianMT 翻譯中..."
-                    TranslatorBackend.LOCAL_QWEN -> "$qwenBadge 翻譯中..."
-                    TranslatorBackend.HYBRID_DIRECT -> "翻譯中..."
-                    TranslatorBackend.CUSTOM_API -> "API 翻譯中..."
+                    TranslatorBackend.BERGAMOT_MARIAN -> "MarianMT • ${strings.statusTranslating}"
+                    TranslatorBackend.LOCAL_QWEN -> "$qwenBadge • ${strings.statusTranslating}"
+                    TranslatorBackend.HYBRID_DIRECT -> strings.statusTranslating
+                    TranslatorBackend.CUSTOM_API -> "API • ${strings.statusTranslating}"
                 }
                 hub.updateLiveOverlayState {
                     it.copy(
                         interimOriginal = pending.displayTranscript,
                         interimTranslated = "",
                         errorMessage = null,
-                        statusText = txStatusLabel
+                        statusText = txStatusLabel,
+                        isTranslatingNotice = true,
+                        isDownloadingNotice = false
                     )
                 }
                 overlay?.update(hub.liveOverlayState.value)
@@ -672,7 +681,13 @@ class LiveSubtitleService : Service() {
                         targetLanguage = hub.prefs.targetLanguage,
                         allowModelDownload = true,
                         onStatus = { statusMsg ->
-                            hub.updateLiveOverlayState { it.copy(statusText = statusMsg) }
+                            hub.updateLiveOverlayState {
+                                it.copy(
+                                    statusText = statusMsg,
+                                    isDownloadingNotice = statusMsg.contains("下載") || statusMsg.lowercase().contains("download"),
+                                    isTranslatingNotice = false
+                                )
+                            }
                             overlay?.update(hub.liveOverlayState.value)
                         },
                         onPartialTranslation = { partial ->
@@ -685,7 +700,9 @@ class LiveSubtitleService : Service() {
                                             interimOriginal = pending.displayTranscript,
                                             interimTranslated = partial,
                                             errorMessage = null,
-                                            statusText = "$qwenBadge 翻譯中..."
+                                            statusText = "$qwenBadge • ${strings.statusTranslating}",
+                                            isTranslatingNotice = true,
+                                            isDownloadingNotice = false
                                         )
                                     }
                                     overlay?.update(hub.liveOverlayState.value)
@@ -702,7 +719,7 @@ class LiveSubtitleService : Service() {
                     throw ce
                 } catch (e: Exception) {
                     translateMs = max(1L, (System.nanoTime() - txStartNs) / 1_000_000L)
-                    txError = e.message ?: "翻譯失敗"
+                    txError = e.message ?: strings.processFailed("")
                 }
             }
 
@@ -804,11 +821,14 @@ class LiveSubtitleService : Service() {
                 val next = !isPaused.get()
                 isPaused.set(next)
                 if (next) pendingInterim.set(null)
+                val strings = hub.currentStrings()
                 hub.updateLiveOverlayState {
                     it.copy(
                         isPaused = next,
                         isVadSpeaking = if (next) false else it.isVadSpeaking,
-                        statusText = if (next) "已暫停" else "監聽中"
+                        statusText = if (next) strings.statusPaused else strings.statusListening,
+                        isTranslatingNotice = false,
+                        isDownloadingNotice = false
                     )
                 }
                 overlay?.update(hub.liveOverlayState.value)
@@ -827,17 +847,21 @@ class LiveSubtitleService : Service() {
                 if (activeSource == LiveCaptureSource.SYSTEM_PLAYBACK) {
                     switchToMicrophoneInPlace()
                 }
-            }
+            },
+            stringsProvider = { hub.currentStrings() }
         ).also { it.show() }
     }
 
     private fun reportFatalError(message: String) {
+        val strings = hub.currentStrings()
         hub.updateLiveOverlayState {
             it.copy(
                 isRunning = false,
                 isVadSpeaking = false,
                 errorMessage = message,
-                statusText = "已停止"
+                statusText = strings.statusStopped,
+                isTranslatingNotice = false,
+                isDownloadingNotice = false
             )
         }
         overlay?.update(hub.liveOverlayState.value)
@@ -892,6 +916,7 @@ class LiveSubtitleService : Service() {
         stopWorkersAndAudio()
         overlay?.destroy()
         overlay = null
+        val strings = hub.currentStrings()
         hub.updateLiveOverlayState {
             it.copy(
                 isRunning = false,
@@ -902,7 +927,9 @@ class LiveSubtitleService : Service() {
                 drmSilenceWarning = false,
                 interimOriginal = "",
                 interimTranslated = "",
-                statusText = "已停止即時字幕"
+                isDownloadingNotice = false,
+                isTranslatingNotice = false,
+                statusText = strings.statusStoppedLive
             )
         }
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -912,12 +939,13 @@ class LiveSubtitleService : Service() {
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val strings = hub.currentStrings()
             val ch = NotificationChannel(
                 CHANNEL_ID,
-                "即時懸浮字幕",
+                strings.liveSubtitlesLabel,
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "擷取全系統音訊輸出並於所有應用程式上層顯示即時雙語翻譯字幕"
+                description = strings.liveEmptyAndroidRunning
                 setShowBadge(false)
             }
             nm.createNotificationChannel(ch)
@@ -925,6 +953,7 @@ class LiveSubtitleService : Service() {
     }
 
     private fun buildNotification(text: String): Notification {
+        val strings = hub.currentStrings()
         val openIntent = PendingIntent.getActivity(
             this,
             0,
@@ -946,13 +975,13 @@ class LiveSubtitleService : Service() {
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentTitle("Cohere 2.0 即時雙語字幕")
+            .setContentTitle("Cohere 2.0 • ${strings.liveSubtitlesLabel}")
             .setContentText(text)
             .setContentIntent(openIntent)
             .setOngoing(true)
             .setSilent(true)
-            .addAction(android.R.drawable.ic_media_pause, "暫停／繼續", pauseIntent)
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "停止", stopIntent)
+            .addAction(android.R.drawable.ic_media_pause, "${strings.pause} / ${strings.resume}", pauseIntent)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, strings.stopLiveSubtitles, stopIntent)
             .build()
     }
 

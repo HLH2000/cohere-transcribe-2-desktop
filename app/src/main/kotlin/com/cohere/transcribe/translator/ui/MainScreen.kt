@@ -17,11 +17,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -31,8 +35,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -43,6 +50,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.cohere.transcribe.core.AppStrings
+import com.cohere.transcribe.core.AppUiLanguage
 import com.cohere.transcribe.translator.model.CohereModelVariant
 import com.cohere.transcribe.translator.model.QwenLlmModelVariant
 import com.cohere.transcribe.translator.translate.TranslatorBackend
@@ -65,135 +74,172 @@ fun MainScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var langMenuExpanded by remember { mutableStateOf(false) }
 
-    val titles = listOf("Cohere 翻譯", "紀錄", "設定")
+    val resolvedLang = state.uiLanguage.resolve()
+    val strings = AppStrings.forLanguage(resolvedLang)
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = titles[selectedTab],
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                },
-                actions = {
-                    if (selectedTab == 0) {
-                        ModelStatusPill(
-                            variant = state.activeLoadedVariant,
-                            qwenVariant = state.activeLoadedQwenVariant,
-                            translatorBackend = state.translatorBackend,
-                            isLoading = state.isLoadingModel || state.isLoadingQwenModel,
-                            onClick = { selectedTab = 2 },
-                            modifier = Modifier.padding(end = 12.dp)
+    CompositionLocalProvider(
+        LocalUiLanguage provides resolvedLang,
+        LocalStrings provides strings
+    ) {
+        val titles = listOf(strings.androidAppTitle, strings.tabHistoryShort, strings.tabSettingsShort)
+
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = {
+                        Text(
+                            text = titles[selectedTab],
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
                         )
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface
+                    },
+                    actions = {
+                        if (selectedTab == 0) {
+                            ModelStatusPill(
+                                variant = state.activeLoadedVariant,
+                                qwenVariant = state.activeLoadedQwenVariant,
+                                translatorBackend = state.translatorBackend,
+                                isLoading = state.isLoadingModel || state.isLoadingQwenModel,
+                                onClick = { selectedTab = 2 },
+                                modifier = Modifier.padding(end = 4.dp)
+                            )
+                        }
+                        Box {
+                            IconButton(onClick = { langMenuExpanded = true }) {
+                                Icon(
+                                    Icons.Rounded.Language,
+                                    contentDescription = strings.uiLanguageLabel
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = langMenuExpanded,
+                                onDismissRequest = { langMenuExpanded = false }
+                            ) {
+                                AppUiLanguage.entries.forEach { option ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = if (option == state.uiLanguage) "✓ ${option.nativeName}" else option.nativeName,
+                                                fontWeight = if (option == state.uiLanguage) FontWeight.SemiBold else FontWeight.Normal
+                                            )
+                                        },
+                                        onClick = {
+                                            langMenuExpanded = false
+                                            viewModel.setUiLanguage(option)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surface
+                    )
                 )
-            )
-        },
-        bottomBar = {
-            NavigationBar {
-                NavigationBarItem(
-                    selected = selectedTab == 0,
-                    onClick = { selectedTab = 0 },
-                    icon = { Icon(Icons.Rounded.Subtitles, contentDescription = "翻譯") },
-                    label = { Text("翻譯") }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 1,
-                    onClick = { selectedTab = 1 },
-                    icon = { Icon(Icons.Rounded.History, contentDescription = "紀錄") },
-                    label = { Text("紀錄") }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 2,
-                    onClick = { selectedTab = 2 },
-                    icon = { Icon(Icons.Rounded.Settings, contentDescription = "設定") },
-                    label = { Text("設定") }
-                )
+            },
+            bottomBar = {
+                NavigationBar {
+                    NavigationBarItem(
+                        selected = selectedTab == 0,
+                        onClick = { selectedTab = 0 },
+                        icon = { Icon(Icons.Rounded.Subtitles, contentDescription = strings.tabLiveShort) },
+                        label = { Text(strings.tabLiveShort) }
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 1,
+                        onClick = { selectedTab = 1 },
+                        icon = { Icon(Icons.Rounded.History, contentDescription = strings.tabHistoryShort) },
+                        label = { Text(strings.tabHistoryShort) }
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 2,
+                        onClick = { selectedTab = 2 },
+                        icon = { Icon(Icons.Rounded.Settings, contentDescription = strings.tabSettingsShort) },
+                        label = { Text(strings.tabSettingsShort) }
+                    )
+                }
             }
-        }
-    ) { innerPadding ->
-        Box(modifier = Modifier.padding(innerPadding)) {
-            when (selectedTab) {
-                0 -> TranscribeTab(
-                    state = state,
-                    hasOverlayPermission = hasOverlayPermission,
-                    hasRecordPermission = hasRecordPermission,
-                    onNavigateToModels = { selectedTab = 2 },
-                    onInputModeSelected = viewModel::setActiveInputMode,
-                    onLiveCaptureSourceSelected = viewModel::setLiveCaptureSource,
-                    onStartOrStopLiveSubtitles = onStartOrStopLiveSubtitles,
-                    onRequestOverlayPermission = onRequestOverlayPermission,
-                    onResetLatencyStats = viewModel::resetLatencyStats,
-                    onSourceLanguageSelected = viewModel::setSourceLanguage,
-                    onTargetLanguageSelected = viewModel::setTargetLanguage,
-                    onSwapLanguages = viewModel::swapLanguages,
-                    onContinuousVadToggled = viewModel::setContinuousVadMode,
-                    onToggleRecording = onRequestRecordPermissionAndToggle,
-                    onCancelInference = viewModel::cancelInference,
-                    onPickMediaFile = onPickMediaFile,
-                    onRetranslate = viewModel::retranslateCurrent,
-                    onCopy = { label, text -> copyToClipboard(context, label, text) },
-                    onShare = { text -> shareText(context, text) },
-                    onSpeak = viewModel::speakText,
-                    onDismissError = viewModel::dismissError,
-                    onOpenAppSettings = onOpenAppSettings,
-                    permissionPermanentlyDenied = permissionPermanentlyDenied
-                )
-                1 -> HistoryTab(
-                    history = state.history,
-                    onCopy = { label, text -> copyToClipboard(context, label, text) },
-                    onShare = { text -> shareText(context, text) },
-                    onSpeak = viewModel::speakText,
-                    onDeleteItem = viewModel::deleteHistoryItem,
-                    onClearAll = viewModel::clearHistory
-                )
-                2 -> ModelsSettingsTab(
-                    state = state,
-                    onDownloadModel = viewModel::downloadModel,
-                    onCancelDownload = viewModel::cancelDownload,
-                    onLoadModel = viewModel::loadModel,
-                    onDeleteModel = viewModel::deleteModel,
-                    onImportLocalFolder = onPickLocalModelFolder,
-                    onDownloadQwenModel = viewModel::downloadQwenModel,
-                    onCancelQwenDownload = viewModel::cancelQwenDownload,
-                    onLoadQwenModel = viewModel::loadQwenModel,
-                    onUnloadQwenModel = viewModel::unloadQwenModel,
-                    onDeleteQwenModel = viewModel::deleteQwenModel,
-                    onImportLocalQwenGguf = onPickLocalQwenGguf,
-                    onTestQwenTranslation = viewModel::testQwenTranslation,
-                    onDownloadBergamotPair = viewModel::downloadBergamotPair,
-                    onDeleteBergamotPair = viewModel::deleteBergamotPair,
-                    onTestBergamotTranslation = viewModel::testBergamotTranslation,
-                    onTranscriptModeSelected = viewModel::setTranscriptMode,
-                    onExecutionProviderSelected = viewModel::setExecutionProvider,
-                    onNumThreadsChanged = viewModel::setNumThreads,
-                    onCpuAllowSpinningToggled = viewModel::setCpuAllowSpinning,
-                    onApplyThreads = viewModel::applyThreadReload,
-                    onVadThresholdChanged = viewModel::setVadThreshold,
-                    onVadHangoverChanged = viewModel::setVadHangoverMs,
-                    onVadHardSplitChanged = viewModel::setVadHardSplitMs,
-                    onLiveInterimToggled = viewModel::setLiveInterimEnabled,
-                    onStickyAutoLangToggled = viewModel::setStickyAutoLanguageEnabled,
-                    onRepetitionGuardToggled = viewModel::setRepetitionGuardEnabled,
-                    onTranscriptSanitizerToggled = viewModel::setTranscriptSanitizerEnabled,
-                    onStrictVadFilterToggled = viewModel::setStrictVadFilterEnabled,
-                    onApplyLatencyPreset = viewModel::applyLatencyPreset,
-                    onDisableAllAntiRewriteFilters = viewModel::disableAllAntiRewriteFilters,
-                    onAutoTranslateToggled = viewModel::setAutoTranslate,
-                    onConvertTraditionalToggled = viewModel::setConvertChineseToTraditional,
-                    onTranslatorBackendSelected = viewModel::setTranslatorBackend,
-                    onSaveApiConfig = viewModel::updateApiConfig,
-                    onRefreshModels = {
-                        viewModel.refreshDownloadedState()
-                        viewModel.refreshBergamotPairs()
-                    }
-                )
+        ) { innerPadding ->
+            Box(modifier = Modifier.padding(innerPadding)) {
+                when (selectedTab) {
+                    0 -> TranscribeTab(
+                        state = state,
+                        hasOverlayPermission = hasOverlayPermission,
+                        hasRecordPermission = hasRecordPermission,
+                        onNavigateToModels = { selectedTab = 2 },
+                        onInputModeSelected = viewModel::setActiveInputMode,
+                        onLiveCaptureSourceSelected = viewModel::setLiveCaptureSource,
+                        onStartOrStopLiveSubtitles = onStartOrStopLiveSubtitles,
+                        onRequestOverlayPermission = onRequestOverlayPermission,
+                        onResetLatencyStats = viewModel::resetLatencyStats,
+                        onSourceLanguageSelected = viewModel::setSourceLanguage,
+                        onTargetLanguageSelected = viewModel::setTargetLanguage,
+                        onSwapLanguages = viewModel::swapLanguages,
+                        onContinuousVadToggled = viewModel::setContinuousVadMode,
+                        onToggleRecording = onRequestRecordPermissionAndToggle,
+                        onCancelInference = viewModel::cancelInference,
+                        onPickMediaFile = onPickMediaFile,
+                        onRetranslate = viewModel::retranslateCurrent,
+                        onCopy = { label, text -> copyToClipboard(context, label, text, strings) },
+                        onShare = { text -> shareText(context, text, strings) },
+                        onSpeak = viewModel::speakText,
+                        onDismissError = viewModel::dismissError,
+                        onOpenAppSettings = onOpenAppSettings,
+                        permissionPermanentlyDenied = permissionPermanentlyDenied
+                    )
+                    1 -> HistoryTab(
+                        history = state.history,
+                        onCopy = { label, text -> copyToClipboard(context, label, text, strings) },
+                        onShare = { text -> shareText(context, text, strings) },
+                        onSpeak = viewModel::speakText,
+                        onDeleteItem = viewModel::deleteHistoryItem,
+                        onClearAll = viewModel::clearHistory
+                    )
+                    2 -> ModelsSettingsTab(
+                        state = state,
+                        onUiLanguageSelected = viewModel::setUiLanguage,
+                        onDownloadModel = viewModel::downloadModel,
+                        onCancelDownload = viewModel::cancelDownload,
+                        onLoadModel = viewModel::loadModel,
+                        onDeleteModel = viewModel::deleteModel,
+                        onImportLocalFolder = onPickLocalModelFolder,
+                        onDownloadQwenModel = viewModel::downloadQwenModel,
+                        onCancelQwenDownload = viewModel::cancelQwenDownload,
+                        onLoadQwenModel = viewModel::loadQwenModel,
+                        onUnloadQwenModel = viewModel::unloadQwenModel,
+                        onDeleteQwenModel = viewModel::deleteQwenModel,
+                        onImportLocalQwenGguf = onPickLocalQwenGguf,
+                        onTestQwenTranslation = viewModel::testQwenTranslation,
+                        onDownloadBergamotPair = viewModel::downloadBergamotPair,
+                        onDeleteBergamotPair = viewModel::deleteBergamotPair,
+                        onTestBergamotTranslation = viewModel::testBergamotTranslation,
+                        onTranscriptModeSelected = viewModel::setTranscriptMode,
+                        onExecutionProviderSelected = viewModel::setExecutionProvider,
+                        onNumThreadsChanged = viewModel::setNumThreads,
+                        onCpuAllowSpinningToggled = viewModel::setCpuAllowSpinning,
+                        onApplyThreads = viewModel::applyThreadReload,
+                        onVadThresholdChanged = viewModel::setVadThreshold,
+                        onVadHangoverChanged = viewModel::setVadHangoverMs,
+                        onVadHardSplitChanged = viewModel::setVadHardSplitMs,
+                        onLiveInterimToggled = viewModel::setLiveInterimEnabled,
+                        onStickyAutoLangToggled = viewModel::setStickyAutoLanguageEnabled,
+                        onRepetitionGuardToggled = viewModel::setRepetitionGuardEnabled,
+                        onTranscriptSanitizerToggled = viewModel::setTranscriptSanitizerEnabled,
+                        onStrictVadFilterToggled = viewModel::setStrictVadFilterEnabled,
+                        onApplyLatencyPreset = viewModel::applyLatencyPreset,
+                        onDisableAllAntiRewriteFilters = viewModel::disableAllAntiRewriteFilters,
+                        onAutoTranslateToggled = viewModel::setAutoTranslate,
+                        onConvertTraditionalToggled = viewModel::setConvertChineseToTraditional,
+                        onTranslatorBackendSelected = viewModel::setTranslatorBackend,
+                        onSaveApiConfig = viewModel::updateApiConfig,
+                        onRefreshModels = {
+                            viewModel.refreshDownloadedState()
+                            viewModel.refreshBergamotPairs()
+                        }
+                    )
+                }
             }
         }
     }
@@ -208,11 +254,12 @@ private fun ModelStatusPill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val strings = LocalStrings.current
     val asrLabel = when {
         variant == CohereModelVariant.COHERE_2_NANO_INT8 -> "Nano 2.0"
         variant == CohereModelVariant.COHERE_2_FULL_INT8 -> "Full 2.1B"
-        variant == CohereModelVariant.CUSTOM_LOCAL -> "本地模型"
-        else -> "未載入"
+        variant == CohereModelVariant.CUSTOM_LOCAL -> strings.localModelShort
+        else -> strings.notLoaded
     }
     val txSuffix = when {
         translatorBackend == TranslatorBackend.BERGAMOT_MARIAN -> " • MarianMT"
@@ -221,7 +268,7 @@ private fun ModelStatusPill(
         qwenVariant == QwenLlmModelVariant.CUSTOM_GGUF -> " • GGUF"
         else -> ""
     }
-    val label = if (isLoading) "載入中" else asrLabel + txSuffix
+    val label = if (isLoading) strings.loadingShort else asrLabel + txSuffix
     val dotColor = when {
         isLoading -> MaterialTheme.colorScheme.primary
         variant != null -> Color(0xFF10B981)
@@ -260,18 +307,18 @@ private fun ModelStatusPill(
     }
 }
 
-private fun copyToClipboard(context: Context, label: String, text: String) {
+private fun copyToClipboard(context: Context, label: String, text: String, strings: AppStrings) {
     if (text.isBlank()) return
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     cm.setPrimaryClip(ClipData.newPlainText(label, text))
-    Toast.makeText(context, "已複製$label", Toast.LENGTH_SHORT).show()
+    Toast.makeText(context, strings.copiedLabel(label), Toast.LENGTH_SHORT).show()
 }
 
-private fun shareText(context: Context, text: String) {
+private fun shareText(context: Context, text: String, strings: AppStrings) {
     if (text.isBlank()) return
     val intent = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
         putExtra(Intent.EXTRA_TEXT, text)
     }
-    context.startActivity(Intent.createChooser(intent, "分享辨識與翻譯結果"))
+    context.startActivity(Intent.createChooser(intent, strings.shareResultTitle))
 }

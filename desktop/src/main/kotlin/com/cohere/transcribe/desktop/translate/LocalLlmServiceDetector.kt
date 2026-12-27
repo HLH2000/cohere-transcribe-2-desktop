@@ -49,6 +49,25 @@ object LocalLlmServiceDetector {
         "qwen3.5:2b" to "Qwen3.5 2B（高準確度・非常吃運算資源）"
     )
 
+    fun recommendedQwenModels(lang: com.cohere.transcribe.core.ResolvedUiLanguage): List<Pair<String, String>> = listOf(
+        "qwen3.5:0.8b" to com.cohere.transcribe.core.pickText(
+            lang,
+            "Qwen3.5 0.8B（準確・吃運算資源）",
+            "Qwen3.5 0.8B (Accurate • Heavy)",
+            "Qwen3.5 0.8B（高精度・高負荷）",
+            "Qwen3.5 0.8B (정확 • 높은 연산량)",
+            "Qwen3.5 0.8B（准确・吃运算资源）"
+        ),
+        "qwen3.5:2b" to com.cohere.transcribe.core.pickText(
+            lang,
+            "Qwen3.5 2B（高準確度・非常吃運算資源）",
+            "Qwen3.5 2B (Best • Very Heavy)",
+            "Qwen3.5 2B（最高精度・非常に高負荷）",
+            "Qwen3.5 2B (최고 정확 • 매우 높은 연산량)",
+            "Qwen3.5 2B（高准确度・非常吃运算资源）"
+        )
+    )
+
     private val EMBEDDING_KEYWORDS = listOf(
         "embed", "bge-", "nomic-embed", "mxbai-embed", "arctic-embed", "e5-", "rerank"
     )

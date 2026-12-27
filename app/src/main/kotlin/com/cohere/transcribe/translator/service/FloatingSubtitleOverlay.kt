@@ -17,6 +17,8 @@ import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.cohere.transcribe.core.AppStrings
+import com.cohere.transcribe.core.ResolvedUiLanguage
 import com.cohere.transcribe.translator.model.LatencyFormatter
 import com.cohere.transcribe.translator.model.LiveCaptureSource
 import kotlin.math.abs
@@ -38,7 +40,8 @@ class FloatingSubtitleOverlay(
     private val onShowOriginalChanged: (Boolean) -> Unit,
     private val onFontSizeChanged: (Float) -> Unit,
     private val onToggleCaptureSource: () -> Unit,
-    private val onSwitchToMicrophone: () -> Unit
+    private val onSwitchToMicrophone: () -> Unit,
+    private val stringsProvider: () -> AppStrings = { AppStrings.forLanguage(ResolvedUiLanguage.ZH_TW) }
 ) {
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -51,6 +54,7 @@ class FloatingSubtitleOverlay(
     private var statusView: TextView? = null
     private var langTagView: TextView? = null
     private var sourceTagView: TextView? = null
+    private var fontSizeButton: TextView? = null
     private var pauseButton: TextView? = null
     private var origToggleButton: TextView? = null
     private var originalTextView: TextView? = null
@@ -103,6 +107,7 @@ class FloatingSubtitleOverlay(
     fun update(state: LiveOverlayState) {
         runOnMain {
             if (!attached) return@runOnMain
+            val strings = stringsProvider()
 
             // VAD dot: amber paused, emerald speaking, muted slate idle
             val dotColor = when {
@@ -112,13 +117,13 @@ class FloatingSubtitleOverlay(
             }
             (vadDotView?.background as? GradientDrawable)?.setColor(dotColor)
 
-            val isDownloadingNotice = state.statusText.contains("下載")
-            val isTranslatingNotice = state.statusText.contains("翻譯中")
+            val isDownloadingNotice = state.isDownloadingNotice
+            val isTranslatingNotice = state.isTranslatingNotice
             statusView?.text = when {
-                state.isPaused -> "已暫停"
+                state.isPaused -> strings.statusPaused
                 isDownloadingNotice || isTranslatingNotice -> state.statusText
                 state.latestLatencyMs > 0L -> LatencyFormatter.formatMs(state.latestLatencyMs)
-                else -> "監聽中"
+                else -> strings.statusListening
             }
             if (isDownloadingNotice) {
                 wakeHeader()
@@ -135,10 +140,16 @@ class FloatingSubtitleOverlay(
             }
 
             sourceTagView?.apply {
-                text = if (state.captureSource == LiveCaptureSource.SYSTEM_PLAYBACK) "全系統" else "麥克風"
+                text = if (state.captureSource == LiveCaptureSource.SYSTEM_PLAYBACK) {
+                    strings.overlaySourceSystem
+                } else {
+                    strings.overlaySourceMic
+                }
                 visibility = View.VISIBLE
             }
 
+            origToggleButton?.text = if (showOriginal) strings.overlayOrigOn else strings.overlayOrig
+            fontSizeButton?.text = strings.overlayFontSize
             pauseButton?.text = if (state.isPaused) "▸" else "❚❚"
 
             val hasInterim = state.interimOriginal.isNotBlank() || state.interimTranslated.isNotBlank()
@@ -160,7 +171,7 @@ class FloatingSubtitleOverlay(
                 state.latestTranslated.isNotBlank() -> state.latestTranslated
                 state.latestOriginal.isNotBlank() -> state.latestOriginal
                 state.errorMessage != null -> "⚠ ${state.errorMessage}"
-                state.isPaused -> "字幕已暫停"
+                state.isPaused -> strings.statusSubtitlesPaused
                 else -> state.statusText
             }
 
@@ -193,7 +204,7 @@ class FloatingSubtitleOverlay(
                         visibility = View.VISIBLE
                     }
                     state.drmSilenceWarning -> {
-                        text = "無內錄音訊（可能為通話／DRM 封鎖）• 點此切麥克風"
+                        text = strings.drmOverlayWarningAndroid
                         setTextColor(Color.parseColor("#FDE68A"))
                         isClickable = true
                         setOnClickListener {
@@ -239,6 +250,7 @@ class FloatingSubtitleOverlay(
     }
 
     private fun buildOverlayView(lp: WindowManager.LayoutParams): LinearLayout {
+        val strings = stringsProvider()
         val container = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
@@ -268,7 +280,7 @@ class FloatingSubtitleOverlay(
         header.addView(dot, LinearLayout.LayoutParams(dp(7), dp(7)).apply { rightMargin = dp(6) })
 
         val statusTv = TextView(context).apply {
-            text = "監聽中"
+            text = strings.statusListening
             setTextColor(Color.parseColor("#CBD5E1"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             setTypeface(null, Typeface.BOLD)
@@ -297,7 +309,7 @@ class FloatingSubtitleOverlay(
         )
 
         val sourceTv = TextView(context).apply {
-            text = "全系統"
+            text = strings.overlaySourceSystem
             setTextColor(Color.parseColor("#E2E8F0"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
             setTypeface(null, Typeface.BOLD)
@@ -321,10 +333,11 @@ class FloatingSubtitleOverlay(
 
         header.addView(View(context), LinearLayout.LayoutParams(0, dp(1), 1f))
 
-        val origBtn = makeControlButton(if (showOriginal) "原•" else "原") {
+        val origBtn = makeControlButton(if (showOriginal) strings.overlayOrigOn else strings.overlayOrig) {
             wakeHeader()
             showOriginal = !showOriginal
-            origToggleButton?.text = if (showOriginal) "原•" else "原"
+            val cur = stringsProvider()
+            origToggleButton?.text = if (showOriginal) cur.overlayOrigOn else cur.overlayOrig
             origToggleButton?.setTextColor(
                 if (showOriginal) Color.parseColor("#93C5FD") else Color.parseColor("#94A3B8")
             )
@@ -337,7 +350,7 @@ class FloatingSubtitleOverlay(
         header.addView(origBtn)
 
         // Single button cycles 15 -> 18 -> 21 sp
-        header.addView(makeControlButton("字") {
+        val fontBtn = makeControlButton(strings.overlayFontSize) {
             wakeHeader()
             fontSizeSp = when {
                 fontSizeSp < 17f -> 18f
@@ -346,7 +359,9 @@ class FloatingSubtitleOverlay(
             }
             translatedTextView?.setTextSize(TypedValue.COMPLEX_UNIT_SP, fontSizeSp)
             onFontSizeChanged(fontSizeSp)
-        })
+        }
+        fontSizeButton = fontBtn
+        header.addView(fontBtn)
 
         val pauseBtn = makeControlButton("❚❚") {
             wakeHeader()
@@ -378,7 +393,7 @@ class FloatingSubtitleOverlay(
 
         // Main translated subtitle line
         val transTv = TextView(context).apply {
-            text = "正在準備即時字幕..."
+            text = strings.statusListeningDots
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, fontSizeSp)
             setTypeface(null, Typeface.BOLD)
@@ -392,7 +407,7 @@ class FloatingSubtitleOverlay(
 
         // Compact DRM / silent capture warning
         val drmTv = TextView(context).apply {
-            text = "持續靜音（可能封鎖內錄），請改選麥克風外放。"
+            text = strings.drmOverlayWarningAndroid
             setTextColor(Color.parseColor("#FDE68A"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             visibility = View.GONE

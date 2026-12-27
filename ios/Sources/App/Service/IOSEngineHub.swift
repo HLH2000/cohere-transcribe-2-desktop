@@ -95,6 +95,13 @@ public final class IOSEngineHub: ObservableObject {
 
     public init() {
         historyItems = historyRepo.loadAll()
+        let strings = prefs.strings
+        liveState.statusText = strings.standby
+        modelStatusMessage = strings.modelNotLoaded
+        pipManager.applyLocalization(
+            emptyPlaceholder: strings.pipEmptyPlaceholder,
+            defaultStatus: strings.pipDefaultStatus
+        )
         pipManager.applyAppearance(
             showOriginal: prefs.pipShowOriginal,
             fontSize: prefs.pipFontSize,
@@ -111,9 +118,31 @@ public final class IOSEngineHub: ObservableObject {
                 if self.prefs.translatorBackend != .localQwen {
                     self.qwenTranslator.unloadModel()
                 }
-                self.memoryWarningBanner = "系統記憶體吃緊！已自動釋放閒置翻譯快取；若同時使用 Qwen3.5 2B 與 Full 2.1B 建議改用 0.8B 或 Nano 450M。"
+                self.memoryWarningBanner = self.prefs.strings.memoryWarning
             }
         }
+    }
+
+    public func clearLiveRecentLines() {
+        liveState.recentLines = []
+        liveState.interimOriginal = ""
+        liveState.interimTranslated = ""
+        liveState.latestOriginal = ""
+        liveState.latestTranslated = ""
+    }
+
+    public func refreshLocalizedPlaceholders() {
+        let strings = prefs.strings
+        if loadedEngine == nil && !isModelLoading {
+            modelStatusMessage = strings.modelNotLoaded
+        }
+        if !liveState.isRunning && liveState.errorMessage == nil {
+            liveState.statusText = strings.standby
+        }
+        pipManager.applyLocalization(
+            emptyPlaceholder: strings.pipEmptyPlaceholder,
+            defaultStatus: strings.pipDefaultStatus
+        )
     }
 
     deinit {
@@ -125,13 +154,15 @@ public final class IOSEngineHub: ObservableObject {
     public func loadSelectedModel() {
         let variant = prefs.selectedModelVariant
         let customPath = prefs.customModelPath
+        let lang = prefs.resolvedUiLanguage
+        let strings = prefs.strings
         guard let paths = variant.resolvePaths(customPath: customPath) else {
-            modelStatusMessage = "找不到模型檔案，請先下載 \(variant.displayNameZh)"
+            modelStatusMessage = strings.modelFileNotFound(variant.displayName(in: lang))
             return
         }
         isModelLoading = true
         memoryWarningBanner = nil
-        modelStatusMessage = "正在載入 \(variant.displayNameZh)..."
+        modelStatusMessage = strings.loadingModel(variant.displayName(in: lang))
 
         let config = SessionConfig(
             numThreads: prefs.numThreads,

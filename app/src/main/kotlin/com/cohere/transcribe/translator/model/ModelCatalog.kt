@@ -147,3 +147,97 @@ enum class CohereModelVariant(
         }
     }
 }
+
+fun ExecutionProviderMode.displayName(lang: com.cohere.transcribe.core.ResolvedUiLanguage): String = when (this) {
+    ExecutionProviderMode.CPU -> com.cohere.transcribe.core.pickText(
+        lang,
+        "CPU ARMv9 NEON/i8mm（推薦）",
+        "CPU ARMv9 NEON/i8mm (Recommended)",
+        "CPU ARMv9 NEON/i8mm（推奨）",
+        "CPU ARMv9 NEON/i8mm (권장)",
+        "CPU ARMv9 NEON/i8mm（推荐）"
+    )
+    ExecutionProviderMode.XNNPACK -> com.cohere.transcribe.core.pickText(
+        lang,
+        "XNNPACK 加速",
+        "XNNPACK Accelerated",
+        "XNNPACK 高速化",
+        "XNNPACK 가속",
+        "XNNPACK 加速"
+    )
+    ExecutionProviderMode.NNAPI -> com.cohere.transcribe.core.pickText(
+        lang,
+        "NNAPI（MediaTek APU）",
+        "NNAPI (MediaTek APU)",
+        "NNAPI（MediaTek APU）",
+        "NNAPI (MediaTek APU)",
+        "NNAPI（MediaTek APU）"
+    )
+}
+
+fun ExecutionProviderMode.description(lang: com.cohere.transcribe.core.ResolvedUiLanguage): String = when (this) {
+    ExecutionProviderMode.CPU -> com.cohere.transcribe.core.pickText(
+        lang,
+        "最穩定、精準且低延遲",
+        "Most stable, accurate, and lowest latency",
+        "最も安定・高精度で低遅延",
+        "가장 안정적이고 정확하며 저지연",
+        "最稳定、精准且低延迟"
+    )
+    ExecutionProviderMode.XNNPACK -> com.cohere.transcribe.core.pickText(
+        lang,
+        "ARM SIMD 最佳化核心，不支援運算子自動回退 CPU",
+        "ARM SIMD kernels; unsupported ops fall back to CPU",
+        "ARM SIMD 最適化カーネル（非対応演算はCPUへ自動切替）",
+        "ARM SIMD 최적화 커널(미지원 연산은 CPU로 전환)",
+        "ARM SIMD 优化内核，不支持算子自动回退 CPU"
+    )
+    ExecutionProviderMode.NNAPI -> com.cohere.transcribe.core.pickText(
+        lang,
+        "嘗試呼叫 APU/GPU；若不兼容將自動回退 CPU",
+        "Uses APU/GPU when supported; falls back to CPU",
+        "APU/GPU を利用（非対応時はCPUへ自動切替）",
+        "APU/GPU 호출 시도(미호환 시 CPU로 자동 전환)",
+        "尝试调用 APU/GPU；若不兼容将自动回退 CPU"
+    )
+}
+
+fun CohereModelVariant.displayName(lang: com.cohere.transcribe.core.ResolvedUiLanguage): String = when (this) {
+    CohereModelVariant.COHERE_2_NANO_INT8 -> "Cohere Transcribe 2.0 Nano (450M INT8)"
+    CohereModelVariant.COHERE_2_FULL_INT8 -> "Cohere Transcribe 2.0 Full (2.1B INT8)"
+    CohereModelVariant.CUSTOM_LOCAL -> com.cohere.transcribe.core.pickText(
+        lang,
+        "自訂本地模型資料夾",
+        "Custom Local Model Folder",
+        "カスタムローカルモデルフォルダ",
+        "사용자 지정 로컬 모델 폴더",
+        "自定义本地模型文件夹"
+    )
+}
+
+fun CohereModelVariant.subtitle(lang: com.cohere.transcribe.core.ResolvedUiLanguage): String = when (this) {
+    CohereModelVariant.COHERE_2_NANO_INT8 -> com.cohere.transcribe.core.pickText(
+        lang,
+        "推薦大多數裝置 • 14 語自動偵測 • 速度最快",
+        "Recommended • 14-language auto detect • Fastest",
+        "おすすめ • 14言語自動検出 • 最速",
+        "대부분의 기기 권장 • 14개 언어 자동 감지 • 최고 속도",
+        "推荐大多数设备 • 14 语自动检测 • 速度最快"
+    )
+    CohereModelVariant.COHERE_2_FULL_INT8 -> com.cohere.transcribe.core.pickText(
+        lang,
+        "最高辨識精準度 • 建議 12GB+ RAM",
+        "Highest accuracy • 12GB+ RAM recommended",
+        "最高精度 • 12GB+ RAM 推奨",
+        "최고 인식 정확도 • 12GB+ RAM 권장",
+        "最高识别精准度 • 建议 12GB+ RAM"
+    )
+    CohereModelVariant.CUSTOM_LOCAL -> com.cohere.transcribe.core.pickText(
+        lang,
+        "透過系統檔案選擇器匯入已下載的 ONNX 模型",
+        "Import an existing ONNX model folder via file picker",
+        "ファイル選択からダウンロード済み ONNX モデルをインポート",
+        "파일 선택기로 다운로드한 ONNX 모델 가져오기",
+        "通过系统文件选择器导入已下载的 ONNX 模型"
+    )
+}

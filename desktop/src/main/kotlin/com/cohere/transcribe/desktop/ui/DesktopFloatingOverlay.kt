@@ -62,6 +62,10 @@ fun DesktopFloatingOverlayWindow(
     showOriginal: Boolean,
     fontSizeSp: Float,
     clickThrough: Boolean,
+    widthPreset: String,
+    savedPosX: Int,
+    savedPosY: Int,
+    onPositionSaved: (Int, Int) -> Unit,
     onTogglePause: () -> Unit,
     onClose: () -> Unit,
     onToggleOriginal: () -> Unit,
@@ -70,15 +74,22 @@ fun DesktopFloatingOverlayWindow(
     onSwitchToMicrophone: () -> Unit,
     onToggleClickThrough: () -> Unit
 ) {
+    val strings = LocalStrings.current
     val screen = remember { Toolkit.getDefaultToolkit().screenSize }
-    val initialWidth = (screen.width * 0.56f).coerceIn(580f, 920f)
-    val initialHeight = 148f
-    val initialX = ((screen.width - initialWidth) / 2f).coerceAtLeast(16f)
-    val initialY = (screen.height - initialHeight - 96f).coerceAtLeast(40f)
+    val targetWidth = when (widthPreset) {
+        "compact" -> (screen.width * 0.46f).coerceIn(480f, 680f)
+        "ultra_wide" -> (screen.width * 0.78f).coerceIn(820f, 1280f)
+        else -> (screen.width * 0.60f).coerceIn(640f, 980f)
+    }
+    val initialHeight = 132f
+    val defaultX = ((screen.width - targetWidth) / 2f).coerceAtLeast(16f)
+    val defaultY = (screen.height - initialHeight - 96f).coerceAtLeast(40f)
+    val clampedX = if (savedPosX >= 0) savedPosX.toFloat().coerceIn(0f, (screen.width - targetWidth).coerceAtLeast(0f)) else defaultX
+    val clampedY = if (savedPosY >= 0) savedPosY.toFloat().coerceIn(0f, (screen.height - initialHeight).coerceAtLeast(0f)) else defaultY
 
     val windowState = rememberWindowState(
-        position = WindowPosition(initialX.dp, initialY.dp),
-        size = DpSize(initialWidth.dp, initialHeight.dp)
+        position = WindowPosition(clampedX.dp, clampedY.dp),
+        size = DpSize(targetWidth.dp, initialHeight.dp)
     )
 
     Window(
@@ -91,6 +102,15 @@ fun DesktopFloatingOverlayWindow(
         resizable = false,
         focusable = false
     ) {
+        LaunchedEffect(widthPreset, savedPosX, savedPosY) {
+            windowState.size = DpSize(targetWidth.dp, initialHeight.dp)
+            if (savedPosX < 0 || savedPosY < 0) {
+                window.setLocation(defaultX.toInt(), defaultY.toInt())
+            } else {
+                window.setLocation(clampedX.toInt(), clampedY.toInt())
+            }
+        }
+
         LaunchedEffect(window, clickThrough, state.isRunning) {
             NativeWindowBridge.applyOverlayWindowStyle(window, "CohereOverlay", clickThrough)
         }
@@ -116,8 +136,8 @@ fun DesktopFloatingOverlayWindow(
             state.latestTranslated.isNotBlank() -> state.latestTranslated
             state.latestOriginal.isNotBlank() -> state.latestOriginal
             state.errorMessage != null -> "⚠ ${state.errorMessage}"
-            state.isPaused -> "字幕已暫停"
-            else -> state.statusText
+            state.isPaused -> strings.statusSubtitlesPaused
+            else -> state.statusText.ifBlank { strings.statusStandby }
         }
 
         Surface(
@@ -141,6 +161,12 @@ fun DesktopFloatingOverlayWindow(
                                 val nextX = mouse.x - dragOffsetX
                                 val nextY = mouse.y - dragOffsetY
                                 window.setLocation(nextX, nextY)
+                            }
+                        },
+                        onDragEnd = {
+                            runCatching {
+                                val loc = window.locationOnScreen
+                                onPositionSaved(loc.x.coerceAtLeast(0), loc.y.coerceAtLeast(0))
                             }
                         }
                     )
@@ -173,9 +199,9 @@ fun DesktopFloatingOverlayWindow(
                     Spacer(Modifier.width(7.dp))
                     Text(
                         text = when {
-                            state.isPaused -> "已暫停"
+                            state.isPaused -> strings.statusPaused
                             state.latestLatencyMs > 0L -> LatencyFormatter.formatMs(state.latestLatencyMs)
-                            else -> "監聽中"
+                            else -> strings.statusListening
                         },
                         color = Color(0xFFCBD5E1),
                         fontSize = 11.sp,
@@ -194,7 +220,11 @@ fun DesktopFloatingOverlayWindow(
 
                     Spacer(Modifier.width(6.dp))
                     OverlayPill(
-                        text = if (state.captureSource == LiveCaptureSource.SYSTEM_PLAYBACK) "全系統" else "麥克風",
+                        text = if (state.captureSource == LiveCaptureSource.SYSTEM_PLAYBACK) {
+                            strings.overlaySourceSystem
+                        } else {
+                            strings.overlaySourceMic
+                        },
                         bgColor = Color(0x285EEAD4),
                         textColor = Color(0xFF5EEAD4),
                         onClick = onToggleCaptureSource
@@ -204,13 +234,13 @@ fun DesktopFloatingOverlayWindow(
 
                     if (DesktopPlatform.currentOs == DesktopOs.WINDOWS || DesktopPlatform.currentOs == DesktopOs.MACOS) {
                         OverlayIconButton(
-                            text = if (clickThrough) "鎖" else "穿",
+                            text = if (clickThrough) strings.overlayLock else strings.overlayPass,
                             tint = if (clickThrough) Color(0xFFFDE68A) else Color(0xFF94A3B8),
                             onClick = onToggleClickThrough
                         )
                     }
                     OverlayIconButton(
-                        text = "原",
+                        text = strings.overlayOrig,
                         tint = if (showOriginal) Color(0xFF8AB4FF) else Color(0xFF64748B),
                         onClick = onToggleOriginal
                     )
@@ -273,7 +303,7 @@ fun DesktopFloatingOverlayWindow(
                     }
                     state.drmSilenceWarning -> {
                         Text(
-                            text = DesktopPlatform.silenceWarningText(),
+                            text = DesktopPlatform.silenceWarningText(strings),
                             color = Color(0xFFFDE68A),
                             fontSize = 11.sp,
                             maxLines = 1,

@@ -1,6 +1,7 @@
 package com.cohere.transcribe.translator.data
 
 import android.content.Context
+import com.cohere.transcribe.core.AppUiLanguage
 import com.cohere.transcribe.core.CohereLanguage
 import com.cohere.transcribe.core.TranscriptMode
 import com.cohere.transcribe.translator.model.CohereModelVariant
@@ -167,6 +168,12 @@ class AppPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_OVERLAY_SHOW_ORIG, true)
         set(value) = prefs.edit().putBoolean(KEY_OVERLAY_SHOW_ORIG, value).apply()
 
+    var uiLanguage: AppUiLanguage
+        get() = AppUiLanguage.fromCode(
+            prefs.getString(KEY_UI_LANGUAGE, AppUiLanguage.SYSTEM.code).orEmpty()
+        )
+        set(value) = prefs.edit().putString(KEY_UI_LANGUAGE, value.code).apply()
+
     var overlayFontSizeSp: Float
         get() = prefs.getFloat(KEY_OVERLAY_FONT_SIZE, 18f).coerceIn(14f, 24f)
         set(value) = prefs.edit().putFloat(KEY_OVERLAY_FONT_SIZE, value.coerceIn(14f, 24f)).apply()
@@ -174,6 +181,7 @@ class AppPreferences(context: Context) {
     companion object {
         private const val CURRENT_SCHEMA_VERSION = 5
         private const val KEY_PREF_SCHEMA_VERSION = "pref_schema_version"
+        private const val KEY_UI_LANGUAGE = "ui_language"
         private const val KEY_MODEL_VARIANT = "model_variant"
         private const val KEY_SOURCE_LANG = "source_lang"
         private const val KEY_TARGET_LANG = "target_lang"

@@ -7,11 +7,11 @@ enum AppTab: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    var title: String {
+    func title(in strings: IOSAppStrings) -> String {
         switch self {
-        case .live: return "即時與轉錄"
-        case .history: return "紀錄與匯出"
-        case .settings: return "模型與設定"
+        case .live: return strings.tabLive
+        case .history: return strings.tabHistory
+        case .settings: return strings.tabSettings
         }
     }
 
@@ -33,6 +33,8 @@ struct MainRootView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var selectedTab: AppTab = .live
 
+    private var strings: IOSAppStrings { prefs.strings }
+
     var body: some View {
         Group {
             if horizontalSizeClass == .regular {
@@ -43,7 +45,7 @@ struct MainRootView: View {
                         set: { if let newTab = $0 { selectedTab = newTab } }
                     )) {
                         ForEach(AppTab.allCases) { tab in
-                            Label(tab.title, systemImage: tab.systemImage)
+                            Label(tab.title(in: strings), systemImage: tab.systemImage)
                                 .tag(tab)
                         }
                     }
@@ -58,7 +60,7 @@ struct MainRootView: View {
                     ForEach(AppTab.allCases) { tab in
                         tabContent(tab)
                             .tabItem {
-                                Label(tab.title, systemImage: tab.systemImage)
+                                Label(tab.title(in: strings), systemImage: tab.systemImage)
                             }
                             .tag(tab)
                     }
@@ -66,6 +68,26 @@ struct MainRootView: View {
             }
         }
         .tint(Color(red: 56/255, green: 189/255, blue: 248/255))
+    }
+
+    @ViewBuilder
+    private var languageMenuButton: some View {
+        Menu {
+            ForEach(IOSUiLanguage.allCases) { option in
+                Button {
+                    prefs.uiLanguage = option
+                    hub.refreshLocalizedPlaceholders()
+                } label: {
+                    if prefs.uiLanguage == option {
+                        Label(option.nativeName, systemImage: "checkmark")
+                    } else {
+                        Text(option.nativeName)
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: "globe")
+        }
     }
 
     @ViewBuilder
@@ -79,17 +101,32 @@ struct MainRootView: View {
                     pipManager: pipManager,
                     onGoToModels: { selectedTab = .settings }
                 )
-                .navigationTitle("即時與轉錄")
+                .navigationTitle(strings.tabLive)
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        languageMenuButton
+                    }
+                }
             case .history:
-                HistoryExportView(hub: hub)
-                    .navigationTitle("紀錄與匯出")
+                HistoryExportView(hub: hub, prefs: prefs)
+                    .navigationTitle(strings.tabHistory)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            languageMenuButton
+                        }
+                    }
             case .settings:
                 SettingsModelsView(
                     hub: hub,
                     prefs: prefs,
                     downloadManager: downloadManager
                 )
-                .navigationTitle("模型與設定")
+                .navigationTitle(strings.tabSettings)
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        languageMenuButton
+                    }
+                }
             }
         }
     }

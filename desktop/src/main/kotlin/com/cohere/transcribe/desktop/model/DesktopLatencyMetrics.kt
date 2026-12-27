@@ -33,6 +33,28 @@ enum class LiveCaptureSource(
     }
 }
 
+fun InputMode.displayName(lang: com.cohere.transcribe.core.ResolvedUiLanguage): String = when (this) {
+    InputMode.SYSTEM_AUDIO -> com.cohere.transcribe.core.pickText(lang, "即時全系統音訊", "System Audio Live", "システム音声ライブ", "시스템 오디오 실시간", "实时全系统音频")
+    InputMode.MICROPHONE -> com.cohere.transcribe.core.pickText(lang, "麥克風收音模式", "Microphone Mode", "マイク入力モード", "마이크 모드", "麦克风收音模式")
+    InputMode.MEDIA_FILE -> com.cohere.transcribe.core.pickText(lang, "影片／音檔模式", "Media File Mode", "動画・音声ファイル", "미디어 파일 모드", "视频／音频模式")
+}
+
+fun InputMode.shortLabel(lang: com.cohere.transcribe.core.ResolvedUiLanguage): String = when (this) {
+    InputMode.SYSTEM_AUDIO -> com.cohere.transcribe.core.pickText(lang, "全系統內錄", "System Audio", "システム音声", "시스템 오디오", "全系统内录")
+    InputMode.MICROPHONE -> com.cohere.transcribe.core.pickText(lang, "麥克風", "Microphone", "マイク", "마이크", "麦克风")
+    InputMode.MEDIA_FILE -> com.cohere.transcribe.core.pickText(lang, "影片／音檔", "Media File", "メディア", "미디어", "视频／音频")
+}
+
+fun LiveCaptureSource.displayName(lang: com.cohere.transcribe.core.ResolvedUiLanguage): String = when (this) {
+    LiveCaptureSource.SYSTEM_PLAYBACK -> com.cohere.transcribe.core.pickText(lang, "全系統音訊輸出（所有 App／耳機／喇叭）", "System Audio Output (All Apps / Headphones / Speakers)", "システム音声出力（全アプリ・ヘッドホン等）", "시스템 오디오 출력 (모든 앱/스피커/이어폰)", "全系统音频输出（所有 App／耳机／扬声器）")
+    LiveCaptureSource.MICROPHONE -> com.cohere.transcribe.core.pickText(lang, "麥克風收音（通話／DRM／外放）", "Microphone Input (Calls / DRM / External)", "マイク入力（通話・DRM保護音声等）", "마이크 입력 (통화/DRM/외부 음성)", "麦克风收音（通话／DRM／外放）")
+}
+
+fun LiveCaptureSource.shortLabel(lang: com.cohere.transcribe.core.ResolvedUiLanguage): String = when (this) {
+    LiveCaptureSource.SYSTEM_PLAYBACK -> com.cohere.transcribe.core.pickText(lang, "全系統", "System", "システム", "시스템", "全系统")
+    LiveCaptureSource.MICROPHONE -> com.cohere.transcribe.core.pickText(lang, "麥克風", "Mic", "マイク", "마이크", "麦克风")
+}
+
 data class LatencyMeasurement(
     val inputMode: InputMode,
     val timestampMs: Long = System.currentTimeMillis(),

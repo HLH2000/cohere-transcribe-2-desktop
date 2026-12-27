@@ -85,6 +85,44 @@ enum class TranslatorBackend(val id: String, val displayNameZh: String) {
     }
 }
 
+fun TargetLanguage.displayName(lang: com.cohere.transcribe.core.ResolvedUiLanguage): String =
+    com.cohere.transcribe.core.LocalizedLanguageNames.targetLanguageName(code, lang)
+
+fun TranslatorBackend.displayName(lang: com.cohere.transcribe.core.ResolvedUiLanguage): String = when (this) {
+    TranslatorBackend.BERGAMOT_MARIAN -> com.cohere.transcribe.core.pickText(
+        lang,
+        "MarianMT / Bergamot 離線神經翻譯（主力推薦 • 極速免網路）",
+        "MarianMT / Bergamot Offline Neural MT (Primary • Ultra Fast)",
+        "MarianMT / Bergamot オフライン翻訳（推奨・高速）",
+        "MarianMT / Bergamot 오프라인 신경망 번역 (기본 권장 • 초고속)",
+        "MarianMT / Bergamot 离线神经翻译（主力推荐 • 极速免网络）"
+    )
+    TranslatorBackend.HYBRID_DIRECT -> com.cohere.transcribe.core.pickText(
+        lang,
+        "智慧直譯（Google 線上直譯 + MarianMT 離線備援）",
+        "Hybrid (Google Direct + MarianMT Offline Fallback)",
+        "ハイブリッド（Google 直訳 + MarianMT 予備）",
+        "하이브리드 (Google 온라인 + MarianMT 오프라인 백업)",
+        "智能直译（Google 在线直译 + MarianMT 离线备用）"
+    )
+    TranslatorBackend.LOCAL_QWEN -> com.cohere.transcribe.core.pickText(
+        lang,
+        "本機 Qwen LLM 離線翻譯（高準確度・很吃運算資源）",
+        "On-Device Qwen LLM (High Accuracy • Heavy Compute)",
+        "ローカル Qwen LLM（高精度・高負荷）",
+        "온디바이스 Qwen LLM (고정밀 • 높은 연산량)",
+        "本地 Qwen LLM 离线翻译（高准确度・很吃算力）"
+    )
+    TranslatorBackend.CUSTOM_API -> com.cohere.transcribe.core.pickText(
+        lang,
+        "自訂 OpenAI / Cohere 相容 API",
+        "Custom OpenAI-Compatible API",
+        "カスタム OpenAI 互換 API",
+        "사용자 지정 OpenAI 호환 API",
+        "自定义 OpenAI / Cohere 兼容 API"
+    )
+}
+
 data class DetectedLanguageResult(
     val code: String,
     val confidence: Float

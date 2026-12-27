@@ -74,11 +74,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.cohere.transcribe.core.CohereLanguage
+import com.cohere.transcribe.core.displayName
+import com.cohere.transcribe.core.pickText
 import com.cohere.transcribe.translator.model.InputMode
 import com.cohere.transcribe.translator.model.LatencyFormatter
 import com.cohere.transcribe.translator.model.LiveCaptureSource
 import com.cohere.transcribe.translator.model.ModeLatencyStats
+import com.cohere.transcribe.translator.model.displayName
 import com.cohere.transcribe.translator.translate.TargetLanguage
+import com.cohere.transcribe.translator.translate.displayName
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -109,6 +113,7 @@ fun TranscribeTab(
     onOpenAppSettings: () -> Unit,
     permissionPermanentlyDenied: Boolean
 ) {
+    val strings = LocalStrings.current
     val scrollState = rememberScrollState()
     val isBusyProcessing = state.isDecodingMedia || state.isTranscribing || state.isTranslating
     val live = state.liveOverlayState
@@ -128,6 +133,45 @@ fun TranscribeTab(
     ) {
         Spacer(modifier = Modifier.height(2.dp))
 
+        // 0. Quick-Start Onboarding Card when speech model not yet loaded
+        AnimatedVisibility(visible = state.activeLoadedVariant == null) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = strings.quickStartTitle,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                    Text(
+                        text = strings.quickStartNeedModel,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                    if (state.installedBergamotPairs.isEmpty()) {
+                        Text(
+                            text = strings.quickStartNeedMarian,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        Button(onClick = onNavigateToModels) {
+                            Text(strings.quickStartGoSettings)
+                        }
+                    }
+                }
+            }
+        }
+
         // 1. Contextual Error / Permission Strip (hidden when healthy)
         AnimatedVisibility(visible = state.errorBanner != null || permissionPermanentlyDenied) {
             Surface(
@@ -138,7 +182,7 @@ fun TranscribeTab(
                 Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            text = state.errorBanner ?: "麥克風權限已被拒絕，請至系統設定開啟。",
+                            text = state.errorBanner ?: strings.micPermissionDenied,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onErrorContainer,
                             modifier = Modifier.weight(1f)
@@ -147,7 +191,7 @@ fun TranscribeTab(
                             IconButton(onClick = onDismissError, modifier = Modifier.size(26.dp)) {
                                 Icon(
                                     Icons.Rounded.Close,
-                                    contentDescription = "關閉",
+                                    contentDescription = strings.close,
                                     tint = MaterialTheme.colorScheme.onErrorContainer,
                                     modifier = Modifier.size(16.dp)
                                 )
@@ -156,7 +200,7 @@ fun TranscribeTab(
                     }
                     if (permissionPermanentlyDenied) {
                         TextButton(onClick = onOpenAppSettings) {
-                            Text("開啟系統設定")
+                            Text(strings.openSystemSettings)
                         }
                     }
                 }
@@ -184,7 +228,7 @@ fun TranscribeTab(
                 IconButton(onClick = onSwapLanguages, modifier = Modifier.size(36.dp)) {
                     Icon(
                         Icons.Rounded.SwapHoriz,
-                        contentDescription = "交換語言",
+                        contentDescription = strings.swapLanguages,
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(20.dp)
                     )
@@ -198,7 +242,7 @@ fun TranscribeTab(
         }
 
         // 3. Compact 3-Mode Switcher
-        val modeLabels = listOf("即時字幕", "麥克風", "影音檔")
+        val modeLabels = listOf(strings.modeLiveShort, strings.modeMicShort, strings.modeMediaShort)
         SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
             InputMode.entries.forEachIndexed { index, mode ->
                 SegmentedButton(
@@ -235,7 +279,7 @@ fun TranscribeTab(
             InputMode.MICROPHONE -> {
                 if (state.isRecording && state.continuousVadMode) {
                     CompactVadBar(
-                        label = if (state.inAppVadSpeaking) "語音偵測中" else "監聽靜音中",
+                        label = if (state.inAppVadSpeaking) strings.statusSpeaking else strings.statusSilence,
                         probability = state.inAppVadProb,
                         isSpeaking = state.inAppVadSpeaking
                     )
@@ -243,8 +287,8 @@ fun TranscribeTab(
                 UnifiedBilingualCard(
                     originalText = state.currentTranscript,
                     translatedText = state.currentTranslation,
-                    originalPlaceholder = if (state.isRecording) "請直接說話..." else "點擊下方麥克風開始辨識",
-                    translatedPlaceholder = if (state.autoTranslate) "翻譯結果將顯示於此" else "已關閉自動翻譯",
+                    originalPlaceholder = if (state.isRecording) strings.micPlaceholderActive else strings.micPlaceholderIdle,
+                    translatedPlaceholder = if (state.autoTranslate) strings.translationPlaceholderActive else strings.translationDisabled,
                     detectedLabel = if (state.sourceLanguage == CohereLanguage.AUTO && state.lastDetectedSourceCode.isNotBlank()) {
                         state.lastDetectedSourceCode.uppercase()
                     } else {
@@ -258,7 +302,7 @@ fun TranscribeTab(
                             if (state.currentTranscript.isNotBlank()) appendLine(state.currentTranscript)
                             if (state.currentTranslation.isNotBlank()) append(state.currentTranslation)
                         }.trim()
-                        onCopy("辨識與翻譯", content)
+                        onCopy(strings.historyRecordContent, content)
                     },
                     onShare = {
                         val content = buildString {
@@ -287,8 +331,8 @@ fun TranscribeTab(
                 UnifiedBilingualCard(
                     originalText = state.currentTranscript,
                     translatedText = state.currentTranslation,
-                    originalPlaceholder = if (state.isDecodingMedia) "正在抽取音軌..." else "選擇影片或音訊檔案開始辨識",
-                    translatedPlaceholder = if (state.autoTranslate) "翻譯結果將顯示於此" else "已關閉自動翻譯",
+                    originalPlaceholder = if (state.isDecodingMedia) strings.mediaPlaceholderActive else strings.mediaPlaceholderIdle,
+                    translatedPlaceholder = if (state.autoTranslate) strings.translationPlaceholderActive else strings.translationDisabled,
                     detectedLabel = if (state.sourceLanguage == CohereLanguage.AUTO && state.lastDetectedSourceCode.isNotBlank()) {
                         state.lastDetectedSourceCode.uppercase()
                     } else {
@@ -302,7 +346,7 @@ fun TranscribeTab(
                             if (state.currentTranscript.isNotBlank()) appendLine(state.currentTranscript)
                             if (state.currentTranslation.isNotBlank()) append(state.currentTranslation)
                         }.trim()
-                        onCopy("辨識與翻譯", content)
+                        onCopy(strings.historyRecordContent, content)
                     },
                     onShare = {
                         val content = buildString {
@@ -350,6 +394,7 @@ private fun LiveSubtitleWorkspace(
     onCopy: (String, String) -> Unit,
     onShare: (String) -> Unit
 ) {
+    val strings = LocalStrings.current
     val live = state.liveOverlayState
     val modelReady = state.activeLoadedVariant != null
     val needsMicPerm = state.liveCaptureSource == LiveCaptureSource.MICROPHONE && !hasRecordPermission
@@ -362,14 +407,14 @@ private fun LiveSubtitleWorkspace(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             LiveSourcePill(
-                label = "全系統音訊內錄",
+                label = strings.sourceSystemPill,
                 selected = state.liveCaptureSource == LiveCaptureSource.SYSTEM_PLAYBACK,
                 enabled = !live.isRunning,
                 onClick = { onCaptureSourceSelected(LiveCaptureSource.SYSTEM_PLAYBACK) },
                 modifier = Modifier.weight(1f)
             )
             LiveSourcePill(
-                label = "麥克風收音",
+                label = strings.sourceMicPill,
                 selected = state.liveCaptureSource == LiveCaptureSource.MICROPHONE,
                 enabled = !live.isRunning,
                 onClick = { onCaptureSourceSelected(LiveCaptureSource.MICROPHONE) },
@@ -384,13 +429,13 @@ private fun LiveSubtitleWorkspace(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 if (!modelReady) {
-                    AssistChip(onClick = onNavigateToModels, label = { Text("前往載入模型") })
+                    AssistChip(onClick = onNavigateToModels, label = { Text(strings.goToLoadModel) })
                 }
                 if (!hasOverlayPermission) {
-                    AssistChip(onClick = onRequestOverlayPermission, label = { Text("開啟懸浮視窗權限") })
+                    AssistChip(onClick = onRequestOverlayPermission, label = { Text(strings.enableOverlayPermission) })
                 }
                 if (needsMicPerm) {
-                    AssistChip(onClick = onStartOrStop, label = { Text("允許麥克風權限") })
+                    AssistChip(onClick = onStartOrStop, label = { Text(strings.allowMicPermission) })
                 }
             }
         }
@@ -415,7 +460,7 @@ private fun LiveSubtitleWorkspace(
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = if (live.isRunning) "停止即時字幕" else "啟動即時字幕",
+                text = if (live.isRunning) strings.stopLiveSubtitles else strings.startLiveSubtitles,
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold
             )
@@ -433,7 +478,7 @@ private fun LiveSubtitleWorkspace(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = "MarianMT 離線語言包：$statusText",
+                        text = "MarianMT: $statusText",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSecondaryContainer
                     )
@@ -460,7 +505,7 @@ private fun LiveSubtitleWorkspace(
                         modifier = Modifier.weight(1f)
                     )
                     TextButton(onClick = onNavigateToModels) {
-                        Text("語言包設定")
+                        Text(strings.languagePackSettings)
                     }
                 }
             }
@@ -473,7 +518,7 @@ private fun LiveSubtitleWorkspace(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = "偵測到持續靜音（此 App 可能封鎖內錄或屬通話音訊），可點擊懸浮窗「全系統」標籤或提示列一鍵切至麥克風收音。",
+                    text = strings.drmSilenceWarningAndroid,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onTertiaryContainer,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
@@ -484,9 +529,9 @@ private fun LiveSubtitleWorkspace(
         if (live.isRunning) {
             CompactVadBar(
                 label = when {
-                    live.isPaused -> "已暫停"
-                    live.isVadSpeaking -> "語音偵測中"
-                    else -> "監聽中"
+                    live.isPaused -> strings.statusPaused
+                    live.isVadSpeaking -> strings.statusSpeaking
+                    else -> strings.statusListening
                 },
                 probability = live.vadSpeechProb,
                 isSpeaking = live.isVadSpeaking && !live.isPaused
@@ -513,7 +558,7 @@ private fun LiveSubtitleWorkspace(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = if (live.isRunning) "即時字幕" else "最近字幕",
+                        text = if (live.isRunning) strings.liveSubtitlesLabel else strings.recentSubtitlesLabel,
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -524,11 +569,11 @@ private fun LiveSubtitleWorkspace(
                                     val text = live.recentLines.reversed().joinToString("\n\n") {
                                         "${it.translatedText}\n${it.originalText}".trim()
                                     }
-                                    onCopy("即時字幕", text)
+                                    onCopy(strings.liveSubtitlesLabel, text)
                                 },
                                 modifier = Modifier.size(30.dp)
                             ) {
-                                Icon(Icons.Rounded.ContentCopy, contentDescription = "複製", modifier = Modifier.size(16.dp))
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = strings.copy, modifier = Modifier.size(16.dp))
                             }
                             IconButton(
                                 onClick = {
@@ -539,7 +584,7 @@ private fun LiveSubtitleWorkspace(
                                 },
                                 modifier = Modifier.size(30.dp)
                             ) {
-                                Icon(Icons.Rounded.Share, contentDescription = "分享", modifier = Modifier.size(16.dp))
+                                Icon(Icons.Rounded.Share, contentDescription = strings.share, modifier = Modifier.size(16.dp))
                             }
                         }
                     }
@@ -553,7 +598,7 @@ private fun LiveSubtitleWorkspace(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = if (live.isRunning) "播放任何 App 音訊（影片、瀏覽器、Podcast、遊戲、音樂等）即會浮現即時字幕" else "啟動後支援全系統音訊輸出（影片、瀏覽器、Podcast、社群、遊戲，含耳機與喇叭）；遇通話或 DRM 封鎖可於懸浮窗一鍵切麥克風",
+                            text = if (live.isRunning) strings.liveEmptyAndroidRunning else strings.liveEmptyAndroidIdle,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -682,6 +727,7 @@ private fun UnifiedBilingualCard(
     onShare: () -> Unit,
     onRetranslate: (() -> Unit)?
 ) {
+    val strings = LocalStrings.current
     val hasAnyText = originalText.isNotBlank() || translatedText.isNotBlank()
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -700,7 +746,7 @@ private fun UnifiedBilingualCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (detectedLabel != null) "原文（$detectedLabel）" else "原文",
+                    text = if (detectedLabel != null) "${strings.originalLabel} ($detectedLabel)" else strings.originalLabel,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f)
@@ -726,7 +772,7 @@ private fun UnifiedBilingualCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "譯文",
+                    text = strings.translationLabel,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.weight(1f)
@@ -753,17 +799,17 @@ private fun UnifiedBilingualCard(
             ) {
                 if (onRetranslate != null) {
                     IconButton(onClick = onRetranslate, modifier = Modifier.size(34.dp)) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "重新翻譯", modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.Refresh, contentDescription = strings.retranslate, modifier = Modifier.size(18.dp))
                     }
                 }
                 IconButton(onClick = onSpeakTranslated, enabled = hasAnyText, modifier = Modifier.size(34.dp)) {
-                    Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = "朗讀", modifier = Modifier.size(18.dp))
+                    Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = strings.speak, modifier = Modifier.size(18.dp))
                 }
                 IconButton(onClick = onCopy, enabled = hasAnyText, modifier = Modifier.size(34.dp)) {
-                    Icon(Icons.Rounded.ContentCopy, contentDescription = "複製", modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.ContentCopy, contentDescription = strings.copy, modifier = Modifier.size(18.dp))
                 }
                 IconButton(onClick = onShare, enabled = hasAnyText, modifier = Modifier.size(34.dp)) {
-                    Icon(Icons.Rounded.Share, contentDescription = "分享", modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.Share, contentDescription = strings.share, modifier = Modifier.size(18.dp))
                 }
             }
         }
@@ -778,6 +824,7 @@ private fun CleanMicDock(
     onToggleRecording: () -> Unit,
     onCancelInference: () -> Unit
 ) {
+    val strings = LocalStrings.current
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -812,7 +859,7 @@ private fun CleanMicDock(
             FilterChip(
                 selected = state.continuousVadMode,
                 onClick = { onContinuousVadToggled(!state.continuousVadMode) },
-                label = { Text("連續 VAD") }
+                label = { Text(strings.continuousVad) }
             )
 
             FloatingActionButton(
@@ -828,7 +875,7 @@ private fun CleanMicDock(
             ) {
                 Icon(
                     imageVector = if (state.isRecording) Icons.Rounded.Stop else Icons.Rounded.Mic,
-                    contentDescription = if (state.isRecording) "停止錄音" else "開始錄音",
+                    contentDescription = if (state.isRecording) strings.stopRecording else strings.startRecording,
                     modifier = Modifier.size(30.dp),
                     tint = if (state.isRecording) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onPrimary
                 )
@@ -836,7 +883,7 @@ private fun CleanMicDock(
 
             if (isBusyProcessing) {
                 OutlinedButton(onClick = onCancelInference) {
-                    Text("取消")
+                    Text(strings.cancel)
                 }
             } else {
                 Spacer(modifier = Modifier.width(78.dp))
@@ -852,6 +899,7 @@ private fun CompactMediaPickerBar(
     onPickMediaFile: () -> Unit,
     onCancelInference: () -> Unit
 ) {
+    val strings = LocalStrings.current
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -869,7 +917,7 @@ private fun CompactMediaPickerBar(
                 Icon(Icons.Rounded.VideoFile, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = state.activeMediaFileName.ifBlank { "選擇影片或音訊檔案" },
+                    text = state.activeMediaFileName.ifBlank { strings.chooseMediaButton },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -880,7 +928,7 @@ private fun CompactMediaPickerBar(
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.height(48.dp)
                 ) {
-                    Text("取消")
+                    Text(strings.cancel)
                 }
             }
         }
@@ -913,6 +961,7 @@ private fun ExpandableLatencyStrip(
     mediaStats: ModeLatencyStats,
     onResetStats: () -> Unit
 ) {
+    val strings = LocalStrings.current
     var expanded by remember { mutableStateOf(false) }
     val isBusy = isDecodingMedia || isTranscribing || isTranslating
     val activeStats = when (activeMode) {
@@ -924,24 +973,24 @@ private fun ExpandableLatencyStrip(
 
     val summaryText = when {
         isBusy -> when {
-            isDecodingMedia -> "解碼抽音中 ${LatencyFormatter.formatMs(liveElapsedMs)}"
+            isDecodingMedia -> strings.metricDecodingElapsed(LatencyFormatter.formatMs(liveElapsedMs))
             liveChunkProgress != null && liveChunkProgress.second > 1 ->
-                "分段 ${liveChunkProgress.first}/${liveChunkProgress.second} • ${LatencyFormatter.formatMs(liveElapsedMs)}"
+                strings.metricChunkProgress(liveChunkProgress.first, liveChunkProgress.second, LatencyFormatter.formatMs(liveElapsedMs))
             liveTtftMs > 0L ->
-                "處理中 ${LatencyFormatter.formatMs(liveElapsedMs)} • 首字 ${LatencyFormatter.formatMs(liveTtftMs)}"
-            else -> "處理中 ${LatencyFormatter.formatMs(liveElapsedMs)}"
+                strings.metricProcessingTtft(LatencyFormatter.formatMs(liveElapsedMs), LatencyFormatter.formatMs(liveTtftMs))
+            else -> strings.metricProcessing(LatencyFormatter.formatMs(liveElapsedMs))
         }
         activeStats.latest != null -> {
             val l = activeStats.latest
             buildString {
-                append("延遲 ${LatencyFormatter.formatMs(l.totalLatencyMs)}")
-                if (l.firstTokenLatencyMs > 0L) append(" • 首字 ${LatencyFormatter.formatMs(l.firstTokenLatencyMs)}")
-                if (l.translateLatencyMs > 0L) append(" • 翻譯 ${LatencyFormatter.formatMs(l.translateLatencyMs)}")
+                append("${strings.metricLatency} ${LatencyFormatter.formatMs(l.totalLatencyMs)}")
+                if (l.firstTokenLatencyMs > 0L) append(" • ${strings.metricTtft} ${LatencyFormatter.formatMs(l.firstTokenLatencyMs)}")
+                if (l.translateLatencyMs > 0L) append(" • ${strings.metricTranslate} ${LatencyFormatter.formatMs(l.translateLatencyMs)}")
                 append(" • RTF ${LatencyFormatter.formatRtf(l.rtf)}")
             }
         }
-        isLiveRunning && liveOverlayLatencyMs > 0L -> "延遲 ${LatencyFormatter.formatMs(liveOverlayLatencyMs)}"
-        else -> "延遲監測 • 點擊展開三模式明細"
+        isLiveRunning && liveOverlayLatencyMs > 0L -> "${strings.metricLatency} ${LatencyFormatter.formatMs(liveOverlayLatencyMs)}"
+        else -> strings.metricExpandHint
     }
 
     Surface(
@@ -974,7 +1023,7 @@ private fun ExpandableLatencyStrip(
                 )
                 Icon(
                     imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                    contentDescription = if (expanded) "收合延遲明細" else "展開延遲明細",
+                    contentDescription = if (expanded) strings.metricCollapseDesc else strings.metricExpandDesc,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(18.dp)
                 )
@@ -992,7 +1041,7 @@ private fun ExpandableLatencyStrip(
                     if (hasAnyStats) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                             TextButton(onClick = onResetStats) {
-                                Text("重設統計", style = MaterialTheme.typography.labelSmall)
+                                Text(strings.metricResetStats, style = MaterialTheme.typography.labelSmall)
                             }
                         }
                     }
@@ -1008,6 +1057,8 @@ private fun CompactModeStatsRow(
     stats: ModeLatencyStats,
     isActive: Boolean
 ) {
+    val lang = LocalUiLanguage.current
+    val strings = LocalStrings.current
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1015,13 +1066,13 @@ private fun CompactModeStatsRow(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = stats.mode.displayNameZh,
+                text = stats.mode.displayName(lang),
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
                 color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
             )
             Text(
-                text = if (stats.sampleCount > 0) "${stats.sampleCount} 次" else "尚無紀錄",
+                text = if (stats.sampleCount > 0) strings.sampleCount(stats.sampleCount) else strings.metricNoRecord,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -1032,16 +1083,16 @@ private fun CompactModeStatsRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                val queueOrDecodeLabel = if (stats.mode == InputMode.MEDIA_FILE) "解碼" else "佇列"
+                val queueOrDecodeLabel = if (stats.mode == InputMode.MEDIA_FILE) strings.metricDecode else strings.metricQueue
                 Text(
-                    text = "總計 ${LatencyFormatter.formatMs(latest.totalLatencyMs)}",
+                    text = "${strings.metricTotal} ${LatencyFormatter.formatMs(latest.totalLatencyMs)}",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.primary
                 )
                 if (latest.firstTokenLatencyMs > 0L) {
                     Text(
-                        text = "首字 ${LatencyFormatter.formatMs(latest.firstTokenLatencyMs)}",
+                        text = "${strings.metricTtft} ${LatencyFormatter.formatMs(latest.firstTokenLatencyMs)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1058,7 +1109,7 @@ private fun CompactModeStatsRow(
                 )
                 if (latest.translateLatencyMs > 0L) {
                     Text(
-                        text = "翻譯 ${LatencyFormatter.formatMs(latest.translateLatencyMs)}",
+                        text = "${strings.metricTranslate} ${LatencyFormatter.formatMs(latest.translateLatencyMs)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1071,7 +1122,7 @@ private fun CompactModeStatsRow(
             }
             if (stats.sampleCount > 1) {
                 Text(
-                    text = "平均 ${LatencyFormatter.formatMs(stats.avgTotalLatencyMs)} • RTF ${LatencyFormatter.formatRtf(stats.avgRtf)}",
+                    text = "${strings.metricAvg} ${LatencyFormatter.formatMs(stats.avgTotalLatencyMs)} • RTF ${LatencyFormatter.formatRtf(stats.avgRtf)}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
                 )
@@ -1087,11 +1138,12 @@ private fun CompactSourceLangPicker(
     onSelected: (CohereLanguage) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val lang = LocalUiLanguage.current
     var expanded by remember { mutableStateOf(false) }
     val display = if (selected == CohereLanguage.AUTO && stickyCode.isNotBlank()) {
-        "自動 (${stickyCode.uppercase()})"
+        "${pickText(lang, "自動", "Auto", "自動", "자동", "自动")} (${stickyCode.uppercase()})"
     } else {
-        selected.displayNameZh
+        selected.displayName(lang)
     }
     Box(modifier = modifier) {
         Row(
@@ -1113,10 +1165,10 @@ private fun CompactSourceLangPicker(
             Icon(Icons.Rounded.ExpandMore, contentDescription = null, modifier = Modifier.size(16.dp))
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            CohereLanguage.entries.forEach { lang ->
+            CohereLanguage.entries.forEach { option ->
                 DropdownMenuItem(
-                    text = { Text("${lang.displayNameZh} (${lang.code})") },
-                    onClick = { onSelected(lang); expanded = false }
+                    text = { Text("${option.displayName(lang)} (${option.code})") },
+                    onClick = { onSelected(option); expanded = false }
                 )
             }
         }
@@ -1129,6 +1181,7 @@ private fun CompactTargetLangPicker(
     onSelected: (TargetLanguage) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val lang = LocalUiLanguage.current
     var expanded by remember { mutableStateOf(false) }
     Box(modifier = modifier) {
         Row(
@@ -1141,7 +1194,7 @@ private fun CompactTargetLangPicker(
             horizontalArrangement = Arrangement.Center
         ) {
             Text(
-                text = selected.displayNameZh,
+                text = selected.displayName(lang),
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
@@ -1150,10 +1203,10 @@ private fun CompactTargetLangPicker(
             Icon(Icons.Rounded.ExpandMore, contentDescription = null, modifier = Modifier.size(16.dp))
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            TargetLanguage.entries.forEach { lang ->
+            TargetLanguage.entries.forEach { option ->
                 DropdownMenuItem(
-                    text = { Text("${lang.displayNameZh} (${lang.code})") },
-                    onClick = { onSelected(lang); expanded = false }
+                    text = { Text("${option.displayName(lang)} (${option.code})") },
+                    onClick = { onSelected(option); expanded = false }
                 )
             }
         }

@@ -326,4 +326,70 @@ final class CohereIOSTests: XCTestCase {
         XCTAssertEqual(IOSOfflineLanguageDetector.detectBaseCode("今日の会議は午後三時です。", configuredSource: .auto).code, "ja")
         XCTAssertEqual(IOSOfflineLanguageDetector.detectBaseCode("Hello, how are you today?", configuredSource: .auto).code, "en")
     }
+
+    func testUiLocalizationCompleteness() {
+        XCTAssertEqual(IOSUiLanguage.system.resolve(preferredLanguages: ["zh-Hant-TW"]), .zhTW)
+        XCTAssertEqual(IOSUiLanguage.system.resolve(preferredLanguages: ["zh-HK"]), .zhTW)
+        XCTAssertEqual(IOSUiLanguage.system.resolve(preferredLanguages: ["zh-Hans-CN"]), .zhCN)
+        XCTAssertEqual(IOSUiLanguage.system.resolve(preferredLanguages: ["ja-JP"]), .ja)
+        XCTAssertEqual(IOSUiLanguage.system.resolve(preferredLanguages: ["ko-KR"]), .ko)
+        XCTAssertEqual(IOSUiLanguage.system.resolve(preferredLanguages: ["en-US"]), .en)
+        XCTAssertEqual(IOSUiLanguage.system.resolve(preferredLanguages: ["fr-FR"]), .en)
+
+        for code in ["system", "zh-TW", "en", "ja", "ko", "zh-CN"] {
+            XCTAssertEqual(IOSUiLanguage.fromCode(code).rawValue, code)
+        }
+        XCTAssertEqual(IOSUiLanguage.fromCode("unknown-lang"), .system)
+
+        for lang in IOSResolvedLanguage.allCases {
+            let s = IOSAppStrings.forLanguage(lang)
+            XCTAssertFalse(s.tabLive.isEmpty)
+            XCTAssertFalse(s.tabHistory.isEmpty)
+            XCTAssertFalse(s.tabSettings.isEmpty)
+            XCTAssertFalse(s.uiLanguageLabel.isEmpty)
+            XCTAssertFalse(s.quickStartTitle.isEmpty)
+            XCTAssertFalse(s.pipEmptyPlaceholder.isEmpty)
+            XCTAssertFalse(s.copyBilingual.isEmpty)
+            XCTAssertFalse(s.copiedShort.isEmpty)
+
+            for item in CohereLanguage.allCases {
+                XCTAssertFalse(item.displayName(in: lang).isEmpty)
+            }
+            for item in TranscriptMode.allCases {
+                XCTAssertFalse(item.displayName(in: lang).isEmpty)
+            }
+            for item in TargetLanguage.allCases {
+                XCTAssertFalse(item.displayName(in: lang).isEmpty)
+                _ = item.toCohereLanguage()
+            }
+            for item in InputMode.allCases {
+                XCTAssertFalse(item.displayName(in: lang).isEmpty)
+                XCTAssertFalse(item.shortLabel(in: lang).isEmpty)
+            }
+            for item in IOSModelVariant.allCases {
+                XCTAssertFalse(item.displayName(in: lang).isEmpty)
+                XCTAssertFalse(item.subtitle(in: lang).isEmpty)
+            }
+            for item in IOSExecutionProvider.allCases {
+                XCTAssertFalse(item.displayName(in: lang).isEmpty)
+                XCTAssertFalse(item.description(in: lang).isEmpty)
+            }
+            for item in IOSTranslatorBackend.allCases {
+                XCTAssertFalse(item.displayName(in: lang).isEmpty)
+            }
+            for item in PiPSubtitleAspectPreset.allCases {
+                XCTAssertFalse(item.displayName(in: lang).isEmpty)
+            }
+            for item in IOSMarianModelPack.allCases {
+                XCTAssertFalse(item.displayName(in: lang).isEmpty)
+                XCTAssertFalse(item.subtitle(in: lang).isEmpty)
+                XCTAssertFalse(item.shortBadge(in: lang).isEmpty)
+            }
+            for item in IOSQwenModelVariant.allCases {
+                XCTAssertFalse(item.displayName(in: lang).isEmpty)
+                XCTAssertFalse(item.shortBadge(in: lang).isEmpty)
+                XCTAssertFalse(item.subtitle(in: lang).isEmpty)
+            }
+        }
+    }
 }

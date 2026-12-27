@@ -106,5 +106,39 @@ class HistoryRepository(context: Context) {
 
     companion object {
         private const val MAX_HISTORY_ITEMS = 200
+
+        fun exportToSrt(items: List<HistoryItem>, includeOriginal: Boolean = true): String {
+            if (items.isEmpty()) return ""
+            val chronological = items.sortedBy { it.timestampMs }
+            val sb = StringBuilder()
+            var cursorMs = 0L
+            chronological.forEachIndexed { index, item ->
+                val durMs = ((item.audioDurationSec * 1000.0).toLong()).coerceIn(1_200L, 12_000L)
+                val startMs = cursorMs
+                val endMs = cursorMs + durMs
+                cursorMs = endMs + 100L
+                sb.appendLine(index + 1)
+                sb.appendLine("${formatSrtTime(startMs)} --> ${formatSrtTime(endMs)}")
+                if (includeOriginal && item.transcriptText.isNotBlank() && item.transcriptText != item.translatedText) {
+                    sb.appendLine(item.transcriptText.trim())
+                }
+                if (item.translatedText.isNotBlank()) {
+                    sb.appendLine(item.translatedText.trim())
+                } else if (!includeOriginal) {
+                    sb.appendLine(item.transcriptText.trim())
+                }
+                sb.appendLine()
+            }
+            return sb.toString().trimEnd()
+        }
+
+        private fun formatSrtTime(totalMs: Long): String {
+            val clamped = totalMs.coerceAtLeast(0L)
+            val hours = clamped / 3_600_000L
+            val minutes = (clamped % 3_600_000L) / 60_000L
+            val seconds = (clamped % 60_000L) / 1_000L
+            val millis = clamped % 1_000L
+            return String.format(java.util.Locale.US, "%02d:%02d:%02d,%03d", hours, minutes, seconds, millis)
+        }
     }
 }

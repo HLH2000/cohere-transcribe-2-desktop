@@ -1,6 +1,10 @@
 package com.cohere.transcribe.translator
 
+import com.cohere.transcribe.core.AppStrings
 import com.cohere.transcribe.core.CohereLanguage
+import com.cohere.transcribe.core.ResolvedUiLanguage
+import com.cohere.transcribe.translator.data.HistoryItem
+import com.cohere.transcribe.translator.data.HistoryRepository
 import com.cohere.transcribe.translator.model.CohereModelVariant
 import com.cohere.transcribe.translator.model.ExecutionProviderMode
 import com.cohere.transcribe.translator.model.InputMode
@@ -8,8 +12,15 @@ import com.cohere.transcribe.translator.model.LatencyFormatter
 import com.cohere.transcribe.translator.model.LatencyMeasurement
 import com.cohere.transcribe.translator.model.LiveCaptureSource
 import com.cohere.transcribe.translator.model.ModeLatencyStats
+import com.cohere.transcribe.translator.model.QwenLlmModelVariant
+import com.cohere.transcribe.translator.model.description
+import com.cohere.transcribe.translator.model.displayName
+import com.cohere.transcribe.translator.model.shortBadge
+import com.cohere.transcribe.translator.model.subtitle
+import com.cohere.transcribe.translator.translate.BergamotLanguageRouter
 import com.cohere.transcribe.translator.translate.TargetLanguage
 import com.cohere.transcribe.translator.translate.TranslatorBackend
+import com.cohere.transcribe.translator.translate.displayName
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -139,5 +150,45 @@ class AppUnitTest {
         assertEquals(InputMode.MICROPHONE, InputMode.fromId("unknown"))
         assertEquals(LiveCaptureSource.SYSTEM_PLAYBACK, LiveCaptureSource.fromId("unknown"))
         assertEquals(LiveCaptureSource.MICROPHONE, LiveCaptureSource.fromId("microphone"))
+    }
+
+    @Test
+    fun localizedLabels_nonBlankAcrossAll5Languages() {
+        ResolvedUiLanguage.entries.forEach { lang ->
+            val strings = AppStrings.forLanguage(lang)
+            assertTrue(strings.androidAppTitle.isNotBlank())
+            assertTrue(strings.tabLiveShort.isNotBlank())
+            assertTrue(strings.tabHistoryShort.isNotBlank())
+            assertTrue(strings.tabSettingsShort.isNotBlank())
+            assertTrue(strings.exportSrt.isNotBlank())
+            assertTrue(strings.quickStartTitle.isNotBlank())
+            assertTrue(ExecutionProviderMode.entries.all { it.displayName(lang).isNotBlank() && it.description(lang).isNotBlank() })
+            assertTrue(CohereModelVariant.entries.all { it.displayName(lang).isNotBlank() && it.subtitle(lang).isNotBlank() })
+            assertTrue(QwenLlmModelVariant.entries.all { it.displayName(lang).isNotBlank() && it.subtitle(lang).isNotBlank() && it.shortBadge(lang).isNotBlank() })
+            assertTrue(TargetLanguage.entries.all { it.displayName(lang).isNotBlank() })
+            assertTrue(TranslatorBackend.entries.all { it.displayName(lang).isNotBlank() })
+            assertTrue(BergamotLanguageRouter.CURATED_PAIRS.all { it.displayLabel(lang).isNotBlank() })
+        }
+    }
+
+    @Test
+    fun historySrtExport_formatsCorrectly() {
+        val sample = listOf(
+            HistoryItem(
+                timestampMs = 1_000L,
+                sourceLangCode = "en",
+                targetLangCode = "zh-TW",
+                transcriptText = "Hello world",
+                translatedText = "你好世界",
+                audioDurationSec = 2.5,
+                inferenceTimeMs = 200L,
+                rtf = 0.08,
+                backendLabel = "MarianMT"
+            )
+        )
+        val srt = HistoryRepository.exportToSrt(sample, includeOriginal = true)
+        assertTrue(srt.contains("00:00:00,000 --> 00:00:02,500"))
+        assertTrue(srt.contains("Hello world"))
+        assertTrue(srt.contains("你好世界"))
     }
 }
