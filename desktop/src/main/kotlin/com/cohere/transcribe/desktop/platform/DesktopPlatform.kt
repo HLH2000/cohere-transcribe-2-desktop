@@ -131,6 +131,11 @@ object DesktopPlatform {
             DesktopOs.MACOS -> "native/macos/CohereMacAudio/.build/release/$helperName"
             DesktopOs.LINUX -> ""
         }
+        val appResourcesSubPath = when (currentOs) {
+            DesktopOs.WINDOWS -> "appResources/windows-x64/$helperName"
+            DesktopOs.MACOS -> "appResources/macos-arm64/$helperName"
+            DesktopOs.LINUX -> ""
+        }
 
         val candidates = listOfNotNull(
             appResDir?.let { File(it, helperName) },
@@ -138,10 +143,13 @@ object DesktopPlatform {
             jarDir?.let { File(it, "native/$helperName") },
             jarDir?.let { File(it, "resources/$helperName") },
             jarDir?.let { File(it, helperName) },
+            jarDir?.parentFile?.let { File(it, "resources/$helperName") },
             jarDir?.let { File(it.parentFile, "native/$helperName") },
             jarDir?.let { File(it.parentFile, "Resources/native/$helperName") },
             File(cwd, "native/$helperName"),
             File(cwd, helperName),
+            appResourcesSubPath.takeIf { it.isNotEmpty() }?.let { File(cwd, "desktop/$it") },
+            appResourcesSubPath.takeIf { it.isNotEmpty() }?.let { File(cwd, it) },
             File(cwd, "desktop/$subPath"),
             File(cwd, subPath)
         )
