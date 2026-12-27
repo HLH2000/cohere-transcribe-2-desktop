@@ -1,0 +1,145 @@
+name: Build Android Edition (Release APK)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master, 'build/**' ]
+    paths:
+      - 'app/**'
+      - 'cohere-asr-core/**'
+      - 'settings.gradle.kts'
+      - 'build.gradle.kts'
+      - 'gradle.properties'
+      - '.github/workflows/build-android.yml'
+  pull_request:
+    paths:
+      - 'app/**'
+      - 'cohere-asr-core/**'
+      - 'settings.gradle.kts'
+      - 'build.gradle.kts'
+      - 'gradle.properties'
+      - '.github/workflows/build-android.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build-android:
+    name: Android arm64-v8a (Signed Release APK)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Ensure Android SDK 36 and Build-Tools 35.0.0
+        run: |
+          set -euo pipefail
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" "platforms;android-36" "build-tools;35.0.0"
+
+      - name: Restore Android release keystore
+        env:
+          ANDROID_RELEASE_KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -n "${ANDROID_RELEASE_KEYSTORE_BASE64:-}" ]; then
+            printf '%s' "$ANDROID_RELEASE_KEYSTORE_BASE64" | base64 -d > app/release.keystore
+            echo "Restored release keystore from GitHub Actions secret."
+          elif [ "${{ github.event_name }}" = "pull_request" ]; then
+            echo "Pull request without signing secret: generating ephemeral keystore for compilation check."
+            keytool -genkeypair -v \
+              -keystore app/release.keystore \
+              -alias cohere_transcribe \
+              -keyalg RSA -keysize 2048 -validity 1 \
+              -storepass cohere2026 -keypass cohere2026 \
+              -dname "CN=PR Check, OU=CI, O=CohereTranslate, L=Taipei, ST=TW, C=TW"
+          else
+            echo "ERROR: Missing ANDROID_RELEASE_KEYSTORE_BASE64 secret; refusing to publish release signed with an ephemeral key." >&2
+            exit 1
+          fi
+
+      - name: Run core & Android tests and assemble Release APK
+        run: ./gradlew :cohere-asr-core:test :app:testDebugUnitTest :app:assembleRelease --no-daemon
+
+      - name: Verify APK signature and prepare release assets
+        run: |
+          set -euo pipefail
+          VERSION_NAME="$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts | head -n 1)"
+          if [ -z "$VERSION_NAME" ]; then
+            echo "ERROR: Failed to parse versionName from app/build.gradle.kts" >&2
+            exit 1
+          fi
+          APK_SRC="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_SRC" ]; then
+            echo "ERROR: Missing $APK_SRC" >&2
+            exit 1
+          fi
+          SIZE_BYTES="$(stat -c%s "$APK_SRC")"
+          echo "Release APK version=$VERSION_NAME size=${SIZE_BYTES} bytes"
+          if [ "$SIZE_BYTES" -lt 20971520 ]; then
+            echo "ERROR: APK size (${SIZE_BYTES} bytes) is unexpectedly small (< 20 MiB)" >&2
+            exit 1
+          fi
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK_SRC"
+
+          mkdir -p release-assets
+          APK_NAME="CohereTranscribe2-v${VERSION_NAME}-Android-arm64-v8a.apk"
+          cp "$APK_SRC" "release-assets/$APK_NAME"
+          (cd release-assets && sha256sum "$APK_NAME" > SHA256SUMS.txt && cat SHA256SUMS.txt)
+
+          {
+            echo "VERSION_NAME=$VERSION_NAME"
+            echo "RELEASE_TAG=v${VERSION_NAME}-android"
+            echo "APK_NAME=$APK_NAME"
+          } >> "$GITHUB_ENV"
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cohere-transcribe-android-apk
+          path: release-assets/*
+
+      - name: Create or update GitHub Release for Android APK
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd release-assets
+          if gh release view "$RELEASE_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" \
+              "$APK_NAME" \
+              SHA256SUMS.txt \
+              --repo "${{ github.repository }}" \
+              --clobber
+          else
+            gh release create "$RELEASE_TAG" \
+              "$APK_NAME" \
+              SHA256SUMS.txt \
+              --repo "${{ github.repository }}" \
+              --latest=false \
+              --title "Cohere Transcribe 2.0 Android ${RELEASE_TAG} (Signed APK / 預打包直接安裝版)" \
+              --notes "Ready-to-install signed **Android arm64-v8a** Release APK (16 KB page aligned, \`minSdk 28\`, \`targetSdk 35\`).
+
+          - **Direct install**: Download \`${APK_NAME}\` directly on your Android phone/tablet and install (allow *Install unknown apps* if prompted).
+          - **In-place upgrade compatible**: Signed with the project release keystore.
+          - **Key features**:
+            - **5-language UI + System Auto** (live switching without restart: 繁體中文（台灣）、English、日本語、한국어、简体中文).
+            - **System-wide audio capture** (MediaProjection), live microphone mode, and local media file transcription.
+            - **Cohere Transcribe 2.0 ONNX** + **Silero VAD v5** + **MarianMT / Bergamot (Foxlet)** primary offline translation + optional **Qwen3.5 (0.8B / 2B)** GGUF via \`llama-android\`.
+          - **Integrity check**: Verify against attached \`SHA256SUMS.txt\`."
+          fi
+
+      - name: Clean up restored keystore
+        if: always()
+        run: rm -f app/release.keystore

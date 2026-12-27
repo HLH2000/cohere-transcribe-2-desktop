@@ -4,7 +4,7 @@
 
 [![Desktop Release](https://img.shields.io/badge/Desktop-v2.0.0-2563EB?style=flat-square)](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v2.0.0)
 [![iOS & iPadOS Release](https://img.shields.io/badge/iOS_%2F_iPadOS-v1.3.0--ios-0EA5E9?style=flat-square)](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.3.0-ios)
-[![Android Source](https://img.shields.io/badge/Android-1.10.0_(Build_from_Source)-16A34A?style=flat-square)](#android)
+[![Android Release](https://img.shields.io/badge/Android-v1.10.0--android-16A34A?style=flat-square)](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.10.0-android)
 [![UI Languages](https://img.shields.io/badge/UI_Languages-5_+_Auto-7C3AED?style=flat-square)](#multi-language-ui--ux-highlights)
 
 Cross-platform, **local-first real-time speech recognition and bilingual subtitle translation** powered by **Cohere Transcribe 2.0 (ONNX Runtime)**, **Silero VAD v5**, **zero-Ollama built-in GPU GGUF translation (`Hy-MT3 1.8B` / `TranslateGemma 4B`)**, and **zero-Python native C++ `CTranslate2` (`M2M100-418M` / `OPUS-MT-tc-big`)**.
@@ -37,11 +37,9 @@ flowchart LR
 | **Windows (x64)** | `v2.0.0` | [CohereTranscribe2-2.0.0.msi](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v2.0.0) · [Portable ZIP](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v2.0.0) | Windows 10/11 x64 (Vulkan / DX12 GPU optional) |
 | **macOS (Apple Silicon)** | `v2.0.0` | [CohereTranscribe2-macOS-arm64.dmg](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v2.0.0) | macOS 13+ (`arm64` M1/M2/M3/M4) |
 | **iOS / iPadOS** | `v1.3.0-ios` | [Full IPA (with Extension)](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.3.0-ios) · [SingleApp-NoExt IPA](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.3.0-ios) · [Xcode Source ZIP](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.3.0-ios) | iOS 18+ / iPadOS 18+ (`arm64`) |
-| **Android** | `1.10.0` (`versionCode 12`) | **Build from source** (`./gradlew :app:assembleRelease`) — see [Android Build Guide](#android) | Android 9+ (`minSdk 28`, `arm64-v8a`, 16 KB page aligned) |
+| **Android** | `v1.10.0-android` (`versionCode 12`) | [CohereTranscribe2-v1.10.0-Android-arm64-v8a.apk](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.10.0-android) (Signed Release APK) | Android 9+ (`minSdk 28`, `arm64-v8a`, 16 KB page aligned) |
 
 Each GitHub Release also includes `SHA256SUMS.txt` for integrity verification.
-
-> **Note**: Prebuilt Android APKs are intentionally not published in this repository. Build a signed or unsigned release APK locally from source using the command below.
 
 ---
 
@@ -132,19 +130,18 @@ All four platforms ship with **instant live interface language switching** (no r
    ```
 3. Launch the app and grant **Screen & System Audio Recording** (for system audio capture) and **Microphone** permissions in *System Settings → Privacy & Security*. Restart the app if prompted by macOS.
 
-### Android (`1.10.0`, Build from Source)
-1. Install JDK 17+ and Android SDK (API 36, `build-tools` matching Gradle config).
-2. Build the `arm64-v8a` release APK (16 KB page-size aligned):
-   ```bash
-   ./gradlew :app:assembleRelease
-   ```
-   Output APK will be generated under `app/build/outputs/apk/release/`.
-3. Install via `adb install -r app/build/outputs/apk/release/*.apk` (or transfer to device).
-4. On first launch, grant:
+### Android (`v1.10.0-android`, `arm64-v8a`)
+1. **Direct APK Download & Install (Recommended)**: Download `CohereTranscribe2-v1.10.0-Android-arm64-v8a.apk` (signed, 16 KB page-size aligned) directly from [Release v1.10.0-android](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.10.0-android) and install it on your Android device (enable *Install unknown apps* if prompted).
+2. On first launch, grant:
    - **Display over other apps** (for the floating subtitle overlay)
    - **Screen capture / MediaProjection** (for system-wide audio)
    - **Microphone** & **Notifications** (for live mic mode and foreground service controls)
    - **Battery optimization: Unrestricted** recommended for uninterrupted live subtitles.
+3. **Optional — Build from Source**:
+   ```bash
+   ./gradlew :app:assembleRelease
+   adb install -r app/build/outputs/apk/release/app-release.apk
+   ```
 
 ### iOS / iPadOS (`v1.3.0-ios`)
 See [ios/README-iOS.md](ios/README-iOS.md) for the full iOS/iPadOS guide.

@@ -4,7 +4,7 @@
 
 [![桌面版 Release](https://img.shields.io/badge/Desktop-v2.0.0-2563EB?style=flat-square)](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v2.0.0)
 [![iOS 與 iPadOS Release](https://img.shields.io/badge/iOS_%2F_iPadOS-v1.3.0--ios-0EA5E9?style=flat-square)](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.3.0-ios)
-[![Android 原始碼建置](https://img.shields.io/badge/Android-1.10.0_(原始碼建置)-16A34A?style=flat-square)](#android)
+[![Android Release](https://img.shields.io/badge/Android-v1.10.0--android-16A34A?style=flat-square)](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.10.0-android)
 [![介面語系](https://img.shields.io/badge/介面語言-5_國語言_+_自動-7C3AED?style=flat-square)](#多國語言介面與體驗優化)
 
 跨平台、**本機優先的即時語音辨識與雙語字幕翻譯工具**，桌面版 `v2.0.0` 核心採用 **Cohere Transcribe 2.0 (ONNX Runtime)**、**Silero VAD v5**、**免裝 Ollama 內建 GPU 翻譯引擎（`Hy-MT3 1.8B` / `TranslateGemma 4B`）**，以及 **免裝 Python 原生 C++ `CTranslate2`（`M2M100-418M` / `OPUS-MT-tc-big`）**。
@@ -37,11 +37,9 @@ flowchart LR
 | **Windows (x64)** | `v2.0.0` | [CohereTranscribe2-2.0.0.msi](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v2.0.0) · [免安裝 Portable ZIP](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v2.0.0) | Windows 10/11 x64（支援 Vulkan / DX12 顯卡加速） |
 | **macOS (Apple Silicon)** | `v2.0.0` | [CohereTranscribe2-macOS-arm64.dmg](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v2.0.0) | macOS 13+（`arm64` M1/M2/M3/M4） |
 | **iOS / iPadOS** | `v1.3.0-ios` | [完整版 IPA（含 Extension）](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.3.0-ios) · [單包相容版 SingleApp-NoExt IPA](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.3.0-ios) · [Xcode 原始碼包](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.3.0-ios) | iOS 18+ / iPadOS 18+（`arm64`） |
-| **Android** | `1.10.0`（`versionCode 12`） | **由原始碼自行建置**（`./gradlew :app:assembleRelease`）— 詳見 [Android 建置與安裝](#android) | Android 9+（`minSdk 28`、`arm64-v8a`、16 KB 對齊） |
+| **Android** | `v1.10.0-android`（`versionCode 12`） | [CohereTranscribe2-v1.10.0-Android-arm64-v8a.apk](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.10.0-android)（已簽章直接安裝版） | Android 9+（`minSdk 28`、`arm64-v8a`、16 KB 對齊） |
 
 每個 GitHub Release 皆隨附 `SHA256SUMS.txt` 可供驗證檔案完整性。
-
-> **提醒**：本公開儲存庫不放置預編譯 Android APK 連結；請依下方指令由原始碼自行建置 Release APK。
 
 ---
 
@@ -131,19 +129,18 @@ flowchart LR
    ```
 3. 開啟後至「系統設定 → 隱私權與安全性」允許**螢幕與系統音訊錄製**與**麥克風**權限，必要時依提示重開 App。
 
-### Android（`1.10.0`，由原始碼建置）
-1. 準備 JDK 17+ 與 Android SDK（`compileSdk 36`）。
-2. 執行以下指令建置 `arm64-v8a`（16 KB 頁面大小對齊）Release APK：
-   ```bash
-   ./gradlew :app:assembleRelease
-   ```
-   輸出 APK 位於 `app/build/outputs/apk/release/`。
-3. 使用 `adb install -r app/build/outputs/apk/release/*.apk` 安裝或傳至手機安裝。
-4. 首次開啟請依序授權：
+### Android（`v1.10.0-android`，`arm64-v8a`）
+1. **直接下載 APK 安裝（推薦）**：前往 [Release v1.10.0-android](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.10.0-android) 下載已簽章的 `CohereTranscribe2-v1.10.0-Android-arm64-v8a.apk`（16 KB 頁面大小對齊），於手機／平板直接點開安裝（若系統提示請允許「安裝不明應用程式」）。
+2. 首次開啟請依序授權：
    - **顯示在其他應用程式上層**（懸浮字幕視窗）
    - **螢幕擷取 / MediaProjection**（全系統音訊辨識）
    - **麥克風**與**通知權限**（即時收音與前景服務控制）
    - 建議將電池用量設為**不受限制**，避免背景服務被系統中止。
+3. **進階選項 — 由原始碼自行建置**：
+   ```bash
+   ./gradlew :app:assembleRelease
+   adb install -r app/build/outputs/apk/release/app-release.apk
+   ```
 
 ### iOS / iPadOS（`v1.3.0-ios`）
 完整細節請參閱 [ios/README-iOS.md](ios/README-iOS.md)。
