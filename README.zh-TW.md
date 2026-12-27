@@ -2,14 +2,14 @@
 
 # Cohere Transcribe 2.0
 
-[![桌面版 Release](https://img.shields.io/badge/Desktop-v1.3.0-2563EB?style=flat-square)](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.3.0)
+[![桌面版 Release](https://img.shields.io/badge/Desktop-v1.4.0-2563EB?style=flat-square)](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.4.0)
 [![iOS 與 iPadOS Release](https://img.shields.io/badge/iOS_%2F_iPadOS-v1.3.0--ios-0EA5E9?style=flat-square)](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.3.0-ios)
 [![Android 原始碼建置](https://img.shields.io/badge/Android-1.10.0_(原始碼建置)-16A34A?style=flat-square)](#android)
 [![介面語系](https://img.shields.io/badge/介面語言-5_國語言_+_自動-7C3AED?style=flat-square)](#多國語言介面與體驗優化)
 
 跨平台、**本機優先的即時語音辨識與雙語字幕翻譯工具**，核心採用 **Cohere Transcribe 2.0 (ONNX Runtime)**、**Silero VAD v5**、**MarianMT** 離線神經翻譯（主力推薦），並支援選用 **Qwen3.5** 本機離線 LLM。
 
-完整涵蓋 **Windows x64**、**macOS (Apple Silicon arm64)**、**Android (arm64-v8a)** 與 **iOS / iPadOS 18+**，支援**全系統音訊擷取**、**麥克風即時收音**與**影片／音檔離線轉錄**。
+完整涵蓋 **Windows x64**（支援 **AMD / NVIDIA / Intel 顯卡加速**）、**macOS (Apple Silicon arm64)**、**Android (arm64-v8a)** 與 **iOS / iPadOS 18+**，支援**全系統音訊擷取**、**麥克風即時收音**與**影片／音檔離線轉錄**。
 
 ---
 
@@ -18,7 +18,7 @@
 ```mermaid
 flowchart LR
     A["音訊來源 (系統音訊 / 麥克風 / 影片與音檔)"] --> B["Silero VAD v5 (低延遲人聲切片)"]
-    B --> C["Cohere Transcribe 2.0 (ONNX Runtime: Nano 450M / Full 2.1B INT8)"]
+    B --> C["Cohere Transcribe 2.0 (ONNX Runtime: Nano 450M / Full 2.1B)"]
     C --> D["翻譯引擎 (MarianMT 主力 / Qwen3.5 / 混合直譯 / Apple 離線 / API)"]
     D --> E["OpenCC 後處理 (台灣繁中轉換與日文漢字保護)"]
     E --> F["輸出介面 (懸浮字幕 / PiP 子母畫面 / 即時動態 / SRT 與 TXT 匯出)"]
@@ -33,14 +33,30 @@ flowchart LR
 
 | 平台 | 版本 | 下載方式／檔案 | 最低系統需求 |
 | --- | --- | --- | --- |
-| **Windows (x64)** | `v1.3.0` | [CohereTranscribe2-1.3.0.msi](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.3.0) · [免安裝 Portable ZIP](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.3.0) | Windows 10/11 x64 |
-| **macOS (Apple Silicon)** | `v1.3.0` | [CohereTranscribe2-macOS-arm64.dmg](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.3.0) | macOS 13+（`arm64` M1/M2/M3/M4） |
+| **Windows (x64)** | `v1.4.0` | [CohereTranscribe2-1.4.0.msi](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.4.0) · [免安裝 Portable ZIP](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.4.0) | Windows 10/11 x64（支援 DX12 顯卡加速） |
+| **macOS (Apple Silicon)** | `v1.4.0` | [CohereTranscribe2-macOS-arm64.dmg](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.4.0) | macOS 13+（`arm64` M1/M2/M3/M4） |
 | **iOS / iPadOS** | `v1.3.0-ios` | [完整版 IPA（含 Extension）](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.3.0-ios) · [單包相容版 SingleApp-NoExt IPA](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.3.0-ios) · [Xcode 原始碼包](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.3.0-ios) | iOS 18+ / iPadOS 18+（`arm64`） |
 | **Android** | `1.10.0`（`versionCode 12`） | **由原始碼自行建置**（`./gradlew :app:assembleRelease`）— 詳見 [Android 建置與安裝](#android) | Android 9+（`minSdk 28`、`arm64-v8a`、16 KB 對齊） |
 
 每個 GitHub Release 皆隨附 `SHA256SUMS.txt` 可供驗證檔案完整性。
 
 > **提醒**：本公開儲存庫不放置預編譯 Android APK 連結；請依下方指令由原始碼自行建置 Release APK。
+
+---
+
+## PC 顯卡硬體加速（AMD / NVIDIA / Intel）
+
+桌面版 `v1.4.0` 導入 **ONNX Runtime 1.32.0 Plugin Execution Provider** 架構，Windows x64 版支援 **DXGI 自動顯卡偵測**、**多顯卡指定切換**，以及失敗自動回退 CPU：
+
+| 加速後端 | 支援顯卡 | 安裝方式 | 推薦語音模型 | 說明 |
+| --- | --- | --- | --- | --- |
+| **WebGPU (DirectX 12)**（內建） | **AMD Radeon**、**NVIDIA GeForce / RTX**、**Intel Arc / Iris Xe / UHD** | **隨版內建免設定**（MSI / Portable ZIP） | **Nano 450M FP32 (GPU)**（約 1.84 GB） | 透過 Dawn + DirectX 12 加速；FP32 可避免 INT8 部分算子回退 CPU。 |
+| **Intel OpenVINO™ GPU / NPU** | **Intel Arc / Iris Xe / UHD** 與 **Core Ultra NPU** | 設定頁**一鍵下載**（約 124 MB，內含完整執行庫） | **Nano 450M INT8** 或 **FP32** | 免另裝 OpenVINO SDK，同時支援 INT8 與 FP32。 |
+| **NVIDIA CUDA 13 / 12 Plugin EP** | **NVIDIA RTX / GTX** 獨立顯卡 | 設定頁**一鍵下載**（約 146 MB / 292 MB）+ 系統 CUDA Toolkit 與 cuDNN 9 | **Nano 450M FP32 (GPU)** 或 **INT8** | NVIDIA 最高效能路徑；若缺少 cuDNN 9 會自動嘗試 `enable_cudnn=0` 或回退 WebGPU/CPU。 |
+| **自動 GPU (`gpu_auto`)** | 全部支援顯卡 | 自動偵測 | 依顯卡自動對應 | 自動優先 CUDA（NVIDIA + 已安裝）→ OpenVINO（Intel + 已安裝）→ WebGPU。 |
+| **Apple CoreML** | Apple Silicon M 系列（ANE / GPU） | macOS 內建 | Nano 450M INT8 | 僅限 macOS。 |
+
+> **多顯卡電腦**：可在「模型與設定」的**指定顯卡**選單手動指定獨顯（例如 AMD Radeon 或 NVIDIA RTX），並按下**套用並重新載入目前模型**。
 
 ---
 
@@ -56,7 +72,7 @@ flowchart LR
   - 其餘語系 → **English**
 - **手動指定**：**繁體中文 (台灣)**（`zh-TW`）、**English**（`en`）、**日本語**（`ja`）、**한국어**（`ko`）、**简体中文**（`zh-CN`）。
 
-### `v1.3.0` / `1.10.0` / `v1.3.0-ios` 體驗優化重點
+### `v1.4.0` / `v1.3.0` / `1.10.0` / `v1.3.0-ios` 體驗優化重點
 - **快速開始檢查卡**：主畫面偵測到尚未載入語音模型或尚未安裝 MarianMT 語言包時，直接提供一鍵前往設定的引導。
 - **即時語言切換器**：頂部工具列與設定頁皆可秒切介面語系，並同步更新 iOS 子母畫面（PiP）預設提示文字。
 - **紀錄與匯出升級**：支援關鍵字搜尋、輸入模式篩選標籤、**全部清空**確認對話框、逐筆複製成功提示（`✓`），以及 `.srt` / `.txt` 雙語字幕匯出。
@@ -83,21 +99,25 @@ flowchart LR
 ### 語音辨識模型（Cohere Transcribe 2.0 ONNX）
 | 模型版本 | 檔案大小 | 建議裝置 |
 | --- | --- | --- |
-| **Nano 450M INT8（預設推薦）** | 約 955 MB | 適合大多數手機、平板（iPhone / iPad / Android）與筆電，低延遲且省記憶體。 |
+| **Nano 450M INT8（預設推薦）** | 約 955 MB | 適合 CPU、手機、平板（iPhone / iPad / Android）與一般筆電，低延遲且省記憶體。 |
+| **Nano 450M FP32（GPU 加速推薦）** | 約 1.84 GB | 適合 **Windows AMD / NVIDIA / Intel 顯卡**（WebGPU / CUDA），避免 INT8 部分算子回退 CPU。 |
 | **Full 2.1B INT8** | 約 2.91 GB | 建議桌面電腦、Apple Silicon Mac，或 12–16 GB RAM 的 iPad Pro（M 系列）。 |
 
 ---
 
 ## 四大平台安裝教學
 
-### Windows（`v1.3.0`）
-1. 前往 [Release v1.3.0](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.3.0) 下載 `CohereTranscribe2-1.3.0.msi`（安裝版）或 `CohereTranscribe2-Windows-x64-Portable.zip`（免安裝版）。
+### Windows（`v1.4.0`）
+1. 前往 [Release v1.4.0](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.4.0) 下載 `CohereTranscribe2-1.4.0.msi`（安裝版）或 `CohereTranscribe2-Windows-x64-Portable.zip`（免安裝版）。
 2. 因未購買商業程式碼簽章，若 Windows SmartScreen 跳出「Windows 已保護您的電腦」，請點選**其他資訊** → **仍要執行**。
 3. 系統音訊擷取採用 **WASAPI Loopback**，免裝額外虛擬音效線材。
-4. 啟動後於「模型與設定」下載並載入 **Nano 450M INT8** 與 **MarianMT** 語言包即可使用。
+4. 於「模型與設定」啟用顯卡加速：
+   - **免設定通用顯卡（AMD / NVIDIA / Intel）**：選擇**自動 GPU 加速**或 **WebGPU 通用顯卡**，並下載 **Nano 450M FP32（GPU 加速推薦）**。
+   - **Intel Arc / Iris Xe / UHD**：可一鍵下載內建完整執行庫的 **Intel OpenVINO™ 1.9.0** 插件。
+   - **NVIDIA RTX / GTX（已裝 CUDA Toolkit）**：可一鍵下載 **CUDA 13 / 12 Plugin EP** 取得最高效能。
 
-### macOS（`v1.3.0`，Apple Silicon `arm64`）
-1. 前往 [Release v1.3.0](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.3.0) 下載 `CohereTranscribe2-macOS-arm64.dmg`，開啟後將 **CohereTranscribe2.app** 拖入「應用程式」（`/Applications`）。
+### macOS（`v1.4.0`，Apple Silicon `arm64`）
+1. 前往 [Release v1.4.0](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v1.4.0) 下載 `CohereTranscribe2-macOS-arm64.dmg`，開啟後將 **CohereTranscribe2.app** 拖入「應用程式」（`/Applications`）。
 2. Ad-hoc 簽章版本請先於終端機解除 Gatekeeper 隔離屬性：
    ```bash
    xattr -cr /Applications/CohereTranscribe2.app

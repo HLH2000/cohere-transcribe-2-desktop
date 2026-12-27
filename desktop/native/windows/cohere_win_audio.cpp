@@ -15,6 +15,7 @@
 #include <mmreg.h>
 #include <ks.h>
 #include <ksmedia.h>
+#include <dxgi.h>
 #include <shellapi.h>
 #include <fcntl.h>
 #include <io.h>
@@ -739,14 +740,77 @@ int RunDecodeFile(const std::string& utf8Path) {
     return exitCode;
 }
 
+const char* ClassifyGpuVendor(UINT vendorId) {
+    switch (vendorId) {
+        case 0x1002:
+        case 0x1022:
+            return "AMD";
+        case 0x10DE:
+            return "NVIDIA";
+        case 0x8086:
+            return "Intel";
+        case 0x1414:
+            return "Microsoft";
+        default:
+            return "Other";
+    }
+}
+
+int RunListGpus() {
+    ComPtr<IDXGIFactory1> factory;
+    const HRESULT hr = CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(factory.Put()));
+    if (FAILED(hr) || !factory) {
+        std::printf("{\"gpus\":[]}\n");
+        std::fflush(stdout);
+        return 0;
+    }
+
+    std::printf("{\"gpus\":[");
+    bool first = true;
+    for (UINT i = 0; ; ++i) {
+        ComPtr<IDXGIAdapter1> adapter;
+        if (factory->EnumAdapters1(i, adapter.Put()) == DXGI_ERROR_NOT_FOUND) {
+            break;
+        }
+        if (!adapter) continue;
+        DXGI_ADAPTER_DESC1 desc{};
+        if (FAILED(adapter->GetDesc1(&desc))) {
+            continue;
+        }
+        const std::string name = WideToUtf8(desc.Description);
+        const char* vendor = ClassifyGpuVendor(desc.VendorId);
+        const uint64_t dedicatedMb = static_cast<uint64_t>(desc.DedicatedVideoMemory) / (1024ULL * 1024ULL);
+        const uint64_t sharedMb = static_cast<uint64_t>(desc.SharedSystemMemory) / (1024ULL * 1024ULL);
+        const bool isSoftware = (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0;
+
+        if (!first) std::printf(",");
+        first = false;
+        std::printf(
+            "{\"index\":%u,\"name\":\"%s\",\"vendor\":\"%s\",\"vendorId\":%u,\"deviceId\":%u,\"dedicatedVramMb\":%llu,\"sharedMemoryMb\":%llu,\"isSoftware\":%s}",
+            i,
+            EscapeJson(name).c_str(),
+            vendor,
+            static_cast<unsigned>(desc.VendorId),
+            static_cast<unsigned>(desc.DeviceId),
+            static_cast<unsigned long long>(dedicatedMb),
+            static_cast<unsigned long long>(sharedMb),
+            isSoftware ? "true" : "false"
+        );
+    }
+    std::printf("]}\n");
+    std::fflush(stdout);
+    return 0;
+}
+
 void PrintUsage() {
     std::fprintf(
         stderr,
-        "cohere-win-audio v1.0.0\n"
+        "cohere-win-audio v1.1.0\n"
         "Usage:\n"
         "  cohere-win-audio.exe --mode loopback [--device <id|default>]\n"
         "  cohere-win-audio.exe --mode mic [--device <id|default>]\n"
         "  cohere-win-audio.exe --list-devices\n"
+        "  cohere-win-audio.exe --list-gpus\n"
         "  cohere-win-audio.exe --decode-file <utf8-path>\n"
         "  cohere-win-audio.exe --version\n"
     );
@@ -767,11 +831,12 @@ int RunApp(int argc, wchar_t* argv[]) {
     std::string deviceId = "default";
     std::string decodePath;
     bool listDevices = false;
+    bool listGpus = false;
 
     for (int i = 1; i < argc; ++i) {
         const std::string arg = WideToUtf8(argv[i]);
         if (arg == "--version") {
-            std::printf("cohere-win-audio 1.0.0\n");
+            std::printf("cohere-win-audio 1.1.0\n");
             return 0;
         }
         if (arg == "--help" || arg == "-h") {
@@ -780,6 +845,8 @@ int RunApp(int argc, wchar_t* argv[]) {
         }
         if (arg == "--list-devices") {
             listDevices = true;
+        } else if (arg == "--list-gpus") {
+            listGpus = true;
         } else if (arg == "--mode" && i + 1 < argc) {
             mode = WideToUtf8(argv[++i]);
         } else if (arg == "--device" && i + 1 < argc) {
@@ -795,6 +862,9 @@ int RunApp(int argc, wchar_t* argv[]) {
 
     if (listDevices) {
         return RunListDevices();
+    }
+    if (listGpus) {
+        return RunListGpus();
     }
     if (!decodePath.empty()) {
         return RunDecodeFile(decodePath);

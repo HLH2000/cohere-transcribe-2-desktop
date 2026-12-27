@@ -91,6 +91,12 @@ import com.cohere.transcribe.desktop.audio.DesktopAudioCapture
 import com.cohere.transcribe.desktop.audio.DesktopMediaDecoder
 import com.cohere.transcribe.desktop.data.DesktopHistoryItem
 import com.cohere.transcribe.desktop.data.DesktopHistoryRepository
+import com.cohere.transcribe.desktop.gpu.DesktopGpuPluginPack
+import com.cohere.transcribe.desktop.gpu.DesktopGpuRuntimeManager
+import com.cohere.transcribe.desktop.gpu.DetectedGpuAdapter
+import com.cohere.transcribe.desktop.gpu.GpuPluginDownloadProgress
+import com.cohere.transcribe.desktop.gpu.GpuVendor
+import com.cohere.transcribe.desktop.gpu.SystemCudaRuntimeInfo
 import com.cohere.transcribe.desktop.model.DesktopExecutionProvider
 import com.cohere.transcribe.desktop.model.DesktopModelVariant
 import com.cohere.transcribe.desktop.model.InputMode
@@ -102,6 +108,7 @@ import com.cohere.transcribe.desktop.model.description
 import com.cohere.transcribe.desktop.model.displayName
 import com.cohere.transcribe.desktop.model.shortLabel
 import com.cohere.transcribe.desktop.model.subtitle
+import com.cohere.transcribe.desktop.platform.DesktopOs
 import com.cohere.transcribe.desktop.platform.DesktopPlatform
 import com.cohere.transcribe.desktop.service.DesktopEngineHub
 import com.cohere.transcribe.desktop.service.DesktopLiveController
@@ -172,6 +179,9 @@ fun DesktopMainScreen(
     val mediaStats by hub.mediaFileStats.collectAsState()
     val downloads by hub.downloadManager.progress.collectAsState()
     val mtDownloads by hub.translationDownloadManager.progress.collectAsState()
+    val detectedGpus by hub.detectedGpus.collectAsState()
+    val systemCudaInfo by hub.systemCudaInfo.collectAsState()
+    val gpuPluginDownloads by hub.gpuPluginDownloadManager.progress.collectAsState()
 
     var selectedTab by remember { mutableStateOf(DesktopTab.LIVE) }
     var activeInputMode by remember { mutableStateOf(InputMode.SYSTEM_AUDIO) }
@@ -179,6 +189,8 @@ fun DesktopMainScreen(
     var targetLang by remember { mutableStateOf(hub.prefs.targetLanguage) }
     var transcriptMode by remember { mutableStateOf(hub.prefs.transcriptMode) }
     var epMode by remember { mutableStateOf(hub.prefs.executionProvider) }
+    var preferredGpuAdapterKey by remember { mutableStateOf(hub.prefs.preferredGpuAdapterKey) }
+    var gpuPluginRevision by remember { mutableStateOf(0) }
     var numThreads by remember { mutableStateOf(hub.prefs.numThreads) }
     var autoTranslate by remember { mutableStateOf(hub.prefs.autoTranslate) }
     var convertTw by remember { mutableStateOf(hub.prefs.convertChineseToTraditional) }
@@ -694,6 +706,46 @@ fun DesktopMainScreen(
                     onEpModeChanged = {
                         epMode = it
                         hub.prefs.executionProvider = it
+                    },
+                    detectedGpus = detectedGpus,
+                    systemCudaInfo = systemCudaInfo,
+                    preferredGpuAdapterKey = preferredGpuAdapterKey,
+                    onPreferredGpuAdapterChanged = { key ->
+                        preferredGpuAdapterKey = key
+                        hub.prefs.preferredGpuAdapterKey = key
+                    },
+                    onRefreshGpus = {
+                        hub.refreshGpuHardware()
+                    },
+                    onReloadActiveModel = {
+                        val active = engineSnap.activeVariant
+                        if (active != null) {
+                            scope.launch {
+                                val res = hub.loadModel(active, epMode, numThreads)
+                                bannerMessage = res.fold(
+                                    onSuccess = { (eng, notice) -> notice ?: "✓ ${eng.metadata.providerLabel}" },
+                                    onFailure = { it.message ?: strings.processFailed("") }
+                                )
+                            }
+                        }
+                    },
+                    gpuPluginDownloads = gpuPluginDownloads,
+                    gpuPluginRevision = gpuPluginRevision,
+                    onDownloadGpuPlugin = { pack ->
+                        scope.launch {
+                            val res = hub.gpuPluginDownloadManager.downloadAndInstall(pack)
+                            gpuPluginRevision++
+                            bannerMessage = res.fold(
+                                onSuccess = { "✓ ${pack.id}" },
+                                onFailure = { it.message ?: strings.processFailed("") }
+                            )
+                        }
+                    },
+                    onCancelGpuPlugin = { hub.gpuPluginDownloadManager.cancelDownload(it) },
+                    onDeleteGpuPlugin = { pack ->
+                        hub.gpuPluginDownloadManager.deletePlugin(pack)
+                        gpuPluginRevision++
+                        bannerMessage = "${strings.remove}: ${pack.id}"
                     },
                     numThreads = numThreads,
                     onThreadsChanged = {
@@ -1539,6 +1591,17 @@ private fun ModelsAndSettingsPane(
     onUnloadModel: () -> Unit,
     epMode: DesktopExecutionProvider,
     onEpModeChanged: (DesktopExecutionProvider) -> Unit,
+    detectedGpus: List<DetectedGpuAdapter>,
+    systemCudaInfo: SystemCudaRuntimeInfo,
+    preferredGpuAdapterKey: String,
+    onPreferredGpuAdapterChanged: (String) -> Unit,
+    onRefreshGpus: () -> Unit,
+    onReloadActiveModel: () -> Unit,
+    gpuPluginDownloads: Map<DesktopGpuPluginPack, GpuPluginDownloadProgress>,
+    gpuPluginRevision: Int,
+    onDownloadGpuPlugin: (DesktopGpuPluginPack) -> Unit,
+    onCancelGpuPlugin: (DesktopGpuPluginPack) -> Unit,
+    onDeleteGpuPlugin: (DesktopGpuPluginPack) -> Unit,
     numThreads: Int,
     onThreadsChanged: (Int) -> Unit,
     transcriptMode: TranscriptMode,
@@ -2086,23 +2149,430 @@ private fun ModelsAndSettingsPane(
             }
         }
 
-        // Inference & Execution Provider
+        // Inference & Execution Provider (AMD / NVIDIA / Intel GPU Acceleration)
         SectionCard(strings.sectionInference) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(strings.executionBackendLabel, fontSize = 13.sp)
-                DropdownSelector(
-                    label = epMode.displayName(lang),
-                    items = DesktopExecutionProvider.listForHost().map { it.displayName(lang) to it },
-                    onSelected = onEpModeChanged
-                )
-                Spacer(Modifier.width(12.dp))
-                Text(strings.transcriptStyleLabel, fontSize = 13.sp)
-                DropdownSelector(
-                    label = transcriptMode.displayName(lang),
-                    items = TranscriptMode.entries.map { it.displayName(lang) to it },
-                    onSelected = onTranscriptModeChanged
-                )
+            val isWindows = DesktopPlatform.currentOs == DesktopOs.WINDOWS
+            val physicalGpus = remember(detectedGpus) { detectedGpus.filter { !it.isSoftware } }
+
+            if (isWindows) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        pickText(
+                            lang,
+                            "偵測到的顯示卡（AMD / NVIDIA / Intel）",
+                            "Detected GPUs (AMD / NVIDIA / Intel)",
+                            "検出された GPU（AMD / NVIDIA / Intel）",
+                            "감지된 GPU (AMD / NVIDIA / Intel)",
+                            "检测到的显卡（AMD / NVIDIA / Intel）"
+                        ),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedButton(onClick = onRefreshGpus) {
+                        Text(
+                            pickText(lang, "重新偵測", "Refresh", "再検出", "다시 감지", "重新检测"),
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+
+                if (physicalGpus.isEmpty()) {
+                    Text(
+                        pickText(
+                            lang,
+                            "尚未偵測到硬體加速顯示卡（仍可使用 CPU 或手動點擊「重新偵測」）。",
+                            "No hardware GPU detected yet (CPU remains available; click Refresh to re-scan).",
+                            "ハードウェア GPU が未検出です（CPU は利用可能、「再検出」を試してください）。",
+                            "하드웨어 GPU가 감지되지 않았습니다 (CPU 사용 가능, 다시 감지를 눌러보세요).",
+                            "尚未检测到硬件加速显卡（仍可使用 CPU 或手动点击「重新检测」）。"
+                        ),
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        physicalGpus.forEach { gpu ->
+                            val badgeColor = when (gpu.vendor) {
+                                GpuVendor.AMD -> Color(0xFFEF4444)
+                                GpuVendor.NVIDIA -> Color(0xFF22C55E)
+                                GpuVendor.INTEL -> Color(0xFF38BDF8)
+                                else -> Color(0xFF94A3B8)
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = badgeColor.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.45f))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(4.dp),
+                                        color = badgeColor.copy(alpha = 0.85f)
+                                    ) {
+                                        Text(
+                                            gpu.vendor.label,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                    Text(gpu.displayLabel(), fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
             }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(strings.executionBackendLabel, fontSize = 13.sp)
+                    DropdownSelector(
+                        label = epMode.displayName(lang),
+                        items = DesktopExecutionProvider.listForHost().map { it.displayName(lang) to it },
+                        onSelected = onEpModeChanged
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(strings.transcriptStyleLabel, fontSize = 13.sp)
+                    DropdownSelector(
+                        label = transcriptMode.displayName(lang),
+                        items = TranscriptMode.entries.map { it.displayName(lang) to it },
+                        onSelected = onTranscriptModeChanged
+                    )
+                }
+            }
+
+            Text(
+                epMode.description(lang),
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            if (isWindows && epMode != DesktopExecutionProvider.CPU && physicalGpus.isNotEmpty()) {
+                val autoAdapterLabel = pickText(
+                    lang,
+                    "自動選擇（優先獨立顯卡）",
+                    "Auto (Prefer Discrete GPU)",
+                    "自動選択（外部 GPU 優先）",
+                    "자동 선택 (외장 GPU 우선)",
+                    "自动选择（优先独立显卡）"
+                )
+                val selectedGpuLabel = if (preferredGpuAdapterKey == "auto") {
+                    autoAdapterLabel
+                } else {
+                    physicalGpus.firstOrNull { it.adapterKey == preferredGpuAdapterKey }?.displayLabel()
+                        ?: autoAdapterLabel
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        pickText(lang, "指定顯卡", "Preferred GPU", "使用 GPU", "선호 GPU", "指定显卡"),
+                        fontSize = 13.sp
+                    )
+                    DropdownSelector(
+                        label = selectedGpuLabel,
+                        items = listOf(autoAdapterLabel to "auto") + physicalGpus.map { it.displayLabel() to it.adapterKey },
+                        onSelected = onPreferredGpuAdapterChanged
+                    )
+                }
+            }
+
+            if (engineActive != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Button(
+                        enabled = !isLoadingEngine,
+                        onClick = onReloadActiveModel
+                    ) {
+                        Text(
+                            if (isLoadingEngine) {
+                                strings.loading
+                            } else {
+                                pickText(
+                                    lang,
+                                    "套用並重新載入目前模型",
+                                    "Apply & Reload Model",
+                                    "適用してモデルを再読込",
+                                    "적용 및 모델 다시 불러오기",
+                                    "应用并重新加载当前模型"
+                                )
+                            },
+                            fontSize = 12.sp
+                        )
+                    }
+                    Text(
+                        "${strings.inUse}: $engineProviderLabel",
+                        fontSize = 12.sp,
+                        color = Color(0xFF34D399)
+                    )
+                }
+            }
+
+            if (isWindows &&
+                (epMode == DesktopExecutionProvider.GPU_AUTO || epMode == DesktopExecutionProvider.WEBGPU) &&
+                (engineActive == null ||
+                    engineActive == DesktopModelVariant.COHERE_2_NANO_INT8 ||
+                    engineActive == DesktopModelVariant.COHERE_2_FULL_INT8)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = Color(0xFF0EA5E9).copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.45f))
+                ) {
+                    Text(
+                        pickText(
+                            lang,
+                            "效能提示：WebGPU（AMD / NVIDIA / Intel）對 FP32 模型相容度最佳；INT8 動態量化模型部分算子會回退 CPU。建議於上方下載「Cohere Transcribe 2.0 Nano (450M FP32 • GPU 加速推薦)」。",
+                            "Performance tip: WebGPU (AMD / NVIDIA / Intel) runs FP32 models natively on GPU, whereas dynamic INT8 models partially fall back to CPU. Download 'Nano (450M FP32 • GPU Recommended)' above for best speed.",
+                            "性能ヒント：WebGPU は FP32 モデルで最大限の GPU 加速を発揮します（INT8 は一部 CPU へ）。上部の「Nano 450M FP32 (GPU 推奨)」を推奨します。",
+                            "성능 팁: WebGPU는 FP32 모델을 GPU에서 네이티브 실행합니다(INT8은 일부 CPU 폴백). 상단의 'Nano 450M FP32 (GPU 권장)' 모델을 권장합니다.",
+                            "性能提示：WebGPU（AMD / NVIDIA / Intel）对 FP32 模型兼容性最佳；INT8 动态量化模型部分算子会回退 CPU。建议在上方下载「Cohere Transcribe 2.0 Nano (450M FP32 • GPU 加速推荐)」。"
+                        ),
+                        fontSize = 12.sp,
+                        color = Color(0xFFBAE6FD),
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            }
+
+            if (isWindows) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+                Text(
+                    pickText(
+                        lang,
+                        "Windows 顯卡加速插件（ONNX Runtime 1.32.0 Plugin EP）",
+                        "Windows GPU Acceleration Plugins (ONNX Runtime 1.32.0 Plugin EP)",
+                        "Windows GPU 高速化プラグイン（ONNX Runtime 1.32.0 Plugin EP）",
+                        "Windows GPU 가속 플러그인 (ONNX Runtime 1.32.0 Plugin EP)",
+                        "Windows 显卡加速插件（ONNX Runtime 1.32.0 Plugin EP）"
+                    ),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+
+                val cudaStatusText = buildString {
+                    val parts = ArrayList<String>()
+                    if (systemCudaInfo.hasCuda13) parts.add("CUDA 13 ✓")
+                    if (systemCudaInfo.hasCuda12) parts.add("CUDA 12 ✓")
+                    if (systemCudaInfo.hasCudnn9) parts.add("cuDNN 9 ✓")
+                    if (parts.isEmpty()) {
+                        append(
+                            pickText(
+                                lang,
+                                "系統 CUDA Toolkit：未偵測到（NVIDIA 顯卡仍可直接使用內建 WebGPU 加速）",
+                                "System CUDA Toolkit: Not detected (NVIDIA GPUs still work out-of-the-box via built-in WebGPU)",
+                                "システム CUDA Toolkit：未検出（内蔵 WebGPU で NVIDIA GPU もすぐ使えます）",
+                                "시스템 CUDA Toolkit: 감지되지 않음 (내장 WebGPU로 NVIDIA GPU 바로 사용 가능)",
+                                "系统 CUDA Toolkit：未检测到（NVIDIA 显卡仍可直接使用内置 WebGPU 加速）"
+                            )
+                        )
+                    } else {
+                        append(
+                            pickText(
+                                lang,
+                                "系統偵測：${parts.joinToString(" • ")}",
+                                "Detected: ${parts.joinToString(" • ")}",
+                                "検出済み：${parts.joinToString(" • ")}",
+                                "감지됨: ${parts.joinToString(" • ")}",
+                                "系统检测：${parts.joinToString(" • ")}"
+                            )
+                        )
+                    }
+                }
+                Text(
+                    cudaStatusText,
+                    fontSize = 11.sp,
+                    color = if (systemCudaInfo.hasAnyCuda) Color(0xFF34D399) else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                val pluginOrder = listOf(
+                    DesktopGpuPluginPack.WEBGPU,
+                    DesktopGpuPluginPack.OPENVINO,
+                    DesktopGpuPluginPack.CUDA_13,
+                    DesktopGpuPluginPack.CUDA_12
+                )
+                pluginOrder.forEach { pack ->
+                    val isBundled = remember(gpuPluginRevision, pack) { DesktopGpuRuntimeManager.isPluginBundled(pack) }
+                    val isInstalled = remember(gpuPluginRevision, pack) { DesktopGpuRuntimeManager.isPluginInstalled(pack) }
+                    val dp = gpuPluginDownloads[pack]
+
+                    val title = when (pack) {
+                        DesktopGpuPluginPack.WEBGPU -> pickText(
+                            lang,
+                            "WebGPU 0.6.0（AMD / NVIDIA / Intel 通用）",
+                            "WebGPU 0.6.0 (AMD / NVIDIA / Intel Universal)",
+                            "WebGPU 0.6.0（AMD / NVIDIA / Intel 汎用）",
+                            "WebGPU 0.6.0 (AMD / NVIDIA / Intel 범용)",
+                            "WebGPU 0.6.0（AMD / NVIDIA / Intel 通用）"
+                        )
+                        DesktopGpuPluginPack.OPENVINO -> pickText(
+                            lang,
+                            "Intel OpenVINO™ 1.9.0（Arc / Iris Xe / UHD / NPU）",
+                            "Intel OpenVINO™ 1.9.0 (Arc / Iris Xe / UHD / NPU)",
+                            "Intel OpenVINO™ 1.9.0（Arc / Iris Xe / UHD / NPU）",
+                            "Intel OpenVINO™ 1.9.0 (Arc / Iris Xe / UHD / NPU)",
+                            "Intel OpenVINO™ 1.9.0（Arc / Iris Xe / UHD / NPU）"
+                        )
+                        DesktopGpuPluginPack.CUDA_13 -> pickText(
+                            lang,
+                            "NVIDIA CUDA 13 Plugin EP 0.4.0（RTX / GTX）",
+                            "NVIDIA CUDA 13 Plugin EP 0.4.0 (RTX / GTX)",
+                            "NVIDIA CUDA 13 Plugin EP 0.4.0（RTX / GTX）",
+                            "NVIDIA CUDA 13 Plugin EP 0.4.0 (RTX / GTX)",
+                            "NVIDIA CUDA 13 Plugin EP 0.4.0（RTX / GTX）"
+                        )
+                        DesktopGpuPluginPack.CUDA_12 -> pickText(
+                            lang,
+                            "NVIDIA CUDA 12 Plugin EP 0.4.0（RTX / GTX）",
+                            "NVIDIA CUDA 12 Plugin EP 0.4.0 (RTX / GTX)",
+                            "NVIDIA CUDA 12 Plugin EP 0.4.0（RTX / GTX）",
+                            "NVIDIA CUDA 12 Plugin EP 0.4.0 (RTX / GTX)",
+                            "NVIDIA CUDA 12 Plugin EP 0.4.0（RTX / GTX）"
+                        )
+                    }
+                    val subtitle = when (pack) {
+                        DesktopGpuPluginPack.WEBGPU -> pickText(
+                            lang,
+                            "免裝驅動 SDK • DirectX 12（隨 Windows 版內建）",
+                            "Zero SDK setup • DirectX 12 (bundled in Windows releases)",
+                            "SDK 不要 • DirectX 12（Windows 版に同梱）",
+                            "SDK 설치 불필요 • DirectX 12 (Windows 기본 내장)",
+                            "免装 SDK • DirectX 12（随 Windows 版内置）"
+                        )
+                        DesktopGpuPluginPack.OPENVINO -> pickText(
+                            lang,
+                            "內含完整 OpenVINO 執行庫 • 支援 INT8 與 FP32",
+                            "Self-contained OpenVINO runtime • Supports INT8 & FP32",
+                            "OpenVINO ランタイム同梱 • INT8 / FP32 対応",
+                            "자체 OpenVINO 런타임 포함 • INT8 / FP32 지원",
+                            "内含完整 OpenVINO 运行库 • 支持 INT8 与 FP32"
+                        )
+                        DesktopGpuPluginPack.CUDA_13 -> pickText(
+                            lang,
+                            "搭配系統 CUDA 13 + cuDNN 9 取得最佳 NVIDIA 速度",
+                            "Pairs with system CUDA 13 + cuDNN 9 for peak NVIDIA speed",
+                            "システム CUDA 13 + cuDNN 9 と組み合わせて最高速化",
+                            "시스템 CUDA 13 + cuDNN 9과 함께 최고 속도 제공",
+                            "搭配系统 CUDA 13 + cuDNN 9 获得最佳 NVIDIA 速度"
+                        )
+                        DesktopGpuPluginPack.CUDA_12 -> pickText(
+                            lang,
+                            "搭配系統 CUDA 12 + cuDNN 9（舊版工具鏈相容）",
+                            "Pairs with system CUDA 12 + cuDNN 9 (legacy toolkit compatibility)",
+                            "システム CUDA 12 + cuDNN 9 対応（互換用）",
+                            "시스템 CUDA 12 + cuDNN 9 호환용",
+                            "搭配系统 CUDA 12 + cuDNN 9（旧版工具链兼容）"
+                        )
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        subtitle,
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (dp?.isDownloading == true) {
+                                    OutlinedButton(onClick = { onCancelGpuPlugin(pack) }) {
+                                        Text(strings.cancel, fontSize = 11.sp)
+                                    }
+                                } else if (isBundled) {
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = Color(0xFF065F46)
+                                    ) {
+                                        Text(
+                                            pickText(lang, "內建就緒", "Built-in Ready", "同梱済み", "기본 내장됨", "内置就绪"),
+                                            fontSize = 11.sp,
+                                            color = Color(0xFF6EE7B7),
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                } else if (isInstalled) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = Color(0xFF065F46)
+                                        ) {
+                                            Text(
+                                                pickText(lang, "已安裝", "Installed", "導入済み", "설치됨", "已安装"),
+                                                fontSize = 11.sp,
+                                                color = Color(0xFF6EE7B7),
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                        TextButton(onClick = { onDeleteGpuPlugin(pack) }) {
+                                            Text(strings.remove, fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
+                                        }
+                                    }
+                                } else {
+                                    Button(onClick = { onDownloadGpuPlugin(pack) }) {
+                                        Text(
+                                            "${strings.download} (${LatencyFormatter.formatBytes(pack.approxDownloadBytes)})",
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                }
+                            }
+                            if (dp?.isDownloading == true) {
+                                if (dp.isExtracting) {
+                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                    Text(
+                                        pickText(lang, "正在解壓縮安裝…", "Extracting & installing…", "展開・インストール中…", "압축 해제 및 설치 중…", "正在解压安装…"),
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                } else {
+                                    LinearProgressIndicator(progress = { dp.progressFraction }, modifier = Modifier.fillMaxWidth())
+                                    Text(
+                                        "${(dp.progressFraction * 100).roundToInt()}% • ${LatencyFormatter.formatBytes(dp.speedBytesPerSec)}/s",
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            } else if (dp?.error != null) {
+                                Text(dp.error, fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
             Text(strings.cpuThreadsLabel(numThreads), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Slider(
                 value = numThreads.toFloat(),

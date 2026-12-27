@@ -1,5 +1,6 @@
 package com.cohere.transcribe.desktop.service
 
+import ai.onnxruntime.OrtProvider
 import ai.onnxruntime.providers.CoreMLFlags
 import com.cohere.transcribe.core.CohereLanguage
 import com.cohere.transcribe.core.CohereTranscribeEngine
@@ -12,9 +13,16 @@ import com.cohere.transcribe.core.TranscriptMode
 import com.cohere.transcribe.core.TranscriptSanitizer
 import com.cohere.transcribe.core.TranscriptionResult
 import com.cohere.transcribe.core.VadConfig
+import com.cohere.transcribe.core.pickText
 import com.cohere.transcribe.desktop.data.DesktopHistoryItem
 import com.cohere.transcribe.desktop.data.DesktopHistoryRepository
 import com.cohere.transcribe.desktop.data.DesktopPreferences
+import com.cohere.transcribe.desktop.gpu.DesktopGpuPluginDownloadManager
+import com.cohere.transcribe.desktop.gpu.DesktopGpuPluginPack
+import com.cohere.transcribe.desktop.gpu.DesktopGpuRuntimeManager
+import com.cohere.transcribe.desktop.gpu.DetectedGpuAdapter
+import com.cohere.transcribe.desktop.gpu.GpuVendor
+import com.cohere.transcribe.desktop.gpu.SystemCudaRuntimeInfo
 import com.cohere.transcribe.desktop.model.DesktopExecutionProvider
 import com.cohere.transcribe.desktop.model.DesktopModelDownloadManager
 import com.cohere.transcribe.desktop.model.DesktopModelVariant
@@ -22,6 +30,8 @@ import com.cohere.transcribe.desktop.model.InputMode
 import com.cohere.transcribe.desktop.model.LatencyMeasurement
 import com.cohere.transcribe.desktop.model.LiveCaptureSource
 import com.cohere.transcribe.desktop.model.ModeLatencyStats
+import com.cohere.transcribe.desktop.model.displayName
+import com.cohere.transcribe.desktop.platform.DesktopOs
 import com.cohere.transcribe.desktop.platform.DesktopPlatform
 import com.cohere.transcribe.desktop.translate.DesktopTranslationRouter
 import com.cohere.transcribe.desktop.translate.LocalMtEngineSnapshot
@@ -114,7 +124,8 @@ class DesktopEngineHub(
     val historyRepo: DesktopHistoryRepository = DesktopHistoryRepository(),
     val downloadManager: DesktopModelDownloadManager = DesktopModelDownloadManager(),
     val translationDownloadManager: LocalTranslationModelDownloadManager = LocalTranslationModelDownloadManager(),
-    val translationRouter: DesktopTranslationRouter = DesktopTranslationRouter()
+    val translationRouter: DesktopTranslationRouter = DesktopTranslationRouter(),
+    val gpuPluginDownloadManager: DesktopGpuPluginDownloadManager = DesktopGpuPluginDownloadManager()
 ) : Closeable {
     private val engineMutex = Mutex()
     private val historySaveMutex = Mutex()
@@ -129,6 +140,12 @@ class DesktopEngineHub(
 
     private val _engineSnapshot = MutableStateFlow(EngineSessionSnapshot())
     val engineSnapshot: StateFlow<EngineSessionSnapshot> = _engineSnapshot.asStateFlow()
+
+    private val _detectedGpus = MutableStateFlow<List<DetectedGpuAdapter>>(emptyList())
+    val detectedGpus: StateFlow<List<DetectedGpuAdapter>> = _detectedGpus.asStateFlow()
+
+    private val _systemCudaInfo = MutableStateFlow(SystemCudaRuntimeInfo())
+    val systemCudaInfo: StateFlow<SystemCudaRuntimeInfo> = _systemCudaInfo.asStateFlow()
 
     val localMtSnapshot: StateFlow<LocalMtEngineSnapshot>
         get() = translationRouter.localOnnx.snapshot
@@ -154,6 +171,22 @@ class DesktopEngineHub(
     init {
         bgIoScope.launch {
             loadHistoryAndSeedStats()
+        }
+        bgIoScope.launch {
+            refreshGpuHardwareInternal(force = false)
+        }
+    }
+
+    fun refreshGpuHardware() {
+        bgIoScope.launch {
+            refreshGpuHardwareInternal(force = true)
+        }
+    }
+
+    private fun refreshGpuHardwareInternal(force: Boolean) {
+        if (DesktopPlatform.currentOs == DesktopOs.WINDOWS) {
+            _detectedGpus.value = DesktopGpuRuntimeManager.detectHostGpus(forceRefresh = force)
+            _systemCudaInfo.value = DesktopGpuRuntimeManager.detectSystemCudaRuntime()
         }
     }
 
@@ -317,14 +350,146 @@ class DesktopEngineHub(
         }
     }
 
+    private sealed interface SessionAttempt {
+        val displayLabel: String
+
+        data class Cpu(override val displayLabel: String) : SessionAttempt
+        data class CoreMl(override val displayLabel: String) : SessionAttempt
+        data class LegacyDirectMl(override val displayLabel: String) : SessionAttempt
+        data class LegacyCuda(override val displayLabel: String) : SessionAttempt
+        data class Plugin(
+            val pack: DesktopGpuPluginPack,
+            val enableCudnn: Boolean = true,
+            override val displayLabel: String
+        ) : SessionAttempt
+    }
+
+    private fun buildSessionAttempts(
+        epMode: DesktopExecutionProvider,
+        preferredAdapterKey: String,
+        preferredCudaMajor: Int,
+        detectedGpus: List<DetectedGpuAdapter>,
+        cudaInfo: SystemCudaRuntimeInfo
+    ): List<SessionAttempt> {
+        val attempts = ArrayList<SessionAttempt>()
+        val preferredAdapter = if (preferredAdapterKey != "auto") {
+            detectedGpus.firstOrNull { it.adapterKey == preferredAdapterKey }
+        } else {
+            null
+        }
+        val topVendor = preferredAdapter?.vendor
+            ?: DesktopGpuRuntimeManager.sortAndRankAdapters(detectedGpus)
+                .firstOrNull { !it.isSoftware }?.vendor
+
+        fun addCudaAttempts(requireInstalledAndRuntime: Boolean) {
+            val orderedPacks = when (preferredCudaMajor) {
+                12 -> listOf(DesktopGpuPluginPack.CUDA_12, DesktopGpuPluginPack.CUDA_13)
+                13 -> listOf(DesktopGpuPluginPack.CUDA_13, DesktopGpuPluginPack.CUDA_12)
+                else -> when {
+                    cudaInfo.hasCuda13 -> listOf(DesktopGpuPluginPack.CUDA_13, DesktopGpuPluginPack.CUDA_12)
+                    else -> listOf(DesktopGpuPluginPack.CUDA_12, DesktopGpuPluginPack.CUDA_13)
+                }
+            }
+            for (pack in orderedPacks) {
+                val installed = DesktopGpuRuntimeManager.isPluginInstalled(pack)
+                val runtimeOk = if (pack == DesktopGpuPluginPack.CUDA_13) cudaInfo.hasCuda13 else cudaInfo.hasCuda12
+                if (requireInstalledAndRuntime && (!installed || !runtimeOk)) continue
+                if (!installed) continue
+                if (cudaInfo.hasCudnn9) {
+                    attempts.add(SessionAttempt.Plugin(pack, enableCudnn = true, displayLabel = "${pack.id.uppercase()} (cuDNN 9)"))
+                    attempts.add(SessionAttempt.Plugin(pack, enableCudnn = false, displayLabel = "${pack.id.uppercase()} (No cuDNN)"))
+                } else {
+                    attempts.add(SessionAttempt.Plugin(pack, enableCudnn = false, displayLabel = "${pack.id.uppercase()} (No cuDNN)"))
+                }
+            }
+            if (DesktopPlatform.availableOrtProviders.contains(OrtProvider.CUDA)) {
+                attempts.add(SessionAttempt.LegacyCuda("CUDA"))
+            }
+        }
+
+        fun addOpenVinoAttempt(onlyIfInstalled: Boolean) {
+            if (!onlyIfInstalled || DesktopGpuRuntimeManager.isPluginInstalled(DesktopGpuPluginPack.OPENVINO)) {
+                attempts.add(SessionAttempt.Plugin(DesktopGpuPluginPack.OPENVINO, displayLabel = "Intel OpenVINO"))
+            }
+        }
+
+        fun addWebGpuAttempt(onlyIfInstalled: Boolean) {
+            if (!onlyIfInstalled || DesktopGpuRuntimeManager.isPluginInstalled(DesktopGpuPluginPack.WEBGPU)) {
+                attempts.add(SessionAttempt.Plugin(DesktopGpuPluginPack.WEBGPU, displayLabel = "WebGPU (DX12)"))
+            }
+        }
+
+        when (epMode) {
+            DesktopExecutionProvider.CPU -> Unit
+            DesktopExecutionProvider.COREML -> attempts.add(SessionAttempt.CoreMl("CoreML"))
+            DesktopExecutionProvider.DIRECTML -> attempts.add(SessionAttempt.LegacyDirectMl("DirectML"))
+            DesktopExecutionProvider.WEBGPU -> addWebGpuAttempt(onlyIfInstalled = false)
+            DesktopExecutionProvider.OPENVINO_GPU -> {
+                addOpenVinoAttempt(onlyIfInstalled = false)
+                addWebGpuAttempt(onlyIfInstalled = true)
+            }
+            DesktopExecutionProvider.CUDA -> {
+                addCudaAttempts(requireInstalledAndRuntime = false)
+                if (DesktopPlatform.currentOs == DesktopOs.WINDOWS) {
+                    addWebGpuAttempt(onlyIfInstalled = true)
+                }
+            }
+            DesktopExecutionProvider.GPU_AUTO -> {
+                when (DesktopPlatform.currentOs) {
+                    DesktopOs.MACOS -> attempts.add(SessionAttempt.CoreMl("CoreML"))
+                    DesktopOs.WINDOWS -> {
+                        when (topVendor) {
+                            GpuVendor.NVIDIA -> {
+                                addCudaAttempts(requireInstalledAndRuntime = true)
+                                addWebGpuAttempt(onlyIfInstalled = true)
+                                addOpenVinoAttempt(onlyIfInstalled = true)
+                            }
+                            GpuVendor.INTEL -> {
+                                addOpenVinoAttempt(onlyIfInstalled = true)
+                                addWebGpuAttempt(onlyIfInstalled = true)
+                            }
+                            GpuVendor.AMD -> {
+                                addWebGpuAttempt(onlyIfInstalled = true)
+                            }
+                            else -> {
+                                addCudaAttempts(requireInstalledAndRuntime = true)
+                                addOpenVinoAttempt(onlyIfInstalled = true)
+                                addWebGpuAttempt(onlyIfInstalled = true)
+                            }
+                        }
+                    }
+                    DesktopOs.LINUX -> {
+                        if (DesktopPlatform.availableOrtProviders.contains(OrtProvider.CUDA)) {
+                            attempts.add(SessionAttempt.LegacyCuda("CUDA"))
+                        }
+                    }
+                }
+            }
+        }
+        attempts.add(SessionAttempt.Cpu("CPU"))
+        return attempts
+    }
+
     suspend fun loadModel(
         variant: DesktopModelVariant,
         epMode: DesktopExecutionProvider,
         threads: Int
     ): Result<Pair<CohereTranscribeEngine, String?>> = engineMutex.withLock {
+        val lang = _uiLanguage.value.resolve()
         val paths = variant.resolvePaths(customDirOverride = prefs.customModelDir)
         if (paths == null || !variant.isDownloaded(customDirOverride = prefs.customModelDir)) {
-            return Result.failure(IllegalStateException("找不到 ${variant.displayNameZh} 的完整模型檔案"))
+            return Result.failure(
+                IllegalStateException(
+                    pickText(
+                        lang,
+                        "找不到 ${variant.displayName(lang)} 的完整模型檔案",
+                        "Incomplete model files for ${variant.displayName(lang)}",
+                        "${variant.displayName(lang)} のモデルファイルが不完全です",
+                        "${variant.displayName(lang)}의 모델 파일이 완전하지 않습니다",
+                        "找不到 ${variant.displayName(lang)} 的完整模型文件"
+                    )
+                )
+            )
         }
         _engineSnapshot.update { it.copy(isLoading = true, loadError = null) }
         return try {
@@ -332,18 +497,97 @@ class DesktopEngineHub(
                 engine?.close()
                 engine = null
 
-                var notice: String? = null
-                val created = try {
-                    CohereTranscribeEngine(paths, buildSessionConfig(epMode, threads))
-                } catch (e: Throwable) {
-                    if (epMode != DesktopExecutionProvider.CPU) {
-                        notice = "${epMode.displayNameZh} 無法啟用（${e.message?.take(80)}），已自動回退 CPU"
-                        CohereTranscribeEngine(paths, buildSessionConfig(DesktopExecutionProvider.CPU, threads))
-                    } else {
-                        throw e
+                if (DesktopPlatform.currentOs == DesktopOs.WINDOWS) {
+                    if (_detectedGpus.value.isEmpty()) {
+                        _detectedGpus.value = DesktopGpuRuntimeManager.detectHostGpus(forceRefresh = false)
+                    }
+                    _systemCudaInfo.value = DesktopGpuRuntimeManager.detectSystemCudaRuntime()
+                }
+
+                val detectedGpus = _detectedGpus.value
+                val cudaInfo = _systemCudaInfo.value
+                val preferredAdapterKey = prefs.preferredGpuAdapterKey
+                val attempts = buildSessionAttempts(
+                    epMode = epMode,
+                    preferredAdapterKey = preferredAdapterKey,
+                    preferredCudaMajor = prefs.preferredCudaMajor,
+                    detectedGpus = detectedGpus,
+                    cudaInfo = cudaInfo
+                )
+
+                var createdEngine: CohereTranscribeEngine? = null
+                var usedAttempt: SessionAttempt? = null
+                var firstFailureReason: String? = null
+
+                for (attempt in attempts) {
+                    try {
+                        val cfg = buildSessionConfigForAttempt(
+                            attempt = attempt,
+                            threads = threads,
+                            preferredAdapterKey = preferredAdapterKey,
+                            detectedGpus = detectedGpus
+                        )
+                        createdEngine = CohereTranscribeEngine(paths, cfg)
+                        usedAttempt = attempt
+                        break
+                    } catch (t: Throwable) {
+                        if (attempt is SessionAttempt.Cpu) {
+                            throw t
+                        }
+                        if (firstFailureReason == null) {
+                            firstFailureReason = "${attempt.displayLabel}: ${t.message?.take(90).orEmpty()}"
+                        }
                     }
                 }
-                created to notice
+
+                val finalEngine = createdEngine ?: error("Failed to initialize any inference backend")
+                val used = usedAttempt ?: SessionAttempt.Cpu("CPU")
+
+                val notice = when {
+                    epMode != DesktopExecutionProvider.CPU && used is SessionAttempt.Cpu && firstFailureReason != null -> {
+                        pickText(
+                            lang,
+                            "${epMode.displayName(lang)} 無法啟用（$firstFailureReason），已自動回退 CPU",
+                            "${epMode.displayName(lang)} unavailable ($firstFailureReason); fell back to CPU",
+                            "${epMode.displayName(lang)} を利用できません（$firstFailureReason）。CPU に切り替えました",
+                            "${epMode.displayName(lang)} 사용 불가 ($firstFailureReason) — CPU로 전환됨",
+                            "${epMode.displayName(lang)} 无法启用（$firstFailureReason），已自动回退 CPU"
+                        )
+                    }
+                    epMode != DesktopExecutionProvider.CPU && used is SessionAttempt.Cpu -> {
+                        pickText(
+                            lang,
+                            "${epMode.displayName(lang)} 尚未就緒（請先在設定下載對應 GPU 插件），已自動使用 CPU",
+                            "${epMode.displayName(lang)} not ready (download plugin in Settings); using CPU",
+                            "${epMode.displayName(lang)} が未準備です（設定からプラグインを取得）。CPU で起動しました",
+                            "${epMode.displayName(lang)} 준비되지 않음 (설정에서 플러그인 다운로드) — CPU 사용 중",
+                            "${epMode.displayName(lang)} 尚未就绪（请先在设置下载对应 GPU 插件），已自动使用 CPU"
+                        )
+                    }
+                    used is SessionAttempt.Plugin && used.pack == DesktopGpuPluginPack.WEBGPU &&
+                        (variant == DesktopModelVariant.COHERE_2_NANO_INT8 || variant == DesktopModelVariant.COHERE_2_FULL_INT8) -> {
+                        pickText(
+                            lang,
+                            "已啟用 WebGPU 加速；提示：INT8 模型部分算子會回退 CPU，改下載 Nano 450M FP32 (GPU) 可獲最佳顯卡加速。",
+                            "WebGPU enabled. Tip: INT8 models partially fall back to CPU — download Nano 450M FP32 (GPU) for full GPU speedup.",
+                            "WebGPU 有効。ヒント：INT8 は一部 CPU に戻るため、Nano 450M FP32 (GPU) 推奨です。",
+                            "WebGPU 활성화됨. 팁: INT8 모델은 일부 CPU로 폴백되므로 Nano 450M FP32 (GPU)를 권장합니다.",
+                            "已启用 WebGPU 加速；提示：INT8 模型部分算子会回退 CPU，改下载 Nano 450M FP32 (GPU) 可获最佳显卡加速。"
+                        )
+                    }
+                    firstFailureReason != null && used !is SessionAttempt.Cpu -> {
+                        pickText(
+                            lang,
+                            "已切換至 ${finalEngine.metadata.providerLabel}（前一個後端失敗：$firstFailureReason）",
+                            "Switched to ${finalEngine.metadata.providerLabel} (previous failed: $firstFailureReason)",
+                            "${finalEngine.metadata.providerLabel} に切り替えました（前のバックエンド失敗: $firstFailureReason）",
+                            "${finalEngine.metadata.providerLabel}(으)로 전환됨 (이전 실패: $firstFailureReason)",
+                            "已切换至 ${finalEngine.metadata.providerLabel}（前一个后端失败：$firstFailureReason）"
+                        )
+                    }
+                    else -> null
+                }
+                finalEngine to notice
             }
             val (newEngine, notice) = outcome
             engine = newEngine
@@ -360,7 +604,7 @@ class DesktopEngineHub(
                 activeVariant = null,
                 activeProviderLabel = "",
                 isLoading = false,
-                loadError = t.message ?: "模型載入失敗"
+                loadError = t.message ?: "Model load failed"
             )
             Result.failure(t)
         }
@@ -374,15 +618,20 @@ class DesktopEngineHub(
         _engineSnapshot.value = EngineSessionSnapshot()
     }
 
-    private fun buildSessionConfig(mode: DesktopExecutionProvider, threads: Int): SessionConfig {
+    private fun buildSessionConfigForAttempt(
+        attempt: SessionAttempt,
+        threads: Int,
+        preferredAdapterKey: String,
+        detectedGpus: List<DetectedGpuAdapter>
+    ): SessionConfig {
         val spin = prefs.cpuAllowSpinning
-        return when (mode) {
-            DesktopExecutionProvider.CPU -> SessionConfig(
+        return when (attempt) {
+            is SessionAttempt.Cpu -> SessionConfig(
                 numThreads = threads,
                 allowSpinning = spin,
                 providerLabel = "CPU (${threads}T${if (spin) " Spin" else ""})"
             )
-            DesktopExecutionProvider.COREML -> SessionConfig(
+            is SessionAttempt.CoreMl -> SessionConfig(
                 numThreads = threads,
                 allowSpinning = spin,
                 providerLabel = "CoreML ANE/GPU (${threads}T)",
@@ -390,22 +639,52 @@ class DesktopEngineHub(
                     opts.addCoreML(EnumSet.of(CoreMLFlags.CPU_AND_GPU))
                 }
             )
-            DesktopExecutionProvider.DIRECTML -> SessionConfig(
+            is SessionAttempt.LegacyDirectMl -> SessionConfig(
                 numThreads = threads,
                 allowSpinning = spin,
                 providerLabel = "DirectML GPU (${threads}T)",
                 extraSessionOptions = { opts ->
+                    opts.setMemoryPatternOptimization(false)
                     opts.addDirectML(0)
                 }
             )
-            DesktopExecutionProvider.CUDA -> SessionConfig(
+            is SessionAttempt.LegacyCuda -> SessionConfig(
                 numThreads = threads,
                 allowSpinning = spin,
                 providerLabel = "CUDA GPU (${threads}T)",
                 extraSessionOptions = { opts ->
+                    opts.setMemoryPatternOptimization(false)
                     opts.addCUDA(0)
                 }
             )
+            is SessionAttempt.Plugin -> {
+                val devices = DesktopGpuRuntimeManager.ensurePluginRegistered(attempt.pack).getOrThrow()
+                val selectedDevice = DesktopGpuRuntimeManager.selectBestEpDevice(
+                    epDevices = devices,
+                    pack = attempt.pack,
+                    preferredAdapterKey = preferredAdapterKey,
+                    detectedGpus = detectedGpus,
+                    allowSoftwareFallback = false
+                ) ?: error("No hardware GPU device exposed by ${attempt.pack.epName}")
+
+                val adapterLabel = DesktopGpuRuntimeManager.resolveAdapterLabelForEpDevice(selectedDevice, detectedGpus)
+                val prefix = when (attempt.pack) {
+                    DesktopGpuPluginPack.WEBGPU -> "WebGPU"
+                    DesktopGpuPluginPack.OPENVINO -> "OpenVINO GPU"
+                    DesktopGpuPluginPack.CUDA_12 -> if (attempt.enableCudnn) "CUDA 12" else "CUDA 12 (No cuDNN)"
+                    DesktopGpuPluginPack.CUDA_13 -> if (attempt.enableCudnn) "CUDA 13" else "CUDA 13 (No cuDNN)"
+                }
+                val epOptions = DesktopGpuRuntimeManager.buildProviderOptions(attempt.pack, enableCudnn = attempt.enableCudnn)
+                SessionConfig(
+                    numThreads = threads,
+                    allowSpinning = spin,
+                    providerLabel = "$prefix • $adapterLabel",
+                    extraSessionOptions = { opts ->
+                        opts.setMemoryPatternOptimization(false)
+                        opts.addExecutionProvider(listOf(selectedDevice), epOptions)
+                    }
+                )
+            }
         }
     }
 

@@ -58,6 +58,39 @@ object DesktopPlatform {
     fun modelsRootDir(): File = File(appDataDir, "models").apply { mkdirs() }
     fun translationModelsRootDir(): File = File(appDataDir, "translation-models").apply { mkdirs() }
     fun vadDir(): File = File(appDataDir, "vad").apply { mkdirs() }
+    fun epPluginsRootDir(): File = File(appDataDir, "ep-plugins").apply { mkdirs() }
+    fun epCacheRootDir(): File = File(appDataDir, "ep-cache").apply { mkdirs() }
+
+    /**
+     * Locates a bundled ONNX Runtime Plugin EP directory (`ort-ep/<subDir>`) staged in app resources.
+     */
+    fun locateBundledOrtEpDir(subDir: String): File? {
+        if (subDir.isBlank()) return null
+        val appResDir = System.getProperty("compose.application.resources.dir")
+            ?.takeIf { it.isNotBlank() }
+            ?.let(::File)
+
+        val jarDir = runCatching {
+            val uri = DesktopPlatform::class.java.protectionDomain?.codeSource?.location?.toURI()
+            if (uri != null) File(uri).let { if (it.isFile) it.parentFile else it } else null
+        }.getOrNull()
+
+        val cwd = File(System.getProperty("user.dir").orEmpty())
+        val candidates = listOfNotNull(
+            appResDir?.let { File(it, "ort-ep/$subDir") },
+            jarDir?.let { File(it, "ort-ep/$subDir") },
+            jarDir?.let { File(it, "resources/ort-ep/$subDir") },
+            jarDir?.parentFile?.let { File(it, "ort-ep/$subDir") },
+            jarDir?.parentFile?.let { File(it, "resources/ort-ep/$subDir") },
+            jarDir?.parentFile?.let { File(it, "Resources/ort-ep/$subDir") },
+            File(cwd, "ort-ep/$subDir"),
+            File(cwd, "desktop/appResources/windows-x64/ort-ep/$subDir"),
+            File(cwd, "appResources/windows-x64/ort-ep/$subDir")
+        )
+        return candidates.firstOrNull { dir ->
+            dir.isDirectory && dir.listFiles()?.any { it.isFile && it.name.endsWith(".dll", ignoreCase = true) } == true
+        }
+    }
 
     /**
      * Locates the platform native audio helper binary (`cohere-win-audio.exe` or `cohere-mac-audio`).

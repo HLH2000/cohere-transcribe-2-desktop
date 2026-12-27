@@ -101,6 +101,14 @@ class DesktopPreferences(
         get() = DesktopExecutionProvider.fromId(getString("ep_mode", DesktopExecutionProvider.CPU.id))
         set(value) = putString("ep_mode", value.id)
 
+    var preferredGpuAdapterKey: String
+        get() = getString("preferred_gpu_adapter_key", "auto").ifBlank { "auto" }
+        set(value) = putString("preferred_gpu_adapter_key", value.ifBlank { "auto" })
+
+    var preferredCudaMajor: Int
+        get() = getInt("preferred_cuda_major", 0).let { if (it == 12 || it == 13) it else 0 }
+        set(value) = putInt("preferred_cuda_major", if (value == 12 || value == 13) value else 0)
+
     var numThreads: Int
         get() = getInt("num_threads", DesktopPlatform.cpuCores.coerceIn(4, 8)).coerceIn(1, 16)
         set(value) = putInt("num_threads", value.coerceIn(1, 16))

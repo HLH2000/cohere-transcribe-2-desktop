@@ -14,7 +14,7 @@ x86_64-w64-mingw32-g++ \
   -O2 -std=c++17 -Wall -Wextra -DUNICODE -D_UNICODE \
   "$SRC" -o "$OUT" \
   -static -static-libgcc -static-libstdc++ \
-  -lole32 -lavrt -lmfplat -lmfreadwrite -lmfuuid -luuid -lksuser -lshell32
+  -lole32 -lavrt -lmfplat -lmfreadwrite -lmfuuid -luuid -lksuser -ldxgi -lshell32
 
 echo "Built $OUT"
 file "$OUT"

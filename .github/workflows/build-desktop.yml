@@ -49,13 +49,68 @@ jobs:
           if not exist "desktop\appResources\windows-x64" mkdir "desktop\appResources\windows-x64"
           cl /O2 /EHsc /std:c++17 /DUNICODE /D_UNICODE /MT desktop\native\windows\cohere_win_audio.cpp ^
             /Fe:desktop\appResources\windows-x64\cohere-win-audio.exe ^
-            ole32.lib avrt.lib mfplat.lib mfreadwrite.lib mfuuid.lib uuid.lib ksuser.lib shell32.lib
+            ole32.lib avrt.lib mfplat.lib mfreadwrite.lib mfuuid.lib uuid.lib ksuser.lib dxgi.lib shell32.lib
 
-      - name: Smoke test Windows native audio helper
+      - name: Smoke test Windows native audio & GPU helper
         shell: pwsh
         run: |
           desktop\appResources\windows-x64\cohere-win-audio.exe --version
           desktop\appResources\windows-x64\cohere-win-audio.exe --list-devices
+          desktop\appResources\windows-x64\cohere-win-audio.exe --list-gpus
+
+      - name: Cache WebGPU Plugin EP 0.6.0 (AMD / NVIDIA / Intel)
+        id: cache-webgpu-ep
+        uses: actions/cache@v4
+        with:
+          path: desktop/appResources/windows-x64/ort-ep/webgpu
+          key: ort-webgpu-ep-0.6.0-win-x64
+
+      - name: Fetch & stage official WebGPU Plugin EP 0.6.0 (AMD / NVIDIA / Intel GPU)
+        if: steps.cache-webgpu-ep.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $destDir = (Resolve-Path ".").Path + "\desktop\appResources\windows-x64\ort-ep\webgpu"
+          $tmpPkg = Join-Path $env:RUNNER_TEMP "webgpu-ep-0.6.0.nupkg"
+          $url = "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime.ep.webgpu/0.6.0/microsoft.ml.onnxruntime.ep.webgpu.0.6.0.nupkg"
+          Write-Host "Downloading $url ..."
+          Invoke-WebRequest -Uri $url -OutFile $tmpPkg -UseBasicParsing
+          if (Test-Path $destDir) { Remove-Item -Recurse -Force $destDir }
+          New-Item -ItemType Directory -Force -Path $destDir | Out-Null
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $prefix = "runtimes/win-x64/native/"
+          $zip = [System.IO.Compression.ZipFile]::OpenRead($tmpPkg)
+          try {
+            foreach ($entry in $zip.Entries) {
+              $norm = $entry.FullName.Replace('\', '/')
+              if (-not $norm.StartsWith($prefix) -or $norm.EndsWith('/')) { continue }
+              $rel = $norm.Substring($prefix.Length)
+              if ([string]::IsNullOrWhiteSpace($rel) -or $rel.Contains('..')) { continue }
+              $outPath = Join-Path $destDir ($rel.Replace('/', '\'))
+              $outDir = Split-Path -Parent $outPath
+              if (-not (Test-Path $outDir)) {
+                New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+              }
+              [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $outPath, $true)
+            }
+          } finally {
+            $zip.Dispose()
+            Remove-Item -Force -ErrorAction SilentlyContinue $tmpPkg
+          }
+          Get-ChildItem -Recurse -File $destDir | Select-Object FullName, Length
+
+      - name: Verify staged WebGPU Plugin EP files
+        shell: pwsh
+        run: |
+          $base = "desktop\appResources\windows-x64\ort-ep\webgpu"
+          foreach ($rel in @("onnxruntime_providers_webgpu.dll", "dxcompiler.dll", "D3D12\D3D12Core.dll")) {
+            $p = Join-Path $base $rel
+            if (-not (Test-Path $p)) {
+              Write-Error "Missing staged WebGPU EP file: $p"
+              exit 1
+            }
+          }
+          Write-Host "Verified staged WebGPU Plugin EP 0.6.0 files."
 
       - name: Run core and desktop tests
         run: ./gradlew -PdesktopOnly=true :cohere-asr-core:test :desktop:test --no-daemon
@@ -72,14 +127,22 @@ jobs:
             Get-Content $_.FullName
           }
 
-      - name: Verify helper and package Windows deliverables
+      - name: Verify helper, WebGPU EP, and package Windows deliverables
         shell: pwsh
         run: |
           $appDir = "desktop\build\compose\binaries\main\app\CohereTranscribe2"
-          $embedded = Join-Path $appDir "app\resources\cohere-win-audio.exe"
-          if (-not (Test-Path $embedded)) {
-            Write-Error "Missing embedded helper at $embedded"
-            exit 1
+          $resDir = Join-Path $appDir "app\resources"
+          foreach ($rel in @(
+            "cohere-win-audio.exe",
+            "ort-ep\webgpu\onnxruntime_providers_webgpu.dll",
+            "ort-ep\webgpu\dxcompiler.dll",
+            "ort-ep\webgpu\D3D12\D3D12Core.dll"
+          )) {
+            $p = Join-Path $resDir $rel
+            if (-not (Test-Path $p)) {
+              Write-Error "Missing bundled Windows resource: $p"
+              exit 1
+            }
           }
           New-Item -ItemType Directory -Force -Path "$appDir\native" | Out-Null
           Copy-Item "desktop\appResources\windows-x64\cohere-win-audio.exe" "$appDir\native\cohere-win-audio.exe" -Force
@@ -89,8 +152,8 @@ jobs:
             Write-Error "No MSI produced"
             exit 1
           }
-          Copy-Item $msi.FullName "CohereTranscribe2-1.3.0.msi" -Force
-          Get-Item "CohereTranscribe2-Windows-x64-Portable.zip", "CohereTranscribe2-1.3.0.msi" | Format-Table Name, Length
+          Copy-Item $msi.FullName "CohereTranscribe2-1.4.0.msi" -Force
+          Get-Item "CohereTranscribe2-Windows-x64-Portable.zip", "CohereTranscribe2-1.4.0.msi" | Format-Table Name, Length
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
@@ -98,7 +161,7 @@ jobs:
           name: cohere-transcribe-windows-x64
           path: |
             CohereTranscribe2-Windows-x64-Portable.zip
-            CohereTranscribe2-1.3.0.msi
+            CohereTranscribe2-1.4.0.msi
 
   build-macos:
     name: macOS Apple Silicon (DMG)
@@ -184,7 +247,7 @@ jobs:
           path: CohereTranscribe2-macOS-arm64.dmg
 
   publish-release:
-    name: Publish GitHub Release v1.3.0
+    name: Publish GitHub Release v1.4.0
     needs: [ build-windows, build-macos ]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
@@ -199,34 +262,36 @@ jobs:
         run: |
           cd release-assets
           ls -lh
-          sha256sum CohereTranscribe2-macOS-arm64.dmg CohereTranscribe2-1.3.0.msi CohereTranscribe2-Windows-x64-Portable.zip > SHA256SUMS.txt
+          sha256sum CohereTranscribe2-macOS-arm64.dmg CohereTranscribe2-1.4.0.msi CohereTranscribe2-Windows-x64-Portable.zip > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Create or update GitHub Release v1.3.0
+      - name: Create or update GitHub Release v1.4.0
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd release-assets
-          if gh release view v1.3.0 --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload v1.3.0 \
+          if gh release view v1.4.0 --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload v1.4.0 \
               CohereTranscribe2-macOS-arm64.dmg \
-              CohereTranscribe2-1.3.0.msi \
+              CohereTranscribe2-1.4.0.msi \
               CohereTranscribe2-Windows-x64-Portable.zip \
               SHA256SUMS.txt \
               --repo "${{ github.repository }}" \
               --clobber
           else
-            gh release create v1.3.0 \
+            gh release create v1.4.0 \
               CohereTranscribe2-macOS-arm64.dmg \
-              CohereTranscribe2-1.3.0.msi \
+              CohereTranscribe2-1.4.0.msi \
               CohereTranscribe2-Windows-x64-Portable.zip \
               SHA256SUMS.txt \
               --repo "${{ github.repository }}" \
-              --title "Cohere Transcribe 2.0 Desktop v1.3.0 (Multi-Language UI / 多國語言介面 + UX 優化)" \
-              --notes "Desktop v1.3.0 introduces full 5-language UI localization (System Auto / 繁體中文 / English / 日本語 / 한국어 / 简体中文) and major UX improvements:
+              --title "Cohere Transcribe 2.0 Desktop v1.4.0 (PC GPU Acceleration / AMD・NVIDIA・Intel 顯卡加速)" \
+              --notes "Desktop v1.4.0 adds full **AMD / NVIDIA / Intel GPU acceleration** on Windows x64 via ONNX Runtime 1.32.0 Plugin Execution Providers:
 
-          - **Multi-Language UI (5 Languages + System Auto)**: Instant live switching from the left sidebar or Settings across every screen, dialog, latency badge, and floating subtitle overlay.
-          - **Floating Overlay UX**: Slim-wide width presets (Compact / Wide / Ultra Wide), persistent screen position remembering, and one-click Reset Position.
-          - **Workspace Polish**: Quick-Start setup checklist when models are missing, auto-dismissing status banners, Clear Feed button, History mode filter chips, and Clear All confirmation dialog.
-          - **Assets**: \`CohereTranscribe2-1.3.0.msi\`, \`CohereTranscribe2-Windows-x64-Portable.zip\`, \`CohereTranscribe2-macOS-arm64.dmg\`, \`SHA256SUMS.txt\`."
+          - **Built-in WebGPU (DirectX 12)**: Zero-setup GPU acceleration bundled directly for **AMD Radeon**, **NVIDIA GeForce/RTX**, and **Intel Arc / Iris Xe / UHD** (\`Microsoft.ML.OnnxRuntime.EP.WebGpu 0.6.0\`).
+          - **Intel OpenVINO™ 1.9.0 (1-click download)**: Self-contained runtime accelerating both INT8 and FP32 models on Intel GPU & Core Ultra NPU.
+          - **NVIDIA CUDA 13 / 12 Plugin EP 0.4.0 (1-click download)**: Auto-detects system CUDA & cuDNN 9 DLLs for peak NVIDIA RTX/GTX speed.
+          - **New GPU-Optimized Model**: Added **Cohere Transcribe 2.0 Nano (450M FP32)** (~1.84 GB) to avoid INT8 CPU fallback on WebGPU/CUDA.
+          - **DXGI Multi-GPU Discovery**: Automatically lists AMD/NVIDIA/Intel GPUs with VRAM, lets you choose your preferred adapter, and safely falls back to CPU if unavailable.
+          - **Assets**: \`CohereTranscribe2-1.4.0.msi\`, \`CohereTranscribe2-Windows-x64-Portable.zip\`, \`CohereTranscribe2-macOS-arm64.dmg\`, \`SHA256SUMS.txt\`."
           fi
