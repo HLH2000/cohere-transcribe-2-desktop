@@ -80,27 +80,37 @@ jobs:
           $destDir = (Resolve-Path ".").Path + "\desktop\appResources\windows-x64\ct2"
 
           git clone --depth 1 --branch v4.9.5 --recurse-submodules --shallow-submodules https://github.com/OpenNMT/CTranslate2.git $ct2Src
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake -S $ct2Src -B $ct2Build -A x64 `
-            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 `
-            -DCMAKE_INSTALL_PREFIX="$ct2Prefix" `
-            -DWITH_MKL=OFF -DWITH_RUY=ON -DOPENMP_RUNTIME=NONE `
-            -DBUILD_CLI=OFF -DBUILD_TESTS=OFF -DBUILD_SHARED_LIBS=ON
+            "-DCMAKE_POLICY_VERSION_MINIMUM=3.5" `
+            "-DCMAKE_INSTALL_PREFIX=$ct2Prefix" `
+            "-DWITH_MKL=OFF" "-DWITH_RUY=ON" "-DOPENMP_RUNTIME=NONE" `
+            "-DBUILD_CLI=OFF" "-DBUILD_TESTS=OFF" "-DBUILD_SHARED_LIBS=ON"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build $ct2Build --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --install $ct2Build --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           git clone --depth 1 --branch v0.2.0 https://github.com/google/sentencepiece.git $spmSrc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake -S $spmSrc -B $spmBuild -A x64 `
-            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 `
-            -DCMAKE_INSTALL_PREFIX="$spmPrefix" `
-            -DSPM_ENABLE_SHARED=OFF -DSPM_ENABLE_TCMALLOC=OFF `
-            -DSPM_BUILD_TEST=OFF -DSPM_ENABLE_MSVC_MT_BUILD=OFF
+            "-DCMAKE_POLICY_VERSION_MINIMUM=3.5" `
+            "-DCMAKE_INSTALL_PREFIX=$spmPrefix" `
+            "-DSPM_ENABLE_SHARED=OFF" "-DSPM_ENABLE_TCMALLOC=OFF" `
+            "-DSPM_BUILD_TEST=OFF" "-DSPM_ENABLE_MSVC_MT_BUILD=OFF"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build $spmBuild --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --install $spmBuild --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           cmake -S "desktop\native\ct2" -B $workerBuild -A x64 `
-            -DCT2_INSTALL_DIR="$ct2Prefix" `
-            -DSPM_INSTALL_DIR="$spmPrefix"
+            "-DCT2_INSTALL_DIR=$ct2Prefix" `
+            "-DSPM_INSTALL_DIR=$spmPrefix"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build $workerBuild --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           if (Test-Path $destDir) { Remove-Item -Recurse -Force $destDir }
           New-Item -ItemType Directory -Force -Path $destDir | Out-Null
