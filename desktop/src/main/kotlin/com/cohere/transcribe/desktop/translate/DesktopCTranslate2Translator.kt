@@ -355,14 +355,30 @@ sealed interface Ct2RoutePlan {
     data class MissingPacks(val recommendedPacks: List<Ct2ModelPack>) : Ct2RoutePlan
 }
 
+data class Ct2BatchDownloadState(
+    val isDownloading: Boolean = false,
+    val completedCount: Int = 0,
+    val totalCount: Int = Ct2ModelPack.opusQuickPacks.size,
+    val currentPack: Ct2ModelPack? = null,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val speedBytesPerSec: Long = 0L,
+    val error: String? = null
+) {
+    val progressFraction: Float
+        get() = if (totalBytes > 0L) (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+}
+
 /**
- * Manages CTranslate2 model downloads, routing, and the native `cohere-ct2-worker` subprocess.
- * Only 1 model is ever kept loaded in RAM; `unload()` kills the worker to free 100% OS memory.
+ * Manages CTranslate2 model downloads, routing, LRU caching, and the native `cohere-ct2-worker` subprocess.
+ * The native worker keeps up to 2 small OPUS-MT packs hot for zero-reload English pivot, or 1 exclusive M2M100 pack;
+ * `unload()` kills the worker to free 100% OS memory.
  */
 class DesktopCTranslate2Translator(
     private val modelsRootDir: File = DesktopPlatform.ct2ModelsRootDir()
 ) : Closeable {
     private val workerMutex = Mutex()
+    private val batchDownloadMutex = Mutex()
     private val downloadClient = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
@@ -376,15 +392,28 @@ class DesktopCTranslate2Translator(
     private val _downloadProgress = MutableStateFlow<Map<Ct2ModelPack, Ct2DownloadProgress>>(emptyMap())
     val downloadProgress: StateFlow<Map<Ct2ModelPack, Ct2DownloadProgress>> = _downloadProgress.asStateFlow()
 
+    private val _batchDownloadState = MutableStateFlow(Ct2BatchDownloadState())
+    val batchDownloadState: StateFlow<Ct2BatchDownloadState> = _batchDownloadState.asStateFlow()
+
     private val _snapshot = MutableStateFlow(Ct2EngineSnapshot())
     val snapshot: StateFlow<Ct2EngineSnapshot> = _snapshot.asStateFlow()
 
     private val cancelFlags = mutableMapOf<Ct2ModelPack, AtomicBoolean>()
+    private val batchCancelFlag = AtomicBoolean(false)
+
+    private val cacheLock = Any()
+    private val lruCache = object : LinkedHashMap<String, TranslationOutput>(MAX_CACHE_ENTRIES, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, TranslationOutput>?): Boolean =
+            size > MAX_CACHE_ENTRIES
+    }
 
     private var workerProcess: Process? = null
     private var workerWriter: BufferedWriter? = null
     private var workerReader: BufferedReader? = null
     private var loadedModelKey: String = ""
+
+    val opusPackOrder: List<Ct2ModelPack>
+        get() = Ct2ModelPack.opusQuickPacks
 
     val hasAnyInstalledPack: Boolean
         get() = _installedPacks.value.isNotEmpty() || Ct2ModelPack.entries.any { it.isDownloaded(modelsRootDir) }
@@ -404,13 +433,30 @@ class DesktopCTranslate2Translator(
         _installedPacks.value = found
     }
 
+    fun installedOpusPackCount(): Int {
+        val installed = _installedPacks.value
+        return opusPackOrder.count { it in installed }
+    }
+
+    fun isAllOpusPacksInstalled(): Boolean = installedOpusPackCount() == opusPackOrder.size
+
     fun cancelDownload(pack: Ct2ModelPack) {
         synchronized(cancelFlags) {
             cancelFlags[pack]?.set(true)
         }
     }
 
-    suspend fun downloadPack(pack: Ct2ModelPack): Result<File> = withContext(Dispatchers.IO) {
+    fun cancelAllOpusDownloads() {
+        batchCancelFlag.set(true)
+        synchronized(cancelFlags) {
+            cancelFlags.values.forEach { it.set(true) }
+        }
+    }
+
+    suspend fun downloadPack(
+        pack: Ct2ModelPack,
+        onProgress: ((Ct2DownloadProgress) -> Unit)? = null
+    ): Result<File> = withContext(Dispatchers.IO) {
         val flag = AtomicBoolean(false)
         synchronized(cancelFlags) {
             cancelFlags[pack]?.set(true)
@@ -463,16 +509,16 @@ class DesktopCTranslate2Translator(
                                 val nowMs = System.nanoTime() / 1_000_000L
                                 if (nowMs - lastEmitMs >= 150L) {
                                     val elapsedSec = ((System.nanoTime() - startNs) / 1e9).coerceAtLeast(0.05)
-                                    updateDownloadProgress(
-                                        Ct2DownloadProgress(
-                                            pack = pack,
-                                            isDownloading = true,
-                                            currentFileName = spec.fileName,
-                                            downloadedBytes = completedBefore + writtenForFile,
-                                            totalBytes = totalExpected,
-                                            speedBytesPerSec = (bytesSinceStart / elapsedSec).toLong()
-                                        )
+                                    val dp = Ct2DownloadProgress(
+                                        pack = pack,
+                                        isDownloading = true,
+                                        currentFileName = spec.fileName,
+                                        downloadedBytes = completedBefore + writtenForFile,
+                                        totalBytes = totalExpected,
+                                        speedBytesPerSec = (bytesSinceStart / elapsedSec).toLong()
                                     )
+                                    updateDownloadProgress(dp)
+                                    onProgress?.invoke(dp)
                                     lastEmitMs = nowMs
                                 }
                             }
@@ -484,14 +530,14 @@ class DesktopCTranslate2Translator(
                 }
             }
             refreshInstalledPacks()
-            updateDownloadProgress(
-                Ct2DownloadProgress(
-                    pack = pack,
-                    isDownloading = false,
-                    downloadedBytes = totalExpected,
-                    totalBytes = totalExpected
-                )
+            val doneDp = Ct2DownloadProgress(
+                pack = pack,
+                isDownloading = false,
+                downloadedBytes = totalExpected,
+                totalBytes = totalExpected
             )
+            updateDownloadProgress(doneDp)
+            onProgress?.invoke(doneDp)
             Result.success(targetDir)
         } catch (ce: CancellationException) {
             updateDownloadProgress(Ct2DownloadProgress(pack = pack, isDownloading = false, error = "下載已取消"))
@@ -504,14 +550,179 @@ class DesktopCTranslate2Translator(
         }
     }
 
+    suspend fun downloadAllOpusPacks(): Result<Int> = withContext(Dispatchers.IO) {
+        if (!batchDownloadMutex.tryLock()) {
+            return@withContext Result.failure(IllegalStateException("全套語言包正在下載中"))
+        }
+        batchCancelFlag.set(false)
+        val packs = opusPackOrder
+        val totalAllBytes = packs.sumOf { p -> p.files.sumOf { it.expectedSizeBytes } }
+        var completedBytesBefore = 0L
+        var doneCount = 0
+        try {
+            refreshInstalledPacks()
+            val alreadyInstalled = _installedPacks.value
+            for (pack in packs) {
+                val packBytes = pack.files.sumOf { it.expectedSizeBytes }
+                if (pack in alreadyInstalled && pack.isDownloaded(modelsRootDir)) {
+                    doneCount++
+                    completedBytesBefore += packBytes
+                    _batchDownloadState.value = Ct2BatchDownloadState(
+                        isDownloading = true,
+                        completedCount = doneCount,
+                        totalCount = packs.size,
+                        currentPack = pack,
+                        downloadedBytes = completedBytesBefore,
+                        totalBytes = totalAllBytes
+                    )
+                    continue
+                }
+                if (batchCancelFlag.get()) {
+                    throw CancellationException("全套語言包下載已取消")
+                }
+                val baseBefore = completedBytesBefore
+                val activeDone = doneCount
+                _batchDownloadState.value = Ct2BatchDownloadState(
+                    isDownloading = true,
+                    completedCount = activeDone,
+                    totalCount = packs.size,
+                    currentPack = pack,
+                    downloadedBytes = baseBefore,
+                    totalBytes = totalAllBytes
+                )
+                val res = downloadPack(pack) { dp ->
+                    _batchDownloadState.value = Ct2BatchDownloadState(
+                        isDownloading = true,
+                        completedCount = activeDone,
+                        totalCount = packs.size,
+                        currentPack = pack,
+                        downloadedBytes = (baseBefore + dp.downloadedBytes).coerceAtMost(totalAllBytes),
+                        totalBytes = totalAllBytes,
+                        speedBytesPerSec = dp.speedBytesPerSec
+                    )
+                }
+                if (res.isFailure) {
+                    val err = res.exceptionOrNull()
+                    if (err is CancellationException || batchCancelFlag.get()) {
+                        throw CancellationException("全套語言包下載已取消")
+                    }
+                    throw err ?: IllegalStateException("下載 ${pack.shortBadgeZh} 失敗")
+                }
+                doneCount++
+                completedBytesBefore += packBytes
+            }
+            refreshInstalledPacks()
+            _batchDownloadState.value = Ct2BatchDownloadState(
+                isDownloading = false,
+                completedCount = doneCount,
+                totalCount = packs.size,
+                currentPack = null,
+                downloadedBytes = totalAllBytes,
+                totalBytes = totalAllBytes
+            )
+            Result.success(doneCount)
+        } catch (ce: CancellationException) {
+            _batchDownloadState.value = Ct2BatchDownloadState(
+                isDownloading = false,
+                completedCount = doneCount,
+                totalCount = packs.size,
+                downloadedBytes = completedBytesBefore,
+                totalBytes = totalAllBytes,
+                error = "下載已取消"
+            )
+            Result.failure(ce)
+        } catch (e: Exception) {
+            _batchDownloadState.value = Ct2BatchDownloadState(
+                isDownloading = false,
+                completedCount = doneCount,
+                totalCount = packs.size,
+                downloadedBytes = completedBytesBefore,
+                totalBytes = totalAllBytes,
+                error = e.message ?: "全套下載失敗"
+            )
+            Result.failure(e)
+        } finally {
+            batchDownloadMutex.unlock()
+        }
+    }
+
     suspend fun deletePack(pack: Ct2ModelPack): Boolean = withContext(Dispatchers.IO) {
         workerMutex.withLock {
             if (_snapshot.value.loadedPack == pack) {
                 stopWorkerLocked()
             }
+            synchronized(cacheLock) { lruCache.clear() }
             val ok = runCatching { File(modelsRootDir, pack.id).deleteRecursively() }.getOrDefault(false)
             refreshInstalledPacks()
             ok
+        }
+    }
+
+    suspend fun deleteAllOpusPacks(): Int = withContext(Dispatchers.IO) {
+        workerMutex.withLock {
+            if (_snapshot.value.loadedPack != null && _snapshot.value.loadedPack?.isMultilingual == false) {
+                stopWorkerLocked()
+            }
+            synchronized(cacheLock) { lruCache.clear() }
+            var removed = 0
+            for (pack in opusPackOrder) {
+                val dir = File(modelsRootDir, pack.id)
+                if (dir.exists() && runCatching { dir.deleteRecursively() }.getOrDefault(false)) {
+                    removed++
+                }
+            }
+            refreshInstalledPacks()
+            _batchDownloadState.value = Ct2BatchDownloadState(totalCount = opusPackOrder.size)
+            removed
+        }
+    }
+
+    suspend fun warmUp(
+        sourceHint: CohereLanguage,
+        targetLanguage: TargetLanguage,
+        preferredMode: String = "opus_mt",
+        numThreads: Int = DesktopPlatform.cpuCores.coerceIn(4, 8)
+    ) = withContext(Dispatchers.IO) {
+        val installed = _installedPacks.value.ifEmpty {
+            refreshInstalledPacks()
+            _installedPacks.value
+        }
+        if (installed.isEmpty()) return@withContext
+        val srcBase = if (sourceHint == CohereLanguage.AUTO) {
+            if (targetLanguage == TargetLanguage.EN) "zh" else "en"
+        } else {
+            sourceHint.code
+        }
+        val tgtBase = targetLanguage.code.lowercase(Locale.ROOT).substringBefore('-')
+            .let { if (it == "cmn") "zh" else it }
+        when (val plan = planRoute(srcBase, tgtBase, installed, preferredMode)) {
+            is Ct2RoutePlan.Direct -> runCatching {
+                workerMutex.withLock {
+                    preloadModelLocked(
+                        modelDir = File(modelsRootDir, plan.pack.id),
+                        modelType = if (plan.pack.isMultilingual) "m2m100" else "opus_mt",
+                        pack = plan.pack,
+                        numThreads = numThreads
+                    )
+                }
+            }
+            is Ct2RoutePlan.PivotViaEnglish -> runCatching {
+                workerMutex.withLock {
+                    preloadModelLocked(
+                        modelDir = File(modelsRootDir, plan.firstPack.id),
+                        modelType = if (plan.firstPack.isMultilingual) "m2m100" else "opus_mt",
+                        pack = plan.firstPack,
+                        numThreads = numThreads
+                    )
+                    preloadModelLocked(
+                        modelDir = File(modelsRootDir, plan.secondPack.id),
+                        modelType = if (plan.secondPack.isMultilingual) "m2m100" else "opus_mt",
+                        pack = plan.secondPack,
+                        numThreads = numThreads
+                    )
+                }
+            }
+            else -> Unit
         }
     }
 
@@ -585,6 +796,13 @@ class DesktopCTranslate2Translator(
             preferredMode = preferredMode
         )
 
+        val cacheKey = "${detection.baseCode}|${targetLanguage.code}|$convertChineseToTraditional|$preferredMode|$clean"
+        if (!isInterim) {
+            synchronized(cacheLock) {
+                lruCache[cacheKey]?.let { return@withContext it }
+            }
+        }
+
         val beamSize = if (isInterim) 1 else 2
         val (translated, label) = when (plan) {
             is Ct2RoutePlan.SameLanguage -> clean to "原語言直出"
@@ -641,7 +859,11 @@ class DesktopCTranslate2Translator(
             }
             is Ct2RoutePlan.MissingPacks -> {
                 val recNames = plan.recommendedPacks.joinToString("、") { it.shortBadgeZh }
-                error("尚未安裝對應的 CTranslate2 模型（建議下載：$recNames）")
+                if (preferredMode.equals("opus_mt", ignoreCase = true)) {
+                    error("尚未完整安裝 OPUS-MT 全套 16 組語言包（目前缺：$recNames），請至設定點擊「一鍵全裝全部 16 組 OPUS-MT 語言包」")
+                } else {
+                    error("尚未安裝對應的 CTranslate2 模型（建議下載：$recNames）")
+                }
             }
         }
 
@@ -650,11 +872,47 @@ class DesktopCTranslate2Translator(
         } else {
             translated
         }
-        TranslationOutput(
+        val output = TranslationOutput(
             translatedText = postProcessed,
             detectedSourceLanguageCode = detection.baseCode,
             usedBackendLabel = label,
             detectedConfidence = detection.confidence
+        )
+        if (!isInterim && output.translatedText.isNotBlank()) {
+            synchronized(cacheLock) {
+                lruCache[cacheKey] = output
+            }
+        }
+        output
+    }
+
+    private fun preloadModelLocked(
+        modelDir: File,
+        modelType: String,
+        pack: Ct2ModelPack?,
+        numThreads: Int
+    ) {
+        val modelKey = "${modelDir.absolutePath}|$modelType|$numThreads"
+        ensureWorkerStartedLocked()
+        if (loadedModelKey == modelKey) return
+        val loadReq = JSONObject()
+            .put("cmd", "load")
+            .put("modelDir", modelDir.absolutePath)
+            .put("modelType", modelType)
+            .put("computeType", "int8")
+            .put("threads", numThreads.coerceIn(1, 16))
+        val loadResp = sendCommandLocked(loadReq)
+        if (!loadResp.optBoolean("ok", false)) {
+            val err = loadResp.optString("error", "無法載入 CTranslate2 模型")
+            _snapshot.update { it.copy(lastError = err) }
+            error(err)
+        }
+        loadedModelKey = modelKey
+        _snapshot.value = Ct2EngineSnapshot(
+            loadedPack = pack,
+            isRunning = true,
+            lastUsedMs = System.currentTimeMillis(),
+            lastError = null
         )
     }
 
@@ -669,29 +927,12 @@ class DesktopCTranslate2Translator(
         numThreads: Int,
         beamSize: Int = 2
     ): String {
-        val modelKey = "${modelDir.absolutePath}|$modelType|$numThreads"
-        ensureWorkerStartedLocked()
-        if (loadedModelKey != modelKey) {
-            val loadReq = JSONObject()
-                .put("cmd", "load")
-                .put("modelDir", modelDir.absolutePath)
-                .put("modelType", modelType)
-                .put("computeType", "int8")
-                .put("threads", numThreads.coerceIn(1, 16))
-            val loadResp = sendCommandLocked(loadReq)
-            if (!loadResp.optBoolean("ok", false)) {
-                val err = loadResp.optString("error", "無法載入 CTranslate2 模型")
-                _snapshot.update { it.copy(lastError = err) }
-                error(err)
-            }
-            loadedModelKey = modelKey
-            _snapshot.value = Ct2EngineSnapshot(
-                loadedPack = pack,
-                isRunning = true,
-                lastUsedMs = System.currentTimeMillis(),
-                lastError = null
-            )
-        }
+        preloadModelLocked(
+            modelDir = modelDir,
+            modelType = modelType,
+            pack = pack,
+            numThreads = numThreads
+        )
 
         val normalized = ScriptLanguageResolver.normalizeForTranslation(text)
         val chunks = ScriptLanguageResolver.splitForHttpChunks(normalized, 260)
@@ -776,6 +1017,7 @@ class DesktopCTranslate2Translator(
         workerReader = null
         workerProcess = null
         loadedModelKey = ""
+        synchronized(cacheLock) { lruCache.clear() }
         if (w != null) {
             runCatching {
                 w.write("{\"cmd\":\"quit\"}\n")
@@ -800,6 +1042,8 @@ class DesktopCTranslate2Translator(
     }
 
     companion object {
+        private const val MAX_CACHE_ENTRIES = 192
+
         fun m2mLangToken(baseCode: String): String {
             val normalized = when (baseCode.lowercase(Locale.ROOT).substringBefore('-')) {
                 "zh", "cmn" -> "zh"

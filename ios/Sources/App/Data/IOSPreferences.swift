@@ -169,6 +169,14 @@ public final class IOSPreferences: ObservableObject {
         didSet { defaults.set(pipAspectPreset.rawValue, forKey: "pip_aspect_preset") }
     }
 
+    // v3.0.0 privacy & onboarding toggles
+    @Published public var noHistoryMode: Bool {
+        didSet { defaults.set(noHistoryMode, forKey: "no_history_mode") }
+    }
+    @Published public var onboardingDismissed: Bool {
+        didSet { defaults.set(onboardingDismissed, forKey: "onboarding_dismissed") }
+    }
+
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         let defaultThreads = min(6, max(2, ProcessInfo.processInfo.activeProcessorCount))
@@ -201,6 +209,8 @@ public final class IOSPreferences: ObservableObject {
         self.pipShowOriginal = defaults.object(forKey: "pip_show_original") as? Bool ?? true
         self.pipFontSize = defaults.object(forKey: "pip_font_size") as? Float ?? 20
         self.pipAspectPreset = PiPSubtitleAspectPreset.fromId(defaults.string(forKey: "pip_aspect_preset") ?? "slim_wide")
+        self.noHistoryMode = defaults.object(forKey: "no_history_mode") as? Bool ?? false
+        self.onboardingDismissed = defaults.object(forKey: "onboarding_dismissed") as? Bool ?? false
     }
 
     public func currentVadConfig() -> VadConfig {
@@ -215,8 +225,8 @@ public final class IOSPreferences: ObservableObject {
             softSplitMs: softMs,
             hardSplitMs: vadHardSplitMs,
             preRollMs: 192,
-            interimIntervalMs: 750,
-            minInterimMs: 600,
+            interimIntervalMs: 650,
+            minInterimMs: 500,
             enableInterim: liveInterimEnabled,
             enableStrictVadFilter: enableStrictVadFilter
         )

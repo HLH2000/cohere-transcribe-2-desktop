@@ -8,6 +8,7 @@ struct HistoryExportView: View {
     @State private var filterMode: InputMode?
     @State private var copiedItemId: String?
     @State private var showClearConfirm = false
+    @State private var pendingCategoryClear: InputMode?
 
     private var lang: IOSResolvedLanguage { prefs.resolvedUiLanguage }
     private var strings: IOSAppStrings { prefs.strings }
@@ -127,19 +128,50 @@ struct HistoryExportView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 if !hub.historyItems.isEmpty {
-                    Button(strings.clear, role: .destructive) {
-                        showClearConfirm = true
+                    HStack(spacing: 8) {
+                        Menu {
+                            ForEach(InputMode.allCases) { mode in
+                                let cnt = hub.historyItems.filter { $0.inputModeId == mode.rawValue }.count
+                                Button("\(mode.shortLabel(in: lang)) (\(cnt))", role: .destructive) {
+                                    pendingCategoryClear = mode
+                                }
+                                .disabled(cnt == 0)
+                            }
+                        } label: {
+                            Text("依類別清除")
+                                .font(.caption)
+                        }
+                        Button(strings.clearAll, role: .destructive) {
+                            showClearConfirm = true
+                        }
                     }
                 }
             }
         }
-        .alert(strings.clearHistoryTitle, isPresented: $showClearConfirm) {
-            Button(strings.clear, role: .destructive) {
-                hub.clearAllHistory()
+        .alert("全部清除翻譯資料", isPresented: $showClearConfirm) {
+            Button(strings.clearAll, role: .destructive) {
+                hub.clearAllHistoryIncludingLive()
             }
             Button(strings.cancel, role: .cancel) {}
         } message: {
-            Text(strings.clearHistoryMessage)
+            Text("將同時清除「紀錄與匯出」與「即時轉錄」（含影音預覽與懸浮字幕）兩個頁面的所有翻譯資料，確定繼續嗎？")
+        }
+        .alert("清除類別紀錄", isPresented: Binding(
+            get: { pendingCategoryClear != nil },
+            set: { if !$0 { pendingCategoryClear = nil } }
+        )) {
+            Button("刪除此類別", role: .destructive) {
+                if let cat = pendingCategoryClear {
+                    hub.clearHistory(forMode: cat)
+                }
+                pendingCategoryClear = nil
+            }
+            Button(strings.cancel, role: .cancel) { pendingCategoryClear = nil }
+        } message: {
+            if let cat = pendingCategoryClear {
+                let cnt = hub.historyItems.filter { $0.inputModeId == cat.rawValue }.count
+                Text("僅清除 \(cnt) 筆「\(cat.shortLabel(in: lang))」的紀錄，不影響其他類別或即時畫面。")
+            }
         }
         .background(Color(red: 2/255, green: 6/255, blue: 23/255))
     }

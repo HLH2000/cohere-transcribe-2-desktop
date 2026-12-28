@@ -16,6 +16,15 @@
       "tintColor": "#38BDF8",
       "versions": [
         {
+          "version": "3.0.0",
+          "buildVersion": "5",
+          "date": "2026-12-28",
+          "localizedDescription": "全平台同步 v3.0.0：新增 MarianMT 6 組語言包一鍵全裝、模型支援語言說明欄、本機翻譯效能實測（Benchmark）與推薦指引、3 步驟新手指引、無紀錄翻譯模式、依類別清除與全部清除雙頁連動，以及字幕生成速度優化。",
+          "downloadURL": "https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/download/v3.0.0-ios/CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa",
+          "size": 15950000,
+          "minOSVersion": "18.0"
+        },
+        {
           "version": "1.3.0",
           "buildVersion": "4",
           "date": "2026-12-27",
@@ -61,6 +70,15 @@
       "iconURL": "https://raw.githubusercontent.com/HLH2000/cohere-transcribe-2-desktop/main/ios/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
       "tintColor": "#10B981",
       "versions": [
+        {
+          "version": "3.0.0",
+          "buildVersion": "5",
+          "date": "2026-12-28",
+          "localizedDescription": "全平台同步 v3.0.0：新增 MarianMT 一鍵全裝、模型說明欄、本機翻譯實測推薦、3 步驟新手指引、無紀錄翻譯模式與依類別清除。",
+          "downloadURL": "https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/download/v3.0.0-ios/CohereTranscribe2-iOS-iPadOS-SingleApp-NoExt-unsigned.ipa",
+          "size": 15900000,
+          "minOSVersion": "18.0"
+        },
         {
           "version": "1.3.0",
           "buildVersion": "4",

@@ -83,7 +83,28 @@ data class LiveOverlayState(
     val isDownloadingNotice: Boolean = false,
     val isTranslatingNotice: Boolean = false,
     val errorMessage: String? = null,
+    val noHistoryMode: Boolean = false,
     val recentLines: List<LiveSubtitleLine> = emptyList()
+)
+
+enum class AndroidBenchmarkStatus { MEASURED, NOT_INSTALLED, FAILED }
+
+data class AndroidBenchmarkEntry(
+    val backend: TranslatorBackend,
+    val engineName: String,
+    val status: AndroidBenchmarkStatus,
+    val avgLatencyMs: Long = 0L,
+    val charsPerSec: Double = 0.0,
+    val sampleTranslation: String = "",
+    val note: String = ""
+)
+
+data class AndroidBenchmarkReport(
+    val timestampMs: Long = System.currentTimeMillis(),
+    val targetLanguage: TargetLanguage,
+    val entries: List<AndroidBenchmarkEntry>,
+    val recommendedBackend: TranslatorBackend?,
+    val recommendationReason: String
 )
 
 data class EngineSessionSnapshot(
@@ -142,6 +163,21 @@ class AppEngineHub(context: Context) {
     private val _uiLanguage = MutableStateFlow(prefs.uiLanguage)
     val uiLanguage: StateFlow<AppUiLanguage> = _uiLanguage.asStateFlow()
 
+    private val _noHistoryMode = MutableStateFlow(prefs.noHistoryMode)
+    val noHistoryMode: StateFlow<Boolean> = _noHistoryMode.asStateFlow()
+
+    private val _benchmarkReport = MutableStateFlow<AndroidBenchmarkReport?>(null)
+    val benchmarkReport: StateFlow<AndroidBenchmarkReport?> = _benchmarkReport.asStateFlow()
+
+    private val _isBenchmarkRunning = MutableStateFlow(false)
+    val isBenchmarkRunning: StateFlow<Boolean> = _isBenchmarkRunning.asStateFlow()
+
+    fun setNoHistoryMode(enabled: Boolean) {
+        prefs.noHistoryMode = enabled
+        _noHistoryMode.value = enabled
+        _liveOverlayState.update { it.copy(noHistoryMode = enabled) }
+    }
+
     fun currentStrings(): AppStrings = AppStrings.forLanguage(_uiLanguage.value.resolve())
 
     fun setUiLanguage(language: AppUiLanguage) {
@@ -160,6 +196,7 @@ class AppEngineHub(context: Context) {
     private val _liveOverlayState = MutableStateFlow(
         LiveOverlayState(
             captureSource = prefs.liveCaptureSource,
+            noHistoryMode = prefs.noHistoryMode,
             statusText = AppStrings.forLanguage(prefs.uiLanguage.resolve()).statusStandby
         )
     )
@@ -218,13 +255,14 @@ class AppEngineHub(context: Context) {
     }
 
     fun appendHistoryAndRecordStats(item: HistoryItem, measurement: LatencyMeasurement) {
-        val updated = listOf(item) + _history.value
-        _history.value = updated
         when (measurement.inputMode) {
             InputMode.SYSTEM_AUDIO -> _systemAudioStats.update { it.record(measurement) }
             InputMode.MICROPHONE -> _micStats.update { it.record(measurement) }
             InputMode.MEDIA_FILE -> _mediaFileStats.update { it.record(measurement) }
         }
+        if (prefs.noHistoryMode) return
+        val updated = listOf(item) + _history.value
+        _history.value = updated
         bgIoScope.launch {
             historySaveMutex.withLock {
                 historyRepo.saveAll(_history.value)
@@ -240,11 +278,227 @@ class AppEngineHub(context: Context) {
         }
     }
 
-    suspend fun clearHistory() {
+    fun clearLiveDisplayOnly() {
+        val strings = currentStrings()
+        _liveOverlayState.update { state ->
+            state.copy(
+                interimOriginal = "",
+                interimTranslated = "",
+                latestOriginal = "",
+                latestTranslated = "",
+                recentLines = emptyList(),
+                statusText = if (state.isRunning) state.statusText else strings.statusStandby
+            )
+        }
+    }
+
+    suspend fun clearHistoryByCategory(mode: InputMode) {
+        val updated = _history.value.filterNot { it.inputModeId == mode.id }
+        _history.value = updated
+        historySaveMutex.withLock {
+            historyRepo.saveAll(updated)
+        }
+    }
+
+    suspend fun clearHistoryAllIncludingLive() {
         _history.value = emptyList()
+        clearLiveDisplayOnly()
         historySaveMutex.withLock {
             historyRepo.saveAll(emptyList())
         }
+    }
+
+    suspend fun clearHistory() {
+        clearHistoryAllIncludingLive()
+    }
+
+    suspend fun runTranslationBenchmark(targetLanguage: TargetLanguage = prefs.targetLanguage): AndroidBenchmarkReport {
+        _isBenchmarkRunning.value = true
+        val sampleSrc = if (targetLanguage == TargetLanguage.EN) CohereLanguage.ZH else CohereLanguage.EN
+        val sampleText = if (targetLanguage == TargetLanguage.EN) {
+            "今天的天氣非常適合測試即時離線字幕翻譯速度。"
+        } else {
+            "Real-time offline subtitle translation is now running smoothly on your device."
+        }
+        val convertTw = prefs.convertChineseToTraditional
+        val wasQwenLoaded = qwenTranslator.isLoaded
+        val priorQwenVariant = qwenSnapshot.value.activeVariant
+        val entries = mutableListOf<AndroidBenchmarkEntry>()
+
+        try {
+            // 1. MarianMT / Bergamot
+            val detectedCode = if (sampleSrc == CohereLanguage.ZH) {
+                if ("zh-Hant->en" in bergamotTranslator.installedPairs.value) "zh-Hant" else "zh-Hans"
+            } else "en"
+            val hasMarianRoute = bergamotTranslator.hasLocalRouteInstalled(detectedCode, targetLanguage)
+            if (!hasMarianRoute) {
+                entries += AndroidBenchmarkEntry(
+                    backend = TranslatorBackend.BERGAMOT_MARIAN,
+                    engineName = "MarianMT / Bergamot (INT8)",
+                    status = AndroidBenchmarkStatus.NOT_INSTALLED,
+                    note = "尚未安裝對應語言包，請先點「一鍵全裝」"
+                )
+            } else {
+                val res = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val t0 = System.nanoTime()
+                        val out = bergamotTranslator.translate(
+                            text = sampleText,
+                            sourceHint = sampleSrc,
+                            targetLanguage = targetLanguage,
+                            detectedCode = detectedCode,
+                            detectedConfidence = 1f,
+                            allowDownload = false,
+                            convertTraditional = convertTw,
+                            toTraditionalFn = openCcHelper::toTraditionalChinese
+                        )
+                        val ms = max(1L, (System.nanoTime() - t0) / 1_000_000L)
+                        out.translatedText to ms
+                    }
+                }
+                entries += res.fold(
+                    onSuccess = { (txt, ms) ->
+                        AndroidBenchmarkEntry(
+                            backend = TranslatorBackend.BERGAMOT_MARIAN,
+                            engineName = "MarianMT / Bergamot (INT8)",
+                            status = AndroidBenchmarkStatus.MEASURED,
+                            avgLatencyMs = ms,
+                            charsPerSec = (sampleText.length * 1000.0) / ms.toDouble(),
+                            sampleTranslation = txt,
+                            note = "0 MB 額外 LLM RAM • 推薦預設"
+                        )
+                    },
+                    onFailure = { err ->
+                        AndroidBenchmarkEntry(
+                            backend = TranslatorBackend.BERGAMOT_MARIAN,
+                            engineName = "MarianMT / Bergamot (INT8)",
+                            status = AndroidBenchmarkStatus.FAILED,
+                            note = err.message ?: "測試失敗"
+                        )
+                    }
+                )
+            }
+
+            // 2. Local Qwen3.5 GGUF (unload temporary load if not previously active)
+            val downloadedQwen = QwenLlmModelVariant.entries.firstOrNull { it.isDownloaded(appContext) }
+            if (downloadedQwen == null && !wasQwenLoaded) {
+                entries += AndroidBenchmarkEntry(
+                    backend = TranslatorBackend.LOCAL_QWEN,
+                    engineName = "Qwen3.5 Local LLM",
+                    status = AndroidBenchmarkStatus.NOT_INSTALLED,
+                    note = "尚未下載 Qwen3.5 模型（較吃記憶體與算力）"
+                )
+            } else {
+                val qwenRes = withContext(Dispatchers.IO) {
+                    runCatching {
+                        if (!wasQwenLoaded && downloadedQwen != null) {
+                            qwenTranslator.loadModel(downloadedQwen, prefs.numThreads).getOrThrow()
+                        }
+                        val t0 = System.nanoTime()
+                        val out = qwenTranslator.translate(
+                            text = sampleText,
+                            sourceHint = sampleSrc,
+                            targetLanguage = targetLanguage,
+                            isInterim = false
+                        )
+                        val ms = max(1L, (System.nanoTime() - t0) / 1_000_000L)
+                        val formatted = if (targetLanguage == TargetLanguage.ZH_TW && convertTw) {
+                            openCcHelper.toTraditionalChinese(out.translatedText)
+                        } else out.translatedText
+                        formatted to ms
+                    }.also {
+                        if (!wasQwenLoaded || priorQwenVariant == null) {
+                            runCatching { qwenTranslator.unloadModel() }
+                        }
+                    }
+                }
+                entries += qwenRes.fold(
+                    onSuccess = { (txt, ms) ->
+                        AndroidBenchmarkEntry(
+                            backend = TranslatorBackend.LOCAL_QWEN,
+                            engineName = "Qwen3.5 Local LLM",
+                            status = AndroidBenchmarkStatus.MEASURED,
+                            avgLatencyMs = ms,
+                            charsPerSec = (sampleText.length * 1000.0) / ms.toDouble(),
+                            sampleTranslation = txt,
+                            note = "語意較準但較吃算力與記憶體"
+                        )
+                    },
+                    onFailure = { err ->
+                        AndroidBenchmarkEntry(
+                            backend = TranslatorBackend.LOCAL_QWEN,
+                            engineName = "Qwen3.5 Local LLM",
+                            status = AndroidBenchmarkStatus.FAILED,
+                            note = err.message ?: "測試失敗"
+                        )
+                    }
+                )
+            }
+
+            // 3. Google Direct online
+            val googleRes = withContext(Dispatchers.IO) {
+                runCatching {
+                    val t0 = System.nanoTime()
+                    val out = googleDirectTranslator.translate(
+                        text = sampleText,
+                        sourceCodeHint = sampleSrc.code,
+                        targetLanguage = targetLanguage,
+                        isInterim = false
+                    )
+                    val ms = max(1L, (System.nanoTime() - t0) / 1_000_000L)
+                    val formatted = if (targetLanguage == TargetLanguage.ZH_TW && convertTw) {
+                        openCcHelper.toTraditionalChinese(out.translatedText)
+                    } else out.translatedText
+                    formatted to ms
+                }
+            }
+            entries += googleRes.fold(
+                onSuccess = { (txt, ms) ->
+                    AndroidBenchmarkEntry(
+                        backend = TranslatorBackend.HYBRID_DIRECT,
+                        engineName = "Google 線上直譯 / 混合備援",
+                        status = AndroidBenchmarkStatus.MEASURED,
+                        avgLatencyMs = ms,
+                        charsPerSec = (sampleText.length * 1000.0) / ms.toDouble(),
+                        sampleTranslation = txt,
+                        note = "需網路連線 • 離線時自動備援"
+                    )
+                },
+                onFailure = { err ->
+                    AndroidBenchmarkEntry(
+                        backend = TranslatorBackend.HYBRID_DIRECT,
+                        engineName = "Google 線上直譯 / 混合備援",
+                        status = AndroidBenchmarkStatus.FAILED,
+                        note = err.message ?: "網路測試失敗"
+                    )
+                }
+            )
+
+            val measured = entries.filter { it.status == AndroidBenchmarkStatus.MEASURED }
+            val marianEntry = measured.firstOrNull { it.backend == TranslatorBackend.BERGAMOT_MARIAN }
+            val best = marianEntry ?: measured.minByOrNull { it.avgLatencyMs }
+            val reason = when {
+                marianEntry != null -> "推薦：MarianMT / Bergamot（實測 ${marianEntry.avgLatencyMs} ms，免網路、低耗電且不佔 LLM 記憶體）"
+                best != null -> "推薦：${best.engineName}（實測 ${best.avgLatencyMs} ms；若需全離線極速建議安裝 MarianMT 語言包）"
+                else -> "建議先一鍵全裝 MarianMT / Bergamot 語言包後再執行實測。"
+            }
+            val report = AndroidBenchmarkReport(
+                targetLanguage = targetLanguage,
+                entries = entries,
+                recommendedBackend = best?.backend ?: TranslatorBackend.BERGAMOT_MARIAN,
+                recommendationReason = reason
+            )
+            _benchmarkReport.value = report
+            return report
+        } finally {
+            _isBenchmarkRunning.value = false
+        }
+    }
+
+    fun applyBenchmarkRecommendation(): TranslatorBackend? {
+        val rec = _benchmarkReport.value?.recommendedBackend ?: return null
+        prefs.translatorBackend = rec
+        return rec
     }
 
     fun resetLatencyStats() {
@@ -271,8 +525,8 @@ class AppEngineHub(context: Context) {
             softSplitMs = softSplit,
             hardSplitMs = hardSplit,
             preRollMs = 192,
-            interimIntervalMs = 750,
-            minInterimMs = 600,
+            interimIntervalMs = 650,
+            minInterimMs = 500,
             enableInterim = prefs.liveInterimEnabled,
             enableStrictVadFilter = prefs.enableStrictVadFilter
         )

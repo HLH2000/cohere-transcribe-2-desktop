@@ -200,16 +200,16 @@ class DesktopV2TranslationAndMemoryTest {
         try {
             val prefsFile = File(tmpDir, "prefs.json")
             val prefs = DesktopPreferences(prefsFile)
-            assertEquals(DesktopTranslatorBackend.EMBEDDED_GGUF, prefs.translatorBackend)
+            assertEquals(DesktopTranslatorBackend.CTRANSLATE2, prefs.translatorBackend)
             assertEquals(EmbeddedGgufModelVariant.HY_MT3_1_8B_Q4_K_M, prefs.selectedGgufModelVariant)
             assertTrue(prefs.ggufUseGpu)
-            assertEquals("auto", prefs.ct2PreferredMode)
+            assertEquals("opus_mt", prefs.ct2PreferredMode)
             assertEquals(3, prefs.autoUnloadIdleMinutes)
 
             prefs.selectedGgufModelVariant = EmbeddedGgufModelVariant.TRANSLATEGEMMA_4B_Q4_K_M
             prefs.customGgufModelPath = "/models/custom.gguf"
             prefs.ggufUseGpu = false
-            prefs.ct2PreferredMode = "opus_mt"
+            prefs.ct2PreferredMode = "m2m100"
             prefs.customCt2ModelDir = "/models/ct2"
             prefs.autoUnloadIdleMinutes = 5
 
@@ -217,7 +217,7 @@ class DesktopV2TranslationAndMemoryTest {
             assertEquals(EmbeddedGgufModelVariant.TRANSLATEGEMMA_4B_Q4_K_M, reloaded.selectedGgufModelVariant)
             assertEquals("/models/custom.gguf", reloaded.customGgufModelPath)
             assertFalse(reloaded.ggufUseGpu)
-            assertEquals("opus_mt", reloaded.ct2PreferredMode)
+            assertEquals("m2m100", reloaded.ct2PreferredMode)
             assertEquals("/models/ct2", reloaded.customCt2ModelDir)
             assertEquals(5, reloaded.autoUnloadIdleMinutes)
 

@@ -123,6 +123,7 @@ public struct IOSAppStrings: Sendable {
     public var inUse: String { t("使用中", "Active", "使用中", "사용 중", "使用中") }
     public var reset: String { t("重置", "Reset", "リセット", "초기화", "重置") }
     public var clear: String { t("清空", "Clear", "クリア", "비우기", "清空") }
+    public var clearAll: String { t("全部清除", "Clear All", "すべて削除", "전체 삭제", "全部清除") }
     public var copyBilingual: String { t("複製雙語", "Copy Bilingual", "二言語コピー", "이중 언어 복사", "复制双语") }
     public var copiedShort: String { t("已複製", "Copied", "コピー済", "복사됨", "已复制") }
     public var swapLanguages: String { t("交換語言", "Swap Languages", "言語を入れ替え", "언어 전환", "交换语言") }

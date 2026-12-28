@@ -111,8 +111,13 @@ fun TranscribeTab(
     onSpeak: (String, Locale) -> Unit,
     onDismissError: () -> Unit,
     onOpenAppSettings: () -> Unit,
-    permissionPermanentlyDenied: Boolean
+    permissionPermanentlyDenied: Boolean,
+    onToggleNoHistoryMode: (Boolean) -> Unit,
+    onClearLiveDisplayOnly: () -> Unit,
+    onDismissOnboarding: () -> Unit,
+    onReopenOnboarding: () -> Unit
 ) {
+    val lang = LocalUiLanguage.current
     val strings = LocalStrings.current
     val scrollState = rememberScrollState()
     val isBusyProcessing = state.isDecodingMedia || state.isTranscribing || state.isTranslating
@@ -133,8 +138,8 @@ fun TranscribeTab(
     ) {
         Spacer(modifier = Modifier.height(2.dp))
 
-        // 0. Quick-Start Onboarding Card when speech model not yet loaded
-        AnimatedVisibility(visible = state.activeLoadedVariant == null) {
+        // 0. 3-Step Beginner Onboarding Wizard (dismissible & re-openable)
+        AnimatedVisibility(visible = !state.onboardingDismissed || state.activeLoadedVariant == null) {
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
@@ -146,24 +151,29 @@ fun TranscribeTab(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = strings.quickStartTitle,
+                        text = pickText(lang, "新手指引（3 步驟快速上手）", "Quick Start Guide (3 Steps)", "クイックガイド（3ステップ）", "빠른 시작 가이드 (3단계)", "新手指引（3 步骤快速上手）"),
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSecondaryContainer
                     )
                     Text(
-                        text = strings.quickStartNeedModel,
+                        text = pickText(
+                            lang,
+                            "① 前往「設定」下載 Cohere 語音模型，並點擊 MarianMT「一鍵全裝」覆蓋主流離線語言。\n② 回到此頁選擇來源（全系統音訊／麥克風／影音檔）與語言；可開啟「無紀錄翻譯」避免寫入歷史。\n③ 點擊開始即可顯示透明無灰框的即時雙語字幕，並可隨時在設定執行翻譯實測推薦。",
+                            "① Open Settings to download Cohere ASR & 1-click install all MarianMT packs.\n② Pick audio source & languages here; toggle No-History mode for private sessions.\n③ Start to see sleek frameless live subtitles. Run the built-in benchmark anytime.",
+                            "① 設定で Cohere モデルと MarianMT を一括導入。\n② ソースと言語を選択（履歴に残さないモードも可）。\n③ 開始で枠なしのリアルタイム字幕を表示します。",
+                            "① 설정에서 Cohere 모델과 MarianMT 팩을 일괄 설치하세요.\n② 소스 및 언어를 선택하고 필요 시 기록 안 함 모드를 켜세요.\n③ 시작으로 투명 실시간 자막을 확인하세요.",
+                            "① 前往「设置」下载 Cohere 语音模型，并一键全装 MarianMT 离线语言包。\n② 选择来源与语言，可开启「无记录翻译」。\n③ 点击开始即可显示透明无灰框实时双语字幕。"
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSecondaryContainer
                     )
-                    if (state.installedBergamotPairs.isEmpty()) {
-                        Text(
-                            text = strings.quickStartNeedMarian,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer
-                        )
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                        if (state.activeLoadedVariant != null) {
+                            TextButton(onClick = onDismissOnboarding) {
+                                Text(pickText(lang, "不再顯示", "Dismiss", "閉じる", "닫기", "不再显示"))
+                            }
+                        }
                         Button(onClick = onNavigateToModels) {
                             Text(strings.quickStartGoSettings)
                         }
@@ -241,7 +251,7 @@ fun TranscribeTab(
             }
         }
 
-        // 3. Compact 3-Mode Switcher
+        // 3. Compact 3-Mode Switcher + No-History Toggle
         val modeLabels = listOf(strings.modeLiveShort, strings.modeMicShort, strings.modeMediaShort)
         SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
             InputMode.entries.forEachIndexed { index, mode ->
@@ -260,6 +270,43 @@ fun TranscribeTab(
                 )
             }
         }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FilterChip(
+                selected = state.noHistoryMode,
+                onClick = { onToggleNoHistoryMode(!state.noHistoryMode) },
+                label = {
+                    Text(
+                        if (state.noHistoryMode) {
+                            pickText(lang, "無紀錄翻譯：已開啟", "No-History: ON", "履歴なし: ON", "기록 안 함: ON", "无记录翻译：已开启")
+                        } else {
+                            pickText(lang, "無紀錄翻譯", "No-History", "履歴なし", "기록 안 함", "无记录翻译")
+                        },
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+            )
+            Spacer(modifier = Modifier.weight(1f))
+            if (state.onboardingDismissed && state.activeLoadedVariant != null) {
+                TextButton(onClick = onReopenOnboarding) {
+                    Text(
+                        pickText(lang, "新手指引", "Guide", "ガイド", "가이드", "新手指引"),
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+            }
+            if (state.activeInputMode != InputMode.SYSTEM_AUDIO && (state.currentTranscript.isNotBlank() || state.currentTranslation.isNotBlank())) {
+                TextButton(onClick = onClearLiveDisplayOnly) {
+                    Text(
+                        pickText(lang, "清空畫面", "Clear Screen", "画面消去", "화면 지우기", "清空画面"),
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+            }
+        }
 
         // 4. Focused Mode Workspace
         when (state.activeInputMode) {
@@ -272,6 +319,7 @@ fun TranscribeTab(
                     onStartOrStop = onStartOrStopLiveSubtitles,
                     onRequestOverlayPermission = onRequestOverlayPermission,
                     onNavigateToModels = onNavigateToModels,
+                    onClearLiveDisplayOnly = onClearLiveDisplayOnly,
                     onCopy = onCopy,
                     onShare = onShare
                 )
@@ -391,9 +439,11 @@ private fun LiveSubtitleWorkspace(
     onStartOrStop: () -> Unit,
     onRequestOverlayPermission: () -> Unit,
     onNavigateToModels: () -> Unit,
+    onClearLiveDisplayOnly: () -> Unit,
     onCopy: (String, String) -> Unit,
     onShare: (String) -> Unit
 ) {
+    val lang = LocalUiLanguage.current
     val strings = LocalStrings.current
     val live = state.liveOverlayState
     val modelReady = state.activeLoadedVariant != null
@@ -562,29 +612,37 @@ private fun LiveSubtitleWorkspace(
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    if (live.recentLines.isNotEmpty()) {
-                        Row {
-                            IconButton(
-                                onClick = {
-                                    val text = live.recentLines.reversed().joinToString("\n\n") {
-                                        "${it.translatedText}\n${it.originalText}".trim()
-                                    }
-                                    onCopy(strings.liveSubtitlesLabel, text)
-                                },
-                                modifier = Modifier.size(30.dp)
-                            ) {
-                                Icon(Icons.Rounded.ContentCopy, contentDescription = strings.copy, modifier = Modifier.size(16.dp))
+                    if (live.recentLines.isNotEmpty() || live.interimOriginal.isNotBlank()) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(onClick = onClearLiveDisplayOnly) {
+                                Text(
+                                    pickText(lang, "清空畫面", "Clear", "消去", "지우기", "清空画面"),
+                                    style = MaterialTheme.typography.labelSmall
+                                )
                             }
-                            IconButton(
-                                onClick = {
-                                    val text = live.recentLines.reversed().joinToString("\n\n") {
-                                        "${it.translatedText}\n${it.originalText}".trim()
-                                    }
-                                    onShare(text)
-                                },
-                                modifier = Modifier.size(30.dp)
-                            ) {
-                                Icon(Icons.Rounded.Share, contentDescription = strings.share, modifier = Modifier.size(16.dp))
+                            if (live.recentLines.isNotEmpty()) {
+                                IconButton(
+                                    onClick = {
+                                        val text = live.recentLines.reversed().joinToString("\n\n") {
+                                            "${it.translatedText}\n${it.originalText}".trim()
+                                        }
+                                        onCopy(strings.liveSubtitlesLabel, text)
+                                    },
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(Icons.Rounded.ContentCopy, contentDescription = strings.copy, modifier = Modifier.size(16.dp))
+                                }
+                                IconButton(
+                                    onClick = {
+                                        val text = live.recentLines.reversed().joinToString("\n\n") {
+                                            "${it.translatedText}\n${it.originalText}".trim()
+                                        }
+                                        onShare(text)
+                                    },
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Share, contentDescription = strings.share, modifier = Modifier.size(16.dp))
+                                }
                             }
                         }
                     }

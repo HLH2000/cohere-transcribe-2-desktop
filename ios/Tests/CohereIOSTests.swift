@@ -392,4 +392,114 @@ final class CohereIOSTests: XCTestCase {
             }
         }
     }
+
+    @MainActor
+    func testV3FeaturesAndClearSemantics() {
+        XCTAssertEqual(IOSMarianModelPack.allCases.count, 6)
+
+        let suiteName = "com.cohere.transcribe.tests.v3.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            XCTFail("Failed to allocate isolated UserDefaults suite")
+            return
+        }
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let prefs = IOSPreferences(defaults: defaults)
+        XCTAssertFalse(prefs.noHistoryMode)
+        XCTAssertFalse(prefs.onboardingDismissed)
+        let vad = prefs.currentVadConfig()
+        XCTAssertEqual(vad.interimIntervalMs, 650)
+        XCTAssertEqual(vad.minInterimMs, 500)
+
+        let hub = IOSEngineHub()
+        let priorNoHistory = hub.prefs.noHistoryMode
+        let priorHistory = hub.historyItems
+        defer {
+            hub.prefs.noHistoryMode = priorNoHistory
+            hub.historyItems = priorHistory
+            hub.historyRepo.saveAll(priorHistory)
+        }
+
+        hub.clearAllHistoryIncludingLive()
+        XCTAssertTrue(hub.historyItems.isEmpty)
+
+        // Verify noHistoryMode skips saving history while updating latency stats
+        hub.prefs.noHistoryMode = true
+        let sampleMeasurement = LatencyMeasurement(
+            inputMode: .microphone,
+            sourceLabel: "UnitTest",
+            audioDurationSec: 1.0,
+            captureOrDecodeLatencyMs: 0,
+            featureLatencyMs: 1,
+            encoderLatencyMs: 2,
+            firstTokenLatencyMs: 3,
+            asrLatencyMs: 4,
+            translateLatencyMs: 5,
+            totalLatencyMs: 10,
+            rtf: 0.1,
+            chunkCount: 1,
+            tokenCount: 4
+        )
+        let micItem = IOSHistoryItem(
+            sourceLangCode: "en",
+            targetLangCode: "zh-TW",
+            transcriptText: "hello",
+            translatedText: "你好",
+            audioDurationSec: 1.0,
+            inferenceTimeMs: 4,
+            rtf: 0.1,
+            backendLabel: "MarianMT",
+            inputModeId: InputMode.microphone.rawValue,
+            sourceLabel: "mic",
+            decodeLatencyMs: 0,
+            firstTokenLatencyMs: 3,
+            translateLatencyMs: 5,
+            totalLatencyMs: 10
+        )
+        hub.appendHistoryAndRecordStats(micItem, measurement: sampleMeasurement)
+        XCTAssertTrue(hub.historyItems.isEmpty)
+        XCTAssertNotNil(hub.statsByMode[.microphone]?.latest)
+
+        // Verify clearLiveDisplayOnly keeps saved history intact
+        hub.prefs.noHistoryMode = false
+        let sysItem = IOSHistoryItem(
+            sourceLangCode: "en",
+            targetLangCode: "zh-TW",
+            transcriptText: "video",
+            translatedText: "影片",
+            audioDurationSec: 1.0,
+            inferenceTimeMs: 4,
+            rtf: 0.1,
+            backendLabel: "MarianMT",
+            inputModeId: InputMode.systemAudio.rawValue,
+            sourceLabel: "sys",
+            decodeLatencyMs: 0,
+            firstTokenLatencyMs: 3,
+            translateLatencyMs: 5,
+            totalLatencyMs: 10
+        )
+        hub.appendHistoryAndRecordStats(micItem, measurement: sampleMeasurement)
+        hub.appendHistoryAndRecordStats(sysItem, measurement: sampleMeasurement)
+        XCTAssertEqual(hub.historyItems.count, 2)
+
+        hub.liveState.latestOriginal = "live text"
+        hub.mediaResultOriginal = "media text"
+        hub.clearLiveDisplayOnly()
+        XCTAssertTrue(hub.liveState.latestOriginal.isEmpty)
+        XCTAssertTrue(hub.mediaResultOriginal.isEmpty)
+        XCTAssertEqual(hub.historyItems.count, 2)
+
+        // Verify clearHistory(forMode:) deletes only matching category
+        hub.clearHistory(forMode: .microphone)
+        XCTAssertEqual(hub.historyItems.count, 1)
+        XCTAssertEqual(hub.historyItems.first?.inputModeId, InputMode.systemAudio.rawValue)
+
+        // Verify clearAllHistoryIncludingLive clears both history and live/media display
+        hub.liveState.latestOriginal = "live again"
+        hub.mediaResultTranslated = "media again"
+        hub.clearAllHistoryIncludingLive()
+        XCTAssertTrue(hub.historyItems.isEmpty)
+        XCTAssertTrue(hub.liveState.latestOriginal.isEmpty)
+        XCTAssertTrue(hub.mediaResultTranslated.isEmpty)
+    }
 }

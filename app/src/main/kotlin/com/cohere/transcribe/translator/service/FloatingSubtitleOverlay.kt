@@ -52,6 +52,7 @@ class FloatingSubtitleOverlay(
     private var layoutParams: WindowManager.LayoutParams? = null
     private var vadDotView: View? = null
     private var statusView: TextView? = null
+    private var noHistoryTagView: TextView? = null
     private var langTagView: TextView? = null
     private var sourceTagView: TextView? = null
     private var fontSizeButton: TextView? = null
@@ -64,6 +65,7 @@ class FloatingSubtitleOverlay(
     private var showOriginal = initialShowOriginal
     private var fontSizeSp = initialFontSizeSp.coerceIn(15f, 21f)
     private var attached = false
+    private var lastWidthPx = 0
 
     private val dimHeaderRunnable = Runnable {
         headerView?.animate()?.alpha(0.50f)?.setDuration(280L)?.start()
@@ -74,6 +76,7 @@ class FloatingSubtitleOverlay(
             if (attached) return@runOnMain
             val dm = context.resources.displayMetrics
             val maxWidth = (dm.widthPixels * 0.92f).roundToInt()
+            lastWidthPx = maxWidth
             val lp = WindowManager.LayoutParams(
                 maxWidth,
                 WindowManager.LayoutParams.WRAP_CONTENT,
@@ -107,6 +110,15 @@ class FloatingSubtitleOverlay(
     fun update(state: LiveOverlayState) {
         runOnMain {
             if (!attached) return@runOnMain
+            val dm = context.resources.displayMetrics
+            val desiredWidth = (dm.widthPixels * 0.92f).roundToInt()
+            val root = rootView
+            val lp = layoutParams
+            if (root != null && lp != null && desiredWidth != lastWidthPx) {
+                lastWidthPx = desiredWidth
+                lp.width = desiredWidth
+                runCatching { windowManager.updateViewLayout(root, lp) }
+            }
             val strings = stringsProvider()
 
             // VAD dot: amber paused, emerald speaking, muted slate idle
@@ -128,6 +140,8 @@ class FloatingSubtitleOverlay(
             if (isDownloadingNotice) {
                 wakeHeader()
             }
+
+            noHistoryTagView?.visibility = if (state.noHistoryMode) View.VISIBLE else View.GONE
 
             val stickyCode = state.stickyAutoLangCode.uppercase()
             langTagView?.apply {
@@ -259,7 +273,9 @@ class FloatingSubtitleOverlay(
                 setStroke(dp(1), Color.parseColor("#38FFFFFF"))
             }
             setPadding(dp(14), dp(8), dp(14), dp(11))
-            elevation = dp(6).toFloat()
+            elevation = 0f
+            outlineProvider = null
+            clipToOutline = false
         }
 
         // Ultra-minimal micro-header
@@ -303,6 +319,26 @@ class FloatingSubtitleOverlay(
         langTagView = langTv
         header.addView(
             langTv,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                leftMargin = dp(6)
+            }
+        )
+
+        val noHistTv = TextView(context).apply {
+            text = "無紀錄"
+            setTextColor(Color.parseColor("#FDE68A"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
+            setTypeface(null, Typeface.BOLD)
+            setPadding(dp(5), dp(1), dp(5), dp(1))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#33F59E0B"))
+                cornerRadius = dp(5).toFloat()
+            }
+            visibility = View.GONE
+        }
+        noHistoryTagView = noHistTv
+        header.addView(
+            noHistTv,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                 leftMargin = dp(6)
             }

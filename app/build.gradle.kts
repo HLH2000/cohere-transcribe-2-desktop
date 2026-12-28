@@ -12,8 +12,8 @@ android {
         applicationId = "com.cohere.transcribe.translator"
         minSdk = 28
         targetSdk = 35
-        versionCode = 12
-        versionName = "1.10.0"
+        versionCode = 13
+        versionName = "3.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

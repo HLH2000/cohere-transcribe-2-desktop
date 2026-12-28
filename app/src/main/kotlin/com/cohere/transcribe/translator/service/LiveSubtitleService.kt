@@ -222,6 +222,7 @@ class LiveSubtitleService : Service() {
                 isRunning = true,
                 isPaused = false,
                 captureSource = LiveCaptureSource.SYSTEM_PLAYBACK,
+                noHistoryMode = hub.prefs.noHistoryMode,
                 statusText = strings.statusStartingSystem
             )
         }
@@ -258,6 +259,7 @@ class LiveSubtitleService : Service() {
                 isRunning = true,
                 isPaused = false,
                 captureSource = LiveCaptureSource.MICROPHONE,
+                noHistoryMode = hub.prefs.noHistoryMode,
                 statusText = strings.statusStartingMic
             )
         }

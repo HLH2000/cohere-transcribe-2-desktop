@@ -24,7 +24,9 @@ import com.cohere.transcribe.desktop.gpu.DetectedGpuAdapter
 import com.cohere.transcribe.desktop.gpu.GpuVendor
 import com.cohere.transcribe.desktop.gpu.SystemCudaRuntimeInfo
 import com.cohere.transcribe.desktop.model.DesktopExecutionProvider
+import com.cohere.transcribe.desktop.model.DesktopGuideEngineId
 import com.cohere.transcribe.desktop.model.DesktopModelDownloadManager
+import com.cohere.transcribe.desktop.model.DesktopModelGuideCatalog
 import com.cohere.transcribe.desktop.model.DesktopModelVariant
 import com.cohere.transcribe.desktop.model.InputMode
 import com.cohere.transcribe.desktop.model.LatencyMeasurement
@@ -80,6 +82,7 @@ data class LiveSubtitleLine(
 data class LiveOverlayState(
     val isRunning: Boolean = false,
     val isPaused: Boolean = false,
+    val noHistoryMode: Boolean = false,
     val captureSource: LiveCaptureSource = LiveCaptureSource.SYSTEM_PLAYBACK,
     val vadBackendName: String = "Silero VAD v5",
     val audioBackendName: String = "",
@@ -98,6 +101,30 @@ data class LiveOverlayState(
     val statusText: String = "待命中",
     val errorMessage: String? = null,
     val recentLines: List<LiveSubtitleLine> = emptyList()
+)
+
+enum class DesktopBenchmarkStatus {
+    MEASURED,
+    NOT_INSTALLED,
+    FAILED
+}
+
+data class DesktopBenchmarkEntry(
+    val engineId: DesktopGuideEngineId,
+    val engineName: String,
+    val status: DesktopBenchmarkStatus,
+    val avgLatencyMs: Long = 0L,
+    val charsPerSec: Double = 0.0,
+    val sampleTranslation: String = "",
+    val note: String = ""
+)
+
+data class DesktopBenchmarkReport(
+    val targetLanguage: TargetLanguage,
+    val entries: List<DesktopBenchmarkEntry>,
+    val recommendedEngineId: DesktopGuideEngineId?,
+    val recommendationReason: String,
+    val timestampMs: Long = System.currentTimeMillis()
 )
 
 data class DesktopMemorySnapshot(
@@ -180,7 +207,24 @@ class DesktopEngineHub(
     val marianTranslator
         get() = translationRouter.marianTranslator
 
-    private val _liveOverlayState = MutableStateFlow(LiveOverlayState(captureSource = prefs.liveCaptureSource))
+    private val _noHistoryMode = MutableStateFlow(prefs.noHistoryMode)
+    val noHistoryMode: StateFlow<Boolean> = _noHistoryMode.asStateFlow()
+
+    private val _clearLiveSignal = MutableStateFlow(0L)
+    val clearLiveSignal: StateFlow<Long> = _clearLiveSignal.asStateFlow()
+
+    private val _benchmarkReport = MutableStateFlow<DesktopBenchmarkReport?>(null)
+    val benchmarkReport: StateFlow<DesktopBenchmarkReport?> = _benchmarkReport.asStateFlow()
+
+    private val _isBenchmarkRunning = MutableStateFlow(false)
+    val isBenchmarkRunning: StateFlow<Boolean> = _isBenchmarkRunning.asStateFlow()
+
+    private val _liveOverlayState = MutableStateFlow(
+        LiveOverlayState(
+            noHistoryMode = prefs.noHistoryMode,
+            captureSource = prefs.liveCaptureSource
+        )
+    )
     val liveOverlayState: StateFlow<LiveOverlayState> = _liveOverlayState.asStateFlow()
 
     private val _history = MutableStateFlow<List<DesktopHistoryItem>>(emptyList())
@@ -424,13 +468,20 @@ class DesktopEngineHub(
         _mediaFileStats.value = mediaStats
     }
 
+    fun setNoHistoryMode(enabled: Boolean) {
+        prefs.noHistoryMode = enabled
+        _noHistoryMode.value = enabled
+        _liveOverlayState.update { it.copy(noHistoryMode = enabled) }
+    }
+
     fun appendHistoryAndRecordStats(item: DesktopHistoryItem, measurement: LatencyMeasurement) {
-        _history.update { listOf(item) + it }
         when (measurement.inputMode) {
             InputMode.SYSTEM_AUDIO -> _systemAudioStats.update { it.record(measurement) }
             InputMode.MICROPHONE -> _micStats.update { it.record(measurement) }
             InputMode.MEDIA_FILE -> _mediaFileStats.update { it.record(measurement) }
         }
+        if (prefs.noHistoryMode) return
+        _history.update { listOf(item) + it }
         bgIoScope.launch {
             historySaveMutex.withLock {
                 historyRepo.saveAll(_history.value)
@@ -445,11 +496,24 @@ class DesktopEngineHub(
         }
     }
 
-    fun clearHistory() {
+    fun clearHistoryByCategory(mode: InputMode) {
+        _history.update { list -> list.filterNot { it.inputModeId == mode.id } }
+        bgIoScope.launch {
+            historySaveMutex.withLock { historyRepo.saveAll(_history.value) }
+        }
+    }
+
+    fun clearHistoryAllIncludingLive() {
         _history.value = emptyList()
+        clearLiveDisplayOnly()
+        _clearLiveSignal.update { it + 1L }
         bgIoScope.launch {
             historySaveMutex.withLock { historyRepo.saveAll(emptyList()) }
         }
+    }
+
+    fun clearHistory() {
+        clearHistoryAllIncludingLive()
     }
 
     fun resetLatencyStats() {
@@ -470,7 +534,7 @@ class DesktopEngineHub(
         return com.cohere.transcribe.core.AppStrings.forLanguage(_uiLanguage.value.resolve())
     }
 
-    fun clearLiveRecentLines() {
+    fun clearLiveDisplayOnly() {
         _liveOverlayState.update {
             it.copy(
                 recentLines = emptyList(),
@@ -480,6 +544,10 @@ class DesktopEngineHub(
                 interimTranslated = ""
             )
         }
+    }
+
+    fun clearLiveRecentLines() {
+        clearLiveDisplayOnly()
     }
 
     fun updateLiveOverlayState(transform: (LiveOverlayState) -> LiveOverlayState) {
@@ -500,8 +568,8 @@ class DesktopEngineHub(
             softSplitMs = softSplit,
             hardSplitMs = hardSplit,
             preRollMs = 192,
-            interimIntervalMs = 750,
-            minInterimMs = 600,
+            interimIntervalMs = 650,
+            minInterimMs = 500,
             enableInterim = prefs.liveInterimEnabled,
             enableStrictVadFilter = prefs.enableStrictVadFilter
         )
@@ -1076,6 +1144,393 @@ class DesktopEngineHub(
             translationError = txError,
             detectedConfidence = detectedConf
         )
+    }
+
+    /**
+     * Runs a real on-device steady-state translation benchmark across all installed/available engines,
+     * unloads temporary benchmark engines afterward, and recommends the best engine for this machine.
+     */
+    suspend fun runTranslationBenchmark(
+        targetLanguage: TargetLanguage = prefs.targetLanguage,
+        includeOnline: Boolean = true
+    ): DesktopBenchmarkReport = withContext(Dispatchers.IO) {
+        _isBenchmarkRunning.value = true
+        val lang = _uiLanguage.value.resolve()
+        val activeBackend = prefs.translatorBackend
+        val activeCt2Mode = prefs.ct2PreferredMode
+        val activeGgufVariant = prefs.selectedGgufModelVariant
+        val threads = prefs.numThreads
+        val convertTw = prefs.convertChineseToTraditional
+        val useGpu = prefs.ggufUseGpu
+        val entries = ArrayList<DesktopBenchmarkEntry>()
+
+        val warmupSrc: CohereLanguage
+        val warmupText: String
+        val samples: List<Pair<CohereLanguage, String>>
+        if (targetLanguage == TargetLanguage.EN) {
+            warmupSrc = CohereLanguage.ZH
+            warmupText = "你好。"
+            samples = listOf(
+                CohereLanguage.ZH to "今天我們來測試離線即時雙語字幕的翻譯速度與準確度。",
+                CohereLanguage.JA to "このソフトウェアは無料で高速なリアルタイム字幕を提供します。"
+            )
+        } else {
+            warmupSrc = CohereLanguage.EN
+            warmupText = "Hello."
+            samples = listOf(
+                CohereLanguage.EN to "Today we are testing real-time offline subtitle translation speed and quality.",
+                CohereLanguage.JA to "このソフトウェアは無料で高速なリアルタイム字幕を提供します。"
+            )
+        }
+
+        suspend fun measureEngine(
+            id: DesktopGuideEngineId,
+            block: suspend (CohereLanguage, String) -> TranslationOutput,
+            cleanup: suspend () -> Unit = {}
+        ): DesktopBenchmarkEntry {
+            val guide = DesktopModelGuideCatalog.engineGuide(id, lang)
+            return try {
+                runCatching { block(warmupSrc, warmupText) }
+                var totalMs = 0L
+                var totalChars = 0
+                var lastSample = ""
+                for ((src, text) in samples) {
+                    val t0 = System.nanoTime()
+                    val out = block(src, text)
+                    val elapsedMs = max(1L, (System.nanoTime() - t0) / 1_000_000L)
+                    totalMs += elapsedMs
+                    totalChars += out.translatedText.length.coerceAtLeast(1)
+                    if (lastSample.isBlank()) lastSample = out.translatedText
+                }
+                val avgMs = (totalMs / samples.size).coerceAtLeast(1L)
+                val charsPerSec = totalChars / (totalMs.coerceAtLeast(1L) / 1000.0)
+                DesktopBenchmarkEntry(
+                    engineId = id,
+                    engineName = guide.title,
+                    status = DesktopBenchmarkStatus.MEASURED,
+                    avgLatencyMs = avgMs,
+                    charsPerSec = charsPerSec,
+                    sampleTranslation = lastSample,
+                    note = when {
+                        avgMs < 120L -> pickText(lang, "極速 (<120ms)", "Ultra Fast", "超高速", "초고속", "极速 (<120ms)")
+                        avgMs < 350L -> pickText(lang, "流暢 (120–350ms)", "Smooth", "快適", "쾌적", "流畅 (120–350ms)")
+                        else -> pickText(lang, "偏慢 (>350ms)", "Heavy", "やや遅い", "다소 느림", "偏慢 (>350ms)")
+                    }
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                DesktopBenchmarkEntry(
+                    engineId = id,
+                    engineName = guide.title,
+                    status = DesktopBenchmarkStatus.FAILED,
+                    note = e.message?.take(80).orEmpty()
+                )
+            } finally {
+                runCatching { cleanup() }
+            }
+        }
+
+        try {
+            // 1. OPUS-MT (CTranslate2)
+            val opusGuide = DesktopModelGuideCatalog.engineGuide(DesktopGuideEngineId.OPUS_MT_CT2, lang)
+            val opusReady = ctranslate2.installedPacks.value.any { !it.isMultilingual }
+            if (!opusReady) {
+                entries.add(
+                    DesktopBenchmarkEntry(
+                        engineId = DesktopGuideEngineId.OPUS_MT_CT2,
+                        engineName = opusGuide.title,
+                        status = DesktopBenchmarkStatus.NOT_INSTALLED,
+                        note = pickText(lang, "請點擊「一鍵全裝 16 組 OPUS-MT 語言包」", "Install the 16-pack OPUS-MT bundle first", "16パック一括導入を実行してください", "OPUS-MT 16개 일괄 설치 필요", "请点击「一键全装 16 组 OPUS-MT」")
+                    )
+                )
+            } else {
+                val keepCt2 = activeBackend == DesktopTranslatorBackend.CTRANSLATE2
+                entries.add(
+                    measureEngine(
+                        id = DesktopGuideEngineId.OPUS_MT_CT2,
+                        block = { src, text ->
+                            ctranslate2.translate(
+                                text = text,
+                                sourceLanguage = src,
+                                targetLanguage = targetLanguage,
+                                preferredMode = "opus_mt",
+                                convertChineseToTraditional = convertTw,
+                                isInterim = false,
+                                numThreads = threads
+                            )
+                        },
+                        cleanup = { if (!keepCt2) ctranslate2.unload() }
+                    )
+                )
+            }
+
+            // 2. M2M100-418M (CTranslate2)
+            val m2mGuide = DesktopModelGuideCatalog.engineGuide(DesktopGuideEngineId.M2M100_CT2, lang)
+            val m2mReady = Ct2ModelPack.M2M100_418M in ctranslate2.installedPacks.value
+            if (!m2mReady) {
+                entries.add(
+                    DesktopBenchmarkEntry(
+                        engineId = DesktopGuideEngineId.M2M100_CT2,
+                        engineName = m2mGuide.title,
+                        status = DesktopBenchmarkStatus.NOT_INSTALLED,
+                        note = pickText(lang, "尚未下載 M2M100-418M (CT2)", "Download M2M100-418M (CT2)", "M2M100-418M 未導入", "M2M100-418M 미설치", "尚未下载 M2M100-418M (CT2)")
+                    )
+                )
+            } else {
+                val keepCt2 = activeBackend == DesktopTranslatorBackend.CTRANSLATE2 && activeCt2Mode == "m2m100"
+                entries.add(
+                    measureEngine(
+                        id = DesktopGuideEngineId.M2M100_CT2,
+                        block = { src, text ->
+                            ctranslate2.translate(
+                                text = text,
+                                sourceLanguage = src,
+                                targetLanguage = targetLanguage,
+                                preferredMode = "m2m100",
+                                convertChineseToTraditional = convertTw,
+                                isInterim = false,
+                                numThreads = threads
+                            )
+                        },
+                        cleanup = { if (!keepCt2) ctranslate2.unload() }
+                    )
+                )
+            }
+
+            // 3. MarianMT (INT8 ONNX)
+            val marianGuide = DesktopModelGuideCatalog.engineGuide(DesktopGuideEngineId.MARIAN_ONNX, lang)
+            if (!marianTranslator.hasAnyInstalledPack) {
+                entries.add(
+                    DesktopBenchmarkEntry(
+                        engineId = DesktopGuideEngineId.MARIAN_ONNX,
+                        engineName = marianGuide.title,
+                        status = DesktopBenchmarkStatus.NOT_INSTALLED,
+                        note = pickText(lang, "尚未安裝 MarianMT 語言包", "Install MarianMT packs first", "MarianMT 未導入", "MarianMT 미설치", "尚未安装 MarianMT 语言包")
+                    )
+                )
+            } else {
+                val keepMarian = activeBackend == DesktopTranslatorBackend.MARIAN_MT
+                entries.add(
+                    measureEngine(
+                        id = DesktopGuideEngineId.MARIAN_ONNX,
+                        block = { src, text ->
+                            marianTranslator.translate(
+                                text = text,
+                                sourceLanguage = src,
+                                targetLanguage = targetLanguage,
+                                convertChineseToTraditional = convertTw,
+                                isInterim = false,
+                                numThreads = threads
+                            )
+                        },
+                        cleanup = { if (!keepMarian) marianTranslator.unload() }
+                    )
+                )
+            }
+
+            // 4. NLLB-200 / M2M100 (ONNX)
+            val onnxGuide = DesktopModelGuideCatalog.engineGuide(DesktopGuideEngineId.NLLB_M2M_ONNX, lang)
+            val downloadedOnnx = LocalTranslationModelVariant.entries.firstOrNull {
+                it.isDownloaded(customDirOverride = prefs.customTranslationModelDir)
+            }
+            if (downloadedOnnx == null) {
+                entries.add(
+                    DesktopBenchmarkEntry(
+                        engineId = DesktopGuideEngineId.NLLB_M2M_ONNX,
+                        engineName = onnxGuide.title,
+                        status = DesktopBenchmarkStatus.NOT_INSTALLED,
+                        note = pickText(lang, "尚未下載 NLLB-200 / M2M100 ONNX", "Download NLLB-200 / M2M100 ONNX", "NLLB / M2M100 ONNX 未導入", "NLLB / M2M100 ONNX 미설치", "尚未下载 NLLB-200 / M2M100 ONNX")
+                    )
+                )
+            } else {
+                val keepOnnx = activeBackend == DesktopTranslatorBackend.LOCAL_ONNX
+                entries.add(
+                    measureEngine(
+                        id = DesktopGuideEngineId.NLLB_M2M_ONNX,
+                        block = { src, text ->
+                            if (!translationRouter.localOnnx.isLoaded) {
+                                val loadRes = translationRouter.localOnnx.loadModel(
+                                    variant = downloadedOnnx,
+                                    numThreads = threads,
+                                    customDirOverride = prefs.customTranslationModelDir
+                                )
+                                loadRes.getOrThrow()
+                            }
+                            translationRouter.localOnnx.translate(
+                                text = text,
+                                sourceLanguage = src,
+                                targetLanguage = targetLanguage,
+                                convertChineseToTraditional = convertTw,
+                                isInterim = false
+                            )
+                        },
+                        cleanup = { if (!keepOnnx) translationRouter.localOnnx.unloadModel() }
+                    )
+                )
+            }
+
+            // 5. Hy-MT3 1.8B (GGUF)
+            val hyGuide = DesktopModelGuideCatalog.engineGuide(DesktopGuideEngineId.HY_MT3_GGUF, lang)
+            val downloadedHy = EmbeddedGgufModelVariant.hyMt3BuiltIn.firstOrNull { it.isDownloaded() }
+            if (downloadedHy == null) {
+                entries.add(
+                    DesktopBenchmarkEntry(
+                        engineId = DesktopGuideEngineId.HY_MT3_GGUF,
+                        engineName = hyGuide.title,
+                        status = DesktopBenchmarkStatus.NOT_INSTALLED,
+                        note = pickText(lang, "尚未下載 Hy-MT3 1.8B GGUF", "Download Hy-MT3 1.8B GGUF", "Hy-MT3 1.8B 未導入", "Hy-MT3 1.8B 미설치", "尚未下载 Hy-MT3 1.8B GGUF")
+                    )
+                )
+            } else {
+                val keepHy = activeBackend == DesktopTranslatorBackend.EMBEDDED_GGUF && activeGgufVariant == downloadedHy
+                entries.add(
+                    measureEngine(
+                        id = DesktopGuideEngineId.HY_MT3_GGUF,
+                        block = { src, text ->
+                            embeddedGguf.translate(
+                                text = text,
+                                sourceLanguage = src,
+                                targetLanguage = targetLanguage,
+                                variant = downloadedHy,
+                                useGpu = useGpu,
+                                numThreads = threads,
+                                convertChineseToTraditional = convertTw,
+                                isInterim = false
+                            )
+                        },
+                        cleanup = { if (!keepHy) embeddedGguf.unload() }
+                    )
+                )
+            }
+
+            // 6. TranslateGemma 4B (GGUF)
+            val gemmaGuide = DesktopModelGuideCatalog.engineGuide(DesktopGuideEngineId.TRANSLATEGEMMA_GGUF, lang)
+            val gemmaVariant = EmbeddedGgufModelVariant.TRANSLATEGEMMA_4B_Q4_K_M
+            if (!gemmaVariant.isDownloaded()) {
+                entries.add(
+                    DesktopBenchmarkEntry(
+                        engineId = DesktopGuideEngineId.TRANSLATEGEMMA_GGUF,
+                        engineName = gemmaGuide.title,
+                        status = DesktopBenchmarkStatus.NOT_INSTALLED,
+                        note = pickText(lang, "尚未下載 TranslateGemma 4B GGUF", "Download TranslateGemma 4B GGUF", "TranslateGemma 4B 未導入", "TranslateGemma 4B 미설치", "尚未下载 TranslateGemma 4B GGUF")
+                    )
+                )
+            } else {
+                val keepGemma = activeBackend == DesktopTranslatorBackend.EMBEDDED_GGUF && activeGgufVariant == gemmaVariant
+                entries.add(
+                    measureEngine(
+                        id = DesktopGuideEngineId.TRANSLATEGEMMA_GGUF,
+                        block = { src, text ->
+                            embeddedGguf.translate(
+                                text = text,
+                                sourceLanguage = src,
+                                targetLanguage = targetLanguage,
+                                variant = gemmaVariant,
+                                useGpu = useGpu,
+                                numThreads = threads,
+                                convertChineseToTraditional = convertTw,
+                                isInterim = false
+                            )
+                        },
+                        cleanup = { if (!keepGemma) embeddedGguf.unload() }
+                    )
+                )
+            }
+
+            // 7. Google Online Direct
+            if (includeOnline) {
+                entries.add(
+                    measureEngine(
+                        id = DesktopGuideEngineId.GOOGLE_DIRECT,
+                        block = { src, text ->
+                            translationRouter.googleDirect.translate(
+                                text = text,
+                                sourceCodeHint = src.code,
+                                targetLanguage = targetLanguage,
+                                isInterim = false
+                            )
+                        }
+                    )
+                )
+            }
+
+            // Pick best recommendation (favor measured offline < 250ms, then fastest measured)
+            val measured = entries.filter { it.status == DesktopBenchmarkStatus.MEASURED }
+            val fastOffline = measured
+                .filter { it.engineId != DesktopGuideEngineId.GOOGLE_DIRECT && it.avgLatencyMs <= 250L }
+                .minByOrNull { it.avgLatencyMs }
+            val best = fastOffline ?: measured.minByOrNull { it.avgLatencyMs } ?: entries.firstOrNull {
+                it.engineId == DesktopGuideEngineId.OPUS_MT_CT2
+            }
+            val reason = when {
+                fastOffline != null -> pickText(
+                    lang,
+                    "實測推薦：${fastOffline.engineName}（平均 ${fastOffline.avgLatencyMs} ms，極速離線且穩定）",
+                    "Recommended: ${fastOffline.engineName} (${fastOffline.avgLatencyMs} ms avg, fast offline)",
+                    "推奨：${fastOffline.engineName}（平均 ${fastOffline.avgLatencyMs} ms・高速オフライン）",
+                    "추천: ${fastOffline.engineName} (평균 ${fastOffline.avgLatencyMs} ms, 빠른 오프라인)",
+                    "实测推荐：${fastOffline.engineName}（平均 ${fastOffline.avgLatencyMs} ms，极速离线且稳定）"
+                )
+                best != null && best.status == DesktopBenchmarkStatus.MEASURED -> pickText(
+                    lang,
+                    "實測最快：${best.engineName}（平均 ${best.avgLatencyMs} ms）；若希望免網路極速字幕，建議一鍵全裝 OPUS-MT 全套語言包。",
+                    "Fastest measured: ${best.engineName} (${best.avgLatencyMs} ms). Install the OPUS-MT 16-pack bundle for fastest offline subtitles.",
+                    "最速実測：${best.engineName}（平均 ${best.avgLatencyMs} ms）。オフライン最速は OPUS-MT 全パックを推奨。",
+                    "최고 속도: ${best.engineName} (평균 ${best.avgLatencyMs} ms). 오프라인은 OPUS-MT 일괄 설치를 권장합니다.",
+                    "实测最快：${best.engineName}（平均 ${best.avgLatencyMs} ms）；若需离线极速字幕，建议一键全装 OPUS-MT。"
+                )
+                else -> pickText(
+                    lang,
+                    "尚未偵測到已安裝的離線翻譯包，預設推薦點擊「一鍵全裝全部 16 組 OPUS-MT 語言包」（0 MB 顯存、即時字幕最流暢）。",
+                    "No offline packs installed yet. Recommended default: install the 16-pack OPUS-MT bundle (0 MB VRAM, lowest latency).",
+                    "オフライン翻訳パックが未導入です。既定推奨の OPUS-MT 全 16 パック導入をおすすめします。",
+                    "설치된 오프라인 팩이 없습니다. 기본 추천인 OPUS-MT 16개 일괄 설치를 권장합니다.",
+                    "尚未安装离线翻译包，默认推荐点击「一键全装全部 16 组 OPUS-MT」（0 MB 显存、实时最流畅）。"
+                )
+            }
+
+            val report = DesktopBenchmarkReport(
+                targetLanguage = targetLanguage,
+                entries = entries.sortedWith(
+                    compareBy<DesktopBenchmarkEntry> { it.status != DesktopBenchmarkStatus.MEASURED }
+                        .thenBy { if (it.status == DesktopBenchmarkStatus.MEASURED) it.avgLatencyMs else Long.MAX_VALUE }
+                ),
+                recommendedEngineId = best?.engineId,
+                recommendationReason = reason
+            )
+            _benchmarkReport.value = report
+            refreshMemorySnapshot()
+            report
+        } finally {
+            _isBenchmarkRunning.value = false
+        }
+    }
+
+    suspend fun applyBenchmarkRecommendation(engineId: DesktopGuideEngineId) {
+        when (engineId) {
+            DesktopGuideEngineId.OPUS_MT_CT2 -> {
+                prefs.ct2PreferredMode = "opus_mt"
+                selectTranslatorBackend(DesktopTranslatorBackend.CTRANSLATE2)
+            }
+            DesktopGuideEngineId.M2M100_CT2 -> {
+                prefs.ct2PreferredMode = "m2m100"
+                selectTranslatorBackend(DesktopTranslatorBackend.CTRANSLATE2)
+            }
+            DesktopGuideEngineId.MARIAN_ONNX -> selectTranslatorBackend(DesktopTranslatorBackend.MARIAN_MT)
+            DesktopGuideEngineId.NLLB_M2M_ONNX -> selectTranslatorBackend(DesktopTranslatorBackend.LOCAL_ONNX)
+            DesktopGuideEngineId.HY_MT3_GGUF -> {
+                selectGgufVariant(EmbeddedGgufModelVariant.HY_MT3_1_8B_Q4_K_M)
+                selectTranslatorBackend(DesktopTranslatorBackend.EMBEDDED_GGUF)
+            }
+            DesktopGuideEngineId.TRANSLATEGEMMA_GGUF -> {
+                selectGgufVariant(EmbeddedGgufModelVariant.TRANSLATEGEMMA_4B_Q4_K_M)
+                selectTranslatorBackend(DesktopTranslatorBackend.EMBEDDED_GGUF)
+            }
+            DesktopGuideEngineId.GOOGLE_DIRECT -> selectTranslatorBackend(DesktopTranslatorBackend.GOOGLE_DIRECT)
+            DesktopGuideEngineId.APPLE_OFFLINE -> selectTranslatorBackend(DesktopTranslatorBackend.APPLE_OFFLINE)
+            DesktopGuideEngineId.EXTERNAL_QWEN_LLM -> selectTranslatorBackend(DesktopTranslatorBackend.LOCAL_LLM)
+        }
     }
 
     override fun close() {

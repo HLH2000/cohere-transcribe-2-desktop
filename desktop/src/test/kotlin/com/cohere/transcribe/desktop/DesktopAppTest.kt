@@ -106,7 +106,7 @@ class DesktopAppTest {
             assertFalse(prefs.enableRepetitionGuard)
             assertFalse(prefs.enableTranscriptSanitizer)
             assertFalse(prefs.enableStrictVadFilter)
-            assertEquals(DesktopTranslatorBackend.EMBEDDED_GGUF, prefs.translatorBackend)
+            assertEquals(DesktopTranslatorBackend.CTRANSLATE2, prefs.translatorBackend)
 
             prefs.vadHangoverMs = 240
             prefs.enableStickyAutoLanguage = true

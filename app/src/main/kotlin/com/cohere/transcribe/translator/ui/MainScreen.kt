@@ -187,7 +187,11 @@ fun MainScreen(
                         onSpeak = viewModel::speakText,
                         onDismissError = viewModel::dismissError,
                         onOpenAppSettings = onOpenAppSettings,
-                        permissionPermanentlyDenied = permissionPermanentlyDenied
+                        permissionPermanentlyDenied = permissionPermanentlyDenied,
+                        onToggleNoHistoryMode = viewModel::setNoHistoryMode,
+                        onClearLiveDisplayOnly = viewModel::clearLiveDisplayOnly,
+                        onDismissOnboarding = { viewModel.setOnboardingDismissed(true) },
+                        onReopenOnboarding = { viewModel.setOnboardingDismissed(false) }
                     )
                     1 -> HistoryTab(
                         history = state.history,
@@ -195,6 +199,7 @@ fun MainScreen(
                         onShare = { text -> shareText(context, text, strings) },
                         onSpeak = viewModel::speakText,
                         onDeleteItem = viewModel::deleteHistoryItem,
+                        onClearCategory = viewModel::clearHistoryByCategory,
                         onClearAll = viewModel::clearHistory
                     )
                     2 -> ModelsSettingsTab(
@@ -214,6 +219,11 @@ fun MainScreen(
                         onTestQwenTranslation = viewModel::testQwenTranslation,
                         onDownloadBergamotPair = viewModel::downloadBergamotPair,
                         onDeleteBergamotPair = viewModel::deleteBergamotPair,
+                        onDownloadAllBergamotPairs = viewModel::downloadAllBergamotPairs,
+                        onCancelAllBergamotDownloads = viewModel::cancelAllBergamotDownloads,
+                        onDeleteAllBergamotPairs = viewModel::deleteAllBergamotPairs,
+                        onRunBenchmark = viewModel::runTranslationBenchmark,
+                        onApplyBenchmarkRecommendation = viewModel::applyBenchmarkRecommendation,
                         onTestBergamotTranslation = viewModel::testBergamotTranslation,
                         onTranscriptModeSelected = viewModel::setTranscriptMode,
                         onExecutionProviderSelected = viewModel::setExecutionProvider,

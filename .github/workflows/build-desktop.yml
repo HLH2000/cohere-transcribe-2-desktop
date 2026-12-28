@@ -272,8 +272,8 @@ jobs:
             Write-Error "No MSI produced"
             exit 1
           }
-          Copy-Item $msi.FullName "CohereTranscribe2-2.0.0.msi" -Force
-          Get-Item "CohereTranscribe2-Windows-x64-Portable.zip", "CohereTranscribe2-2.0.0.msi" | Format-Table Name, Length
+          Copy-Item $msi.FullName "CohereTranscribe2-3.0.0.msi" -Force
+          Get-Item "CohereTranscribe2-Windows-x64-Portable.zip", "CohereTranscribe2-3.0.0.msi" | Format-Table Name, Length
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
@@ -281,7 +281,7 @@ jobs:
           name: cohere-transcribe-windows-x64
           path: |
             CohereTranscribe2-Windows-x64-Portable.zip
-            CohereTranscribe2-2.0.0.msi
+            CohereTranscribe2-3.0.0.msi
 
   build-macos:
     name: macOS Apple Silicon (DMG)
@@ -490,7 +490,7 @@ jobs:
           path: CohereTranscribe2-macOS-arm64.dmg
 
   publish-release:
-    name: Publish GitHub Release v2.0.0
+    name: Publish GitHub Release v3.0.0
     needs: [ build-windows, build-macos ]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
@@ -505,40 +505,38 @@ jobs:
         run: |
           cd release-assets
           ls -lh
-          sha256sum CohereTranscribe2-macOS-arm64.dmg CohereTranscribe2-2.0.0.msi CohereTranscribe2-Windows-x64-Portable.zip > SHA256SUMS.txt
+          sha256sum CohereTranscribe2-macOS-arm64.dmg CohereTranscribe2-3.0.0.msi CohereTranscribe2-Windows-x64-Portable.zip > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Create or update GitHub Release v2.0.0
+      - name: Create or update GitHub Release v3.0.0
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd release-assets
-          if gh release view v2.0.0 --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload v2.0.0 \
+          if gh release view v3.0.0 --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload v3.0.0 \
               CohereTranscribe2-macOS-arm64.dmg \
-              CohereTranscribe2-2.0.0.msi \
+              CohereTranscribe2-3.0.0.msi \
               CohereTranscribe2-Windows-x64-Portable.zip \
               SHA256SUMS.txt \
               --repo "${{ github.repository }}" \
               --clobber
           else
-            gh release create v2.0.0 \
+            gh release create v3.0.0 \
               CohereTranscribe2-macOS-arm64.dmg \
-              CohereTranscribe2-2.0.0.msi \
+              CohereTranscribe2-3.0.0.msi \
               CohereTranscribe2-Windows-x64-Portable.zip \
               SHA256SUMS.txt \
               --repo "${{ github.repository }}" \
-              --title "Cohere Transcribe 2.0 Desktop v2.0.0 (Zero-Ollama GPU MT + Native CTranslate2)" \
-              --notes "Desktop v2.0.0 overhauls translation speed, GPU simplicity, memory lifecycle, and UI clarity:
+              --title "Cohere Transcribe 2.0 Desktop v3.0.0 (OPUS-MT Default + Benchmark + Full Sync)" \
+              --notes "Desktop v3.0.0 unifies all 4 platforms on v3.0.0 with major UX, engine, overlay, and speed upgrades:
 
-          - **Zero-Ollama Built-in GPU Translation (\`llama-server b13729\`)**: Bundled Vulkan backend (Windows: NVIDIA / AMD / Intel, zero CUDA Toolkit/cuDNN needed) and Metal backend (macOS Apple Silicon) with automatic CPU fallback:
-            - **Hy-MT3 1.8B** (\`Q4_K_M\` ~1.26 GiB, \`Q8_0\` ~1.78 GiB, 102 languages)
-            - **TranslateGemma 4B** (\`Q4_K_M\` ~2.32 GiB, 55 languages, exact Gemma 3 prompt format)
-            - Custom local \`.gguf\` import
-          - **Zero-Python Native C++ CTranslate2 (\`cohere-ct2-worker\`)**: Compiled with \`CTranslate2 v4.9.5\` + \`SentencePiece v0.2.0\` (0 MB VRAM):
-            - **M2M100-418M INT8** (~473 MiB, 15 languages in one pack)
-            - **16 curated OPUS-MT-tc-big / OPUS-MT** bilingual packs + English-pivot routing + custom CT2 folder import
-          - **Automatic Memory & VRAM Lifecycle Governor**: Zero eager translator loading, exclusive active translator slot, automatic idle unloading (default 3m translator / 6m ASR with transparent auto-reload), and 1-click **Release Memory** button.
-          - **Streamlined 3-Tab Settings UI**: Clean \`Core Models\`, \`Subtitles & Audio\`, and \`Advanced & Legacy\` tabs with a single **Auto GPU / CPU Only** toggle.
-          - **Assets**: \`CohereTranscribe2-2.0.0.msi\`, \`CohereTranscribe2-Windows-x64-Portable.zip\`, \`CohereTranscribe2-macOS-arm64.dmg\`, \`SHA256SUMS.txt\`."
+          - **OPUS-MT / tc-big as Default + 1-Click Mandatory Full Bundle Install**: Defaults to \`CTRANSLATE2\` (\`opus_mt\`) with 1-click install/cancel/delete-all for all 16 OPUS-MT packs (plus 6 MarianMT ONNX packs), with individual pack lists collapsed cleanly.
+          - **Restored MarianMT, NLLB-200 & M2M100 as First-Class Engines**: All 7 translation engines selectable directly in ① Speech & Translation (plus Apple Offline on macOS), alongside Hy-MT3 1.8B GGUF, TranslateGemma 4B GGUF, and Google Direct.
+          - **Model & Engine Info Cards (\`說明欄\`) + Built-in Benchmark & Recommendation**: Lists mainstream supported languages for every ASR & translation model; measures real latency (\`ms\`, \`chars/s\`) with side-by-side preview and 1-click recommended engine switch (auto-unloads temp test engines).
+          - **3-Step Beginner Onboarding Wizard & Workflow UI**: Linear workflow layout (\`① 來源與語言 → ② 控制與無紀錄 → ③ 即時雙語字幕\`), re-openable from the navigation rail.
+          - **History Clearing Semantics + Incognito Mode (\`無紀錄翻譯\`)**: Category Clear (\`依類別清除\`), local screen-only Clear (\`清空畫面\`), unified All Clear covering both Live & History tabs, and \`無紀錄翻譯\` privacy mode.
+          - **Frameless Dynamic Floating Subtitle Overlay**: Removed grey DWM/NSWindow border & shadow halo; dynamic height resizing anchored to bottom edge + clickable width-preset pill.
+          - **Subtitle Generation Speed Optimization**: Upgraded \`cohere-ct2-worker\` to v2.0.0 with 2-slot OPUS-MT LRU cache, 192-entry translation LRU cache + warm-up, tighter VAD interim cadence (\`650ms / 500ms\`), and stale interim skip.
+          - **Assets**: \`CohereTranscribe2-3.0.0.msi\`, \`CohereTranscribe2-Windows-x64-Portable.zip\`, \`CohereTranscribe2-macOS-arm64.dmg\`, \`SHA256SUMS.txt\`."
           fi

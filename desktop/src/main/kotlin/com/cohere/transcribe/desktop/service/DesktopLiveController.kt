@@ -76,10 +76,18 @@ class DesktopLiveController(
 
     fun start(source: LiveCaptureSource) {
         if (hub.engine == null && !hub.prefs.selectedModelVariant.isDownloaded(customDirOverride = hub.prefs.customModelDir)) {
+            val lang = hub.uiLanguage.value.resolve()
             hub.updateLiveOverlayState {
                 it.copy(
                     isRunning = false,
-                    errorMessage = "請先在「設定 → 核心模型」下載 Cohere Transcribe 2.0 模型"
+                    errorMessage = com.cohere.transcribe.core.pickText(
+                        lang,
+                        "請先在「設定 → ① 語音與翻譯引擎」下載 Cohere Transcribe 2.0 模型",
+                        "Please download a Cohere Transcribe 2.0 model in Settings first",
+                        "設定画面で Cohere Transcribe 2.0 モデルをダウンロードしてください",
+                        "설정에서 Cohere Transcribe 2.0 모델을 먼저 다운로드하세요",
+                        "请先在「设置 → ① 语音与翻译引擎」下载 Cohere Transcribe 2.0 模型"
+                    )
                 )
             }
             return
@@ -101,6 +109,7 @@ class DesktopLiveController(
             LiveOverlayState(
                 isRunning = true,
                 isPaused = false,
+                noHistoryMode = hub.prefs.noHistoryMode,
                 captureSource = source,
                 statusText = if (hub.engine == null) {
                     startStrings.statusSpeechLoading
@@ -114,7 +123,16 @@ class DesktopLiveController(
 
         workerJob = scope.launch(Dispatchers.Default) { runInferenceWorker() }
         translationJob = scope.launch(Dispatchers.IO) { runTranslationWorker() }
-        if (hub.prefs.translatorBackend == DesktopTranslatorBackend.MARIAN_MT) {
+        if (hub.prefs.translatorBackend == DesktopTranslatorBackend.CTRANSLATE2 && hub.ctranslate2.hasAnyInstalledPack) {
+            scope.launch(Dispatchers.IO) {
+                hub.ctranslate2.warmUp(
+                    sourceHint = hub.prefs.sourceLanguage,
+                    targetLanguage = hub.prefs.targetLanguage,
+                    preferredMode = hub.prefs.ct2PreferredMode,
+                    numThreads = hub.prefs.numThreads
+                )
+            }
+        } else if (hub.prefs.translatorBackend == DesktopTranslatorBackend.MARIAN_MT) {
             scope.launch(Dispatchers.IO) {
                 hub.marianTranslator.warmUp(hub.prefs.sourceLanguage, hub.prefs.targetLanguage, hub.prefs.numThreads)
             }
@@ -350,12 +368,15 @@ class DesktopLiveController(
         if (stopFlag.get() || isPaused.get() || !finalChannel.isEmpty) return
         val (configuredSource, effectiveSource) = resolveEffectiveSource()
         val backend = hub.prefs.translatorBackend
-        val canTranslate = hub.prefs.autoTranslate && (
-            backend == DesktopTranslatorBackend.GOOGLE_DIRECT ||
-                backend == DesktopTranslatorBackend.APPLE_OFFLINE ||
-                (backend == DesktopTranslatorBackend.CTRANSLATE2 && hub.ctranslate2.hasAnyInstalledPack) ||
-                (backend == DesktopTranslatorBackend.MARIAN_MT && hub.marianTranslator.hasAnyInstalledPack)
-            )
+        val canTranslate = hub.prefs.autoTranslate &&
+            !stopFlag.get() &&
+            !isPaused.get() &&
+            finalChannel.isEmpty && (
+                backend == DesktopTranslatorBackend.GOOGLE_DIRECT ||
+                    backend == DesktopTranslatorBackend.APPLE_OFFLINE ||
+                    (backend == DesktopTranslatorBackend.CTRANSLATE2 && hub.ctranslate2.hasAnyInstalledPack) ||
+                    (backend == DesktopTranslatorBackend.MARIAN_MT && hub.marianTranslator.hasAnyInstalledPack)
+                )
         val res = hub.transcribeAndTranslateDirect(
             samples = snapshot.samples,
             sourceLanguage = effectiveSource,

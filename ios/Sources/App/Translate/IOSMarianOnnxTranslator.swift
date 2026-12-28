@@ -358,6 +358,15 @@ public final class IOSMarianOnnxTranslator: ObservableObject {
     @Published public private(set) var downloadFraction: Double = 0
     @Published public private(set) var downloadStatusText: String = ""
     @Published public private(set) var lastError: String?
+    @Published public private(set) var isBatchDownloading: Bool = false
+    @Published public private(set) var batchCompletedCount: Int = 0
+    @Published public private(set) var batchTotalCount: Int = IOSMarianModelPack.allCases.count
+    @Published public private(set) var batchCurrentPackName: String = ""
+    @Published public private(set) var batchError: String?
+
+    public var isAllPacksInstalled: Bool {
+        IOSMarianModelPack.allCases.allSatisfy { installedPacks.contains($0) }
+    }
 
     private let sessionLock = NSLock()
     private var loadedSessions: [IOSMarianModelPack: IOSMarianOnnxSession] = [:]
@@ -405,13 +414,91 @@ public final class IOSMarianOnnxTranslator: ObservableObject {
         downloadTask?.cancel()
         downloadTask = nil
         activeDownloadPack = nil
+        isBatchDownloading = false
         downloadFraction = 0
         downloadStatusText = "已取消下載"
     }
 
     @MainActor
+    public func cancelAllBatchDownloads() {
+        cancelDownload()
+        batchError = "已取消批次下載"
+    }
+
+    private func performPackDownload(_ pack: IOSMarianModelPack) async throws {
+        let dir = pack.directoryURL()
+        let fm = FileManager.default
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let totalExpected = max(Int64(1), pack.totalApproxBytes)
+        var completedBefore: Int64 = 0
+
+        for spec in pack.files {
+            try Task.checkCancellation()
+            let finalURL = dir.appendingPathComponent(spec.fileName)
+            let minValid: Int64 = spec.fileName.hasSuffix(".onnx") ? 10_000_000 : 100_000
+            if let attr = try? fm.attributesOfItem(atPath: finalURL.path),
+               let sz = attr[.size] as? Int64, sz >= minValid {
+                completedBefore += sz
+                continue
+            }
+
+            guard let url = URL(string: spec.urlString) else {
+                throw NSError(domain: "com.cohere.transcribe.marian", code: 10, userInfo: [NSLocalizedDescriptionKey: "無效的下載網址"])
+            }
+            await MainActor.run {
+                self.downloadStatusText = "下載 \(pack.shortBadgeZh)：\(spec.fileName)"
+            }
+
+            let (bytes, response) = try await URLSession.shared.bytes(from: url)
+            if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                throw NSError(domain: "com.cohere.transcribe.marian", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "下載失敗 (\(spec.fileName))：HTTP \(http.statusCode)"])
+            }
+
+            let partURL = dir.appendingPathComponent("\(spec.fileName).part")
+            if fm.fileExists(atPath: partURL.path) { try? fm.removeItem(at: partURL) }
+            fm.createFile(atPath: partURL.path, contents: nil)
+            let handle = try FileHandle(forWritingTo: partURL)
+            defer { try? handle.close() }
+
+            var chunk = Data()
+            chunk.reserveCapacity(128 * 1024)
+            var writtenForFile: Int64 = 0
+            var lastEmit = DispatchTime.now().uptimeNanoseconds
+
+            for try await byte in bytes {
+                try Task.checkCancellation()
+                chunk.append(byte)
+                if chunk.count >= 128 * 1024 {
+                    try handle.write(contentsOf: chunk)
+                    writtenForFile += Int64(chunk.count)
+                    chunk.removeAll(keepingCapacity: true)
+
+                    let now = DispatchTime.now().uptimeNanoseconds
+                    if now - lastEmit >= 180_000_000 {
+                        lastEmit = now
+                        let frac = min(1.0, Double(completedBefore + writtenForFile) / Double(totalExpected))
+                        await MainActor.run {
+                            self.downloadFraction = frac
+                            self.downloadStatusText = "\(pack.shortBadgeZh) • \(Int(frac * 100))%"
+                        }
+                    }
+                }
+            }
+            if !chunk.isEmpty {
+                try handle.write(contentsOf: chunk)
+                writtenForFile += Int64(chunk.count)
+            }
+            try handle.close()
+
+            if fm.fileExists(atPath: finalURL.path) { try fm.removeItem(at: finalURL) }
+            try fm.moveItem(at: partURL, to: finalURL)
+            completedBefore += writtenForFile
+        }
+    }
+
+    @MainActor
     public func downloadPack(_ pack: IOSMarianModelPack) {
-        guard activeDownloadPack == nil else { return }
+        guard activeDownloadPack == nil && !isBatchDownloading else { return }
         activeDownloadPack = pack
         downloadFraction = 0
         downloadStatusText = "準備下載 \(pack.shortBadgeZh)..."
@@ -419,76 +506,8 @@ public final class IOSMarianOnnxTranslator: ObservableObject {
 
         downloadTask = Task.detached(priority: .userInitiated) { [weak self] in
             guard let self else { return }
-            let dir = pack.directoryURL()
-            let fm = FileManager.default
             do {
-                try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-                let totalExpected = max(Int64(1), pack.totalApproxBytes)
-                var completedBefore: Int64 = 0
-
-                for spec in pack.files {
-                    try Task.checkCancellation()
-                    let finalURL = dir.appendingPathComponent(spec.fileName)
-                    let minValid: Int64 = spec.fileName.hasSuffix(".onnx") ? 10_000_000 : 100_000
-                    if let attr = try? fm.attributesOfItem(atPath: finalURL.path),
-                       let sz = attr[.size] as? Int64, sz >= minValid {
-                        completedBefore += sz
-                        continue
-                    }
-
-                    guard let url = URL(string: spec.urlString) else {
-                        throw NSError(domain: "com.cohere.transcribe.marian", code: 10, userInfo: [NSLocalizedDescriptionKey: "無效的下載網址"])
-                    }
-                    await MainActor.run {
-                        self.downloadStatusText = "下載 \(pack.shortBadgeZh)：\(spec.fileName)"
-                    }
-
-                    let (bytes, response) = try await URLSession.shared.bytes(from: url)
-                    if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                        throw NSError(domain: "com.cohere.transcribe.marian", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "下載失敗 (\(spec.fileName))：HTTP \(http.statusCode)"])
-                    }
-
-                    let partURL = dir.appendingPathComponent("\(spec.fileName).part")
-                    if fm.fileExists(atPath: partURL.path) { try? fm.removeItem(at: partURL) }
-                    fm.createFile(atPath: partURL.path, contents: nil)
-                    let handle = try FileHandle(forWritingTo: partURL)
-                    defer { try? handle.close() }
-
-                    var chunk = Data()
-                    chunk.reserveCapacity(128 * 1024)
-                    var writtenForFile: Int64 = 0
-                    var lastEmit = DispatchTime.now().uptimeNanoseconds
-
-                    for try await byte in bytes {
-                        try Task.checkCancellation()
-                        chunk.append(byte)
-                        if chunk.count >= 128 * 1024 {
-                            try handle.write(contentsOf: chunk)
-                            writtenForFile += Int64(chunk.count)
-                            chunk.removeAll(keepingCapacity: true)
-
-                            let now = DispatchTime.now().uptimeNanoseconds
-                            if now - lastEmit >= 180_000_000 {
-                                lastEmit = now
-                                let frac = min(1.0, Double(completedBefore + writtenForFile) / Double(totalExpected))
-                                await MainActor.run {
-                                    self.downloadFraction = frac
-                                    self.downloadStatusText = "\(pack.shortBadgeZh) • \(Int(frac * 100))%"
-                                }
-                            }
-                        }
-                    }
-                    if !chunk.isEmpty {
-                        try handle.write(contentsOf: chunk)
-                        writtenForFile += Int64(chunk.count)
-                    }
-                    try handle.close()
-
-                    if fm.fileExists(atPath: finalURL.path) { try fm.removeItem(at: finalURL) }
-                    try fm.moveItem(at: partURL, to: finalURL)
-                    completedBefore += writtenForFile
-                }
-
+                try await self.performPackDownload(pack)
                 await MainActor.run {
                     self.activeDownloadPack = nil
                     self.downloadFraction = 1.0
@@ -507,6 +526,75 @@ public final class IOSMarianOnnxTranslator: ObservableObject {
                     self.downloadStatusText = "下載失敗"
                 }
             }
+        }
+    }
+
+    @MainActor
+    public func downloadAllPacks() {
+        guard activeDownloadPack == nil && !isBatchDownloading else { return }
+        isBatchDownloading = true
+        batchCompletedCount = 0
+        batchTotalCount = IOSMarianModelPack.allCases.count
+        batchCurrentPackName = ""
+        batchError = nil
+        lastError = nil
+
+        downloadTask = Task.detached(priority: .userInitiated) { [weak self] in
+            guard let self else { return }
+            let packs = IOSMarianModelPack.allCases
+            var done = 0
+            do {
+                for pack in packs {
+                    try Task.checkCancellation()
+                    if pack.isDownloaded() {
+                        done += 1
+                        let c = done
+                        await MainActor.run {
+                            self.batchCompletedCount = c
+                        }
+                        continue
+                    }
+                    await MainActor.run {
+                        self.activeDownloadPack = pack
+                        self.downloadFraction = 0
+                        self.batchCurrentPackName = pack.shortBadgeZh
+                    }
+                    try await self.performPackDownload(pack)
+                    done += 1
+                    let c = done
+                    await MainActor.run {
+                        self.batchCompletedCount = c
+                        self.refreshInstalledPacks()
+                    }
+                }
+                await MainActor.run {
+                    self.activeDownloadPack = nil
+                    self.isBatchDownloading = false
+                    self.batchCurrentPackName = ""
+                    self.downloadFraction = 1.0
+                    self.refreshInstalledPacks()
+                }
+            } catch is CancellationError {
+                await MainActor.run {
+                    self.activeDownloadPack = nil
+                    self.isBatchDownloading = false
+                    self.batchError = "已取消批次下載"
+                }
+            } catch {
+                await MainActor.run {
+                    self.activeDownloadPack = nil
+                    self.isBatchDownloading = false
+                    self.batchError = error.localizedDescription
+                    self.lastError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    @MainActor
+    public func deleteAllPacks() {
+        for pack in IOSMarianModelPack.allCases {
+            deletePack(pack)
         }
     }
 

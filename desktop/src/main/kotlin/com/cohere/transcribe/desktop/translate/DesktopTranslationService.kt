@@ -77,17 +77,17 @@ enum class DesktopTranslatorBackend(
 ) {
     EMBEDDED_GGUF(
         id = "embedded_gguf",
-        displayNameZh = "內建 GPU 翻譯（Hy-MT3 1.8B / TranslateGemma 4B • 免裝 Ollama）",
+        displayNameZh = "Hy-MT3 1.8B / TranslateGemma 4B（內建 GPU GGUF • 免裝 Ollama）",
         shortBadgeZh = "內建 GGUF GPU"
     ),
     CTRANSLATE2(
         id = "ctranslate2",
-        displayNameZh = "CTranslate2 原生離線（M2M100-418M / OPUS-MT-tc-big • 0 MB 顯存）",
+        displayNameZh = "OPUS-MT / M2M100-418M（CTranslate2 預設極速 • 0 MB 顯存）",
         shortBadgeZh = "CTranslate2"
     ),
     MARIAN_MT(
         id = "marian_mt",
-        displayNameZh = "MarianMT 離線神經翻譯（舊版 ONNX • 約 110 MB）",
+        displayNameZh = "MarianMT 離線神經翻譯（INT8 ONNX • 極速輕量）",
         shortBadgeZh = "MarianMT 離線"
     ),
     GOOGLE_DIRECT(
@@ -102,7 +102,7 @@ enum class DesktopTranslatorBackend(
     ),
     LOCAL_ONNX(
         id = "local_onnx",
-        displayNameZh = "NLLB / M2M100 全語系離線模型（舊版 ONNX • 15 語單包）",
+        displayNameZh = "NLLB-200 / M2M100 全語系離線模型（INT8 ONNX • 15 語單包）",
         shortBadgeZh = "NLLB / M2M100"
     ),
     APPLE_OFFLINE(
@@ -118,20 +118,20 @@ enum class DesktopTranslatorBackend(
 
     companion object {
         fun fromId(id: String): DesktopTranslatorBackend {
-            return entries.firstOrNull { it.id == id } ?: EMBEDDED_GGUF
+            return entries.firstOrNull { it.id == id } ?: CTRANSLATE2
         }
 
-        fun primaryList(): List<DesktopTranslatorBackend> = listOf(
-            EMBEDDED_GGUF,
-            CTRANSLATE2,
-            GOOGLE_DIRECT
-        )
+        fun primaryList(): List<DesktopTranslatorBackend> = if (DesktopPlatform.currentOs == DesktopOs.MACOS) {
+            listOf(CTRANSLATE2, MARIAN_MT, LOCAL_ONNX, EMBEDDED_GGUF, GOOGLE_DIRECT, APPLE_OFFLINE)
+        } else {
+            listOf(CTRANSLATE2, MARIAN_MT, LOCAL_ONNX, EMBEDDED_GGUF, GOOGLE_DIRECT)
+        }
 
         fun listForHost(): List<DesktopTranslatorBackend> {
             return if (DesktopPlatform.currentOs == DesktopOs.MACOS) {
-                listOf(EMBEDDED_GGUF, CTRANSLATE2, GOOGLE_DIRECT, APPLE_OFFLINE, MARIAN_MT, LOCAL_ONNX, LOCAL_LLM, CUSTOM_API)
+                listOf(CTRANSLATE2, MARIAN_MT, LOCAL_ONNX, EMBEDDED_GGUF, GOOGLE_DIRECT, APPLE_OFFLINE, LOCAL_LLM, CUSTOM_API)
             } else {
-                listOf(EMBEDDED_GGUF, CTRANSLATE2, GOOGLE_DIRECT, MARIAN_MT, LOCAL_ONNX, LOCAL_LLM, CUSTOM_API)
+                listOf(CTRANSLATE2, MARIAN_MT, LOCAL_ONNX, EMBEDDED_GGUF, GOOGLE_DIRECT, LOCAL_LLM, CUSTOM_API)
             }
         }
     }
@@ -142,12 +142,12 @@ fun TargetLanguage.displayName(lang: com.cohere.transcribe.core.ResolvedUiLangua
 }
 
 fun DesktopTranslatorBackend.displayName(lang: com.cohere.transcribe.core.ResolvedUiLanguage): String = when (this) {
-    DesktopTranslatorBackend.EMBEDDED_GGUF -> com.cohere.transcribe.core.pickText(lang, "內建 GPU 翻譯（Hy-MT3 1.8B / TranslateGemma 4B • 免裝 Ollama）", "Built-in GPU MT (Hy-MT3 1.8B / TranslateGemma 4B • No Ollama)", "内蔵 GPU 翻訳（Hy-MT3 1.8B / TranslateGemma 4B・Ollama 不要）", "내장 GPU 번역 (Hy-MT3 1.8B / TranslateGemma 4B • Ollama 불필요)", "内置 GPU 翻译（Hy-MT3 1.8B / TranslateGemma 4B • 免装 Ollama）")
-    DesktopTranslatorBackend.CTRANSLATE2 -> com.cohere.transcribe.core.pickText(lang, "CTranslate2 原生離線（M2M100-418M / OPUS-MT-tc-big • 0 MB 顯存）", "CTranslate2 Native Offline (M2M100-418M / OPUS-MT-tc-big • 0 MB VRAM)", "CTranslate2 ネイティブ（M2M100-418M / OPUS-MT-tc-big・VRAM 0 MB）", "CTranslate2 네이티브 오프라인 (M2M100-418M / OPUS-MT-tc-big • VRAM 0 MB)", "CTranslate2 原生离线（M2M100-418M / OPUS-MT-tc-big • 0 MB 显存）")
-    DesktopTranslatorBackend.MARIAN_MT -> com.cohere.transcribe.core.pickText(lang, "MarianMT 離線神經翻譯（舊版 ONNX • 約 110 MB）", "MarianMT Offline Neural MT (Legacy ONNX • ~110 MB)", "MarianMT オフライン翻訳（旧版 ONNX・約110 MB）", "MarianMT 오프라인 신경망 번역 (구버전 ONNX • 약 110 MB)", "MarianMT 离线神经翻译（旧版 ONNX • 约 110 MB）")
+    DesktopTranslatorBackend.EMBEDDED_GGUF -> com.cohere.transcribe.core.pickText(lang, "Hy-MT3 1.8B / TranslateGemma 4B（內建 GPU GGUF • 免裝 Ollama）", "Hy-MT3 1.8B / TranslateGemma 4B (Built-in GPU GGUF • No Ollama)", "Hy-MT3 1.8B / TranslateGemma 4B（内蔵 GPU GGUF・Ollama 不要）", "Hy-MT3 1.8B / TranslateGemma 4B (내장 GPU GGUF • Ollama 불필요)", "Hy-MT3 1.8B / TranslateGemma 4B（内置 GPU GGUF • 免装 Ollama）")
+    DesktopTranslatorBackend.CTRANSLATE2 -> com.cohere.transcribe.core.pickText(lang, "OPUS-MT / M2M100-418M（CTranslate2 預設極速 • 0 MB 顯存）", "OPUS-MT / M2M100-418M (CTranslate2 Default Fast • 0 MB VRAM)", "OPUS-MT / M2M100-418M（CTranslate2 既定・高速・VRAM 0 MB）", "OPUS-MT / M2M100-418M (CTranslate2 기본 고속 • VRAM 0 MB)", "OPUS-MT / M2M100-418M（CTranslate2 默认极速 • 0 MB 显存）")
+    DesktopTranslatorBackend.MARIAN_MT -> com.cohere.transcribe.core.pickText(lang, "MarianMT 離線神經翻譯（INT8 ONNX • 極速輕量）", "MarianMT Offline Neural MT (INT8 ONNX • Lightweight Fast)", "MarianMT オフライン翻訳（INT8 ONNX・軽量高速）", "MarianMT 오프라인 신경망 번역 (INT8 ONNX • 경량 고속)", "MarianMT 离线神经翻译（INT8 ONNX • 极速轻量）")
     DesktopTranslatorBackend.GOOGLE_DIRECT -> com.cohere.transcribe.core.pickText(lang, "Google 線上直譯（免下載 • 離線自動備援）", "Google Online Direct (Zero Download • Offline Fallback)", "Google オンライン直訳（ダウンロード不要・オフライン自動予備）", "Google 온라인 직역 (다운로드 불필요 • 오프라인 백업)", "Google 在线直译（免下载 • 离线自动备用）")
     DesktopTranslatorBackend.LOCAL_LLM -> com.cohere.transcribe.core.pickText(lang, "外部 Qwen LLM（Ollama / LM Studio • 高準確度、很吃運算資源）", "External Qwen LLM (Ollama / LM Studio • High Accuracy, Heavy Compute)", "外部 Qwen LLM（Ollama / LM Studio・高精度・高負荷）", "외부 Qwen LLM (Ollama / LM Studio • 고정밀, 높은 연산량)", "外部 Qwen LLM（Ollama / LM Studio • 高准确度、很吃运算资源）")
-    DesktopTranslatorBackend.LOCAL_ONNX -> com.cohere.transcribe.core.pickText(lang, "NLLB / M2M100 全語系離線模型（舊版 ONNX • 15 語單包）", "NLLB / M2M100 Offline Pack (Legacy ONNX • All 15 Languages)", "NLLB / M2M100 オフライン（旧版 ONNX・全15言語）", "NLLB / M2M100 오프라인 (구버전 ONNX • 15개 언어)", "NLLB / M2M100 全语系离线模型（旧版 ONNX • 15 语单包）")
+    DesktopTranslatorBackend.LOCAL_ONNX -> com.cohere.transcribe.core.pickText(lang, "NLLB-200 / M2M100 全語系離線模型（INT8 ONNX • 15 語單包）", "NLLB-200 / M2M100 Offline Pack (INT8 ONNX • All 15 Languages)", "NLLB-200 / M2M100 オフライン（INT8 ONNX・全15言語）", "NLLB-200 / M2M100 오프라인 (INT8 ONNX • 15개 언어)", "NLLB-200 / M2M100 全语系离线模型（INT8 ONNX • 15 语单包）")
     DesktopTranslatorBackend.APPLE_OFFLINE -> com.cohere.transcribe.core.pickText(lang, "Apple 原生離線翻譯（macOS 26+，免網路）", "Apple Offline Translation (macOS 26+)", "Apple オフライン翻訳（macOS 26+）", "Apple 기본 오프라인 번역 (macOS 26+)", "Apple 原生离线翻译（macOS 26+，免网络）")
     DesktopTranslatorBackend.CUSTOM_API -> com.cohere.transcribe.core.pickText(lang, "自訂遠端 OpenAI 相容 API", "Custom OpenAI-Compatible API", "カスタム OpenAI 互換 API", "사용자 지정 OpenAI 호환 API", "自定义远程 OpenAI 兼容 API")
 }

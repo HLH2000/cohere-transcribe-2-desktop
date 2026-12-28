@@ -31,7 +31,9 @@ import com.cohere.transcribe.translator.model.ModelDownloadManager
 import com.cohere.transcribe.translator.model.QwenDownloadProgress
 import com.cohere.transcribe.translator.model.QwenLlmModelVariant
 import com.cohere.transcribe.translator.model.QwenModelDownloadManager
+import com.cohere.transcribe.translator.service.AndroidBenchmarkReport
 import com.cohere.transcribe.translator.service.LiveOverlayState
+import com.cohere.transcribe.translator.translate.BergamotBatchDownloadState
 import com.cohere.transcribe.translator.translate.TargetLanguage
 import com.cohere.transcribe.translator.translate.TranslatorBackend
 import kotlinx.coroutines.CancellationException
@@ -143,8 +145,13 @@ data class MainUiState(
     val qwenTestResult: String? = null,
     val installedBergamotPairs: Set<String> = emptySet(),
     val downloadingBergamotPairs: Map<String, String> = emptyMap(),
+    val bergamotBatchDownload: BergamotBatchDownloadState = BergamotBatchDownloadState(),
     val isTestingBergamot: Boolean = false,
     val bergamotTestResult: String? = null,
+    val noHistoryMode: Boolean = false,
+    val onboardingDismissed: Boolean = false,
+    val benchmarkReport: AndroidBenchmarkReport? = null,
+    val isBenchmarkRunning: Boolean = false,
     val history: List<HistoryItem> = emptyList()
 )
 
@@ -200,6 +207,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             enableRepetitionGuard = prefs.enableRepetitionGuard,
             enableTranscriptSanitizer = prefs.enableTranscriptSanitizer,
             enableStrictVadFilter = prefs.enableStrictVadFilter,
+            noHistoryMode = prefs.noHistoryMode,
+            onboardingDismissed = prefs.onboardingDismissed,
             statusMessage = AppStrings.forLanguage(prefs.uiLanguage.resolve()).pleaseLoadModelFirst,
             availableStorageBytes = downloadManager.getAvailableStorageBytes(appContext.filesDir)
         )
@@ -222,6 +231,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             hub.uiLanguage.collect { lang ->
                 _uiState.update { it.copy(uiLanguage = lang) }
+            }
+        }
+        viewModelScope.launch {
+            hub.noHistoryMode.collect { enabled ->
+                _uiState.update { it.copy(noHistoryMode = enabled) }
+            }
+        }
+        viewModelScope.launch {
+            hub.benchmarkReport.collect { report ->
+                _uiState.update { it.copy(benchmarkReport = report) }
+            }
+        }
+        viewModelScope.launch {
+            hub.isBenchmarkRunning.collect { running ->
+                _uiState.update { it.copy(isBenchmarkRunning = running) }
             }
         }
 
@@ -300,6 +324,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             hub.bergamotTranslator.downloadingPairs.collect { map ->
                 _uiState.update { it.copy(downloadingBergamotPairs = map) }
+            }
+        }
+        viewModelScope.launch {
+            hub.bergamotTranslator.batchDownloadState.collect { batch ->
+                _uiState.update { it.copy(bergamotBatchDownload = batch) }
             }
         }
         viewModelScope.launch {
@@ -1523,8 +1552,94 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { hub.deleteHistoryItem(id) }
     }
 
+    fun setNoHistoryMode(enabled: Boolean) {
+        hub.setNoHistoryMode(enabled)
+        _uiState.update { it.copy(noHistoryMode = enabled) }
+    }
+
+    fun setOnboardingDismissed(dismissed: Boolean) {
+        prefs.onboardingDismissed = dismissed
+        _uiState.update { it.copy(onboardingDismissed = dismissed) }
+    }
+
+    fun downloadAllBergamotPairs() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(statusMessage = "正在一鍵全裝 MarianMT / Bergamot 語言包...", errorBanner = null) }
+            val result = hub.bergamotTranslator.downloadAllCuratedPairs()
+            result.onSuccess { count ->
+                _uiState.update {
+                    it.copy(statusMessage = "MarianMT / Bergamot 批次安裝完成（$count/${com.cohere.transcribe.translator.translate.BergamotLanguageRouter.CURATED_PAIRS.size}）")
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        statusMessage = "MarianMT / Bergamot 批次下載失敗",
+                        errorBanner = err.message ?: "批次下載失敗"
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelAllBergamotDownloads() {
+        hub.bergamotTranslator.cancelAllBatchDownloads()
+    }
+
+    fun deleteAllBergamotPairs() {
+        viewModelScope.launch {
+            val removed = hub.bergamotTranslator.deleteAllInstalledPairs()
+            _uiState.update { it.copy(statusMessage = "已移除 $removed 組 MarianMT / Bergamot 語言包") }
+        }
+    }
+
+    fun runTranslationBenchmark() {
+        viewModelScope.launch {
+            val report = hub.runTranslationBenchmark(_uiState.value.targetLanguage)
+            _uiState.update { it.copy(statusMessage = report.recommendationReason) }
+        }
+    }
+
+    fun applyBenchmarkRecommendation() {
+        val applied = hub.applyBenchmarkRecommendation() ?: return
+        _uiState.update {
+            it.copy(
+                translatorBackend = applied,
+                statusMessage = "已套用推薦翻譯引擎：${applied.displayNameZh}"
+            )
+        }
+    }
+
+    fun clearLiveDisplayOnly() {
+        hub.clearLiveDisplayOnly()
+        _uiState.update {
+            it.copy(
+                currentTranscript = "",
+                currentTranslation = "",
+                lastDetectedSourceCode = "",
+                statusMessage = "已清空目前畫面（不影響紀錄與匯出頁面）"
+            )
+        }
+    }
+
+    fun clearHistoryByCategory(mode: InputMode) {
+        viewModelScope.launch {
+            hub.clearHistoryByCategory(mode)
+            _uiState.update { it.copy(statusMessage = "已清除「${mode.shortLabelZh}」類別紀錄") }
+        }
+    }
+
     fun clearHistory() {
-        viewModelScope.launch { hub.clearHistory() }
+        viewModelScope.launch {
+            hub.clearHistoryAllIncludingLive()
+            _uiState.update {
+                it.copy(
+                    currentTranscript = "",
+                    currentTranslation = "",
+                    lastDetectedSourceCode = "",
+                    statusMessage = "已全部清除（涵蓋即時轉錄與紀錄頁面）"
+                )
+            }
+        }
     }
 
     override fun onCleared() {

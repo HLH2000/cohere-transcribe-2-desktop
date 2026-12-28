@@ -178,6 +178,14 @@ class AppPreferences(context: Context) {
         get() = prefs.getFloat(KEY_OVERLAY_FONT_SIZE, 18f).coerceIn(14f, 24f)
         set(value) = prefs.edit().putFloat(KEY_OVERLAY_FONT_SIZE, value.coerceIn(14f, 24f)).apply()
 
+    var noHistoryMode: Boolean
+        get() = prefs.getBoolean(KEY_NO_HISTORY_MODE, false)
+        set(value) = prefs.edit().putBoolean(KEY_NO_HISTORY_MODE, value).apply()
+
+    var onboardingDismissed: Boolean
+        get() = prefs.getBoolean(KEY_ONBOARDING_DISMISSED, false)
+        set(value) = prefs.edit().putBoolean(KEY_ONBOARDING_DISMISSED, value).apply()
+
     companion object {
         private const val CURRENT_SCHEMA_VERSION = 5
         private const val KEY_PREF_SCHEMA_VERSION = "pref_schema_version"
@@ -207,5 +215,7 @@ class AppPreferences(context: Context) {
         private const val KEY_LIVE_CAPTURE_SOURCE = "live_capture_source"
         private const val KEY_OVERLAY_SHOW_ORIG = "overlay_show_original"
         private const val KEY_OVERLAY_FONT_SIZE = "overlay_font_size_sp"
+        private const val KEY_NO_HISTORY_MODE = "no_history_mode"
+        private const val KEY_ONBOARDING_DISMISSED = "onboarding_dismissed"
     }
 }

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
@@ -24,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -33,6 +35,8 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -42,6 +46,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.rememberWindowState
+import com.cohere.transcribe.core.pickText
 import com.cohere.transcribe.desktop.model.LatencyFormatter
 import com.cohere.transcribe.desktop.model.LiveCaptureSource
 import com.cohere.transcribe.desktop.platform.DesktopOs
@@ -50,11 +55,13 @@ import com.cohere.transcribe.desktop.platform.NativeWindowBridge
 import com.cohere.transcribe.desktop.service.LiveOverlayState
 import java.awt.MouseInfo
 import java.awt.Toolkit
+import javax.swing.JComponent
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
- * Undecorated, transparent, always-on-top floating bilingual subtitle window.
- * Supports smooth screen-coordinate dragging, auto-dimming micro-header, clickable source switch,
- * Windows click-through lock, and macOS full-screen Space overlay via [NativeWindowBridge].
+ * Undecorated, fully transparent, always-on-top floating bilingual subtitle window.
+ * Dynamically resizes to wrapped subtitle/chrome height with zero native grey frame or drop-shadow box.
  */
 @Composable
 fun DesktopFloatingOverlayWindow(
@@ -70,26 +77,29 @@ fun DesktopFloatingOverlayWindow(
     onClose: () -> Unit,
     onToggleOriginal: () -> Unit,
     onFontSizeChanged: (Float) -> Unit,
+    onCycleWidthPreset: () -> Unit,
     onToggleCaptureSource: () -> Unit,
     onSwitchToMicrophone: () -> Unit,
     onToggleClickThrough: () -> Unit
 ) {
+    val lang = LocalUiLanguage.current
     val strings = LocalStrings.current
+    val density = LocalDensity.current
     val screen = remember { Toolkit.getDefaultToolkit().screenSize }
     val targetWidth = when (widthPreset) {
-        "compact" -> (screen.width * 0.46f).coerceIn(480f, 680f)
-        "ultra_wide" -> (screen.width * 0.78f).coerceIn(820f, 1280f)
-        else -> (screen.width * 0.60f).coerceIn(640f, 980f)
+        "compact" -> (screen.width * 0.44f).coerceIn(440f, 660f)
+        "ultra_wide" -> (screen.width * 0.80f).coerceIn(820f, 1320f)
+        else -> (screen.width * 0.60f).coerceIn(620f, 980f)
     }
-    val initialHeight = 132f
+    var measuredHeightDp by remember { mutableFloatStateOf(92f) }
     val defaultX = ((screen.width - targetWidth) / 2f).coerceAtLeast(16f)
-    val defaultY = (screen.height - initialHeight - 96f).coerceAtLeast(40f)
+    val defaultY = (screen.height - measuredHeightDp - 88f).coerceAtLeast(40f)
     val clampedX = if (savedPosX >= 0) savedPosX.toFloat().coerceIn(0f, (screen.width - targetWidth).coerceAtLeast(0f)) else defaultX
-    val clampedY = if (savedPosY >= 0) savedPosY.toFloat().coerceIn(0f, (screen.height - initialHeight).coerceAtLeast(0f)) else defaultY
+    val clampedY = if (savedPosY >= 0) savedPosY.toFloat().coerceIn(0f, (screen.height - measuredHeightDp).coerceAtLeast(0f)) else defaultY
 
     val windowState = rememberWindowState(
         position = WindowPosition(clampedX.dp, clampedY.dp),
-        size = DpSize(targetWidth.dp, initialHeight.dp)
+        size = DpSize(targetWidth.dp, measuredHeightDp.dp)
     )
 
     Window(
@@ -102,12 +112,47 @@ fun DesktopFloatingOverlayWindow(
         resizable = false,
         focusable = false
     ) {
-        LaunchedEffect(widthPreset, savedPosX, savedPosY) {
-            windowState.size = DpSize(targetWidth.dp, initialHeight.dp)
-            if (savedPosX < 0 || savedPosY < 0) {
-                window.setLocation(defaultX.toInt(), defaultY.toInt())
-            } else {
-                window.setLocation(clampedX.toInt(), clampedY.toInt())
+        // Force completely transparent AWT/Swing backing so no grey rectangular halo appears behind Compose.
+        LaunchedEffect(window) {
+            runCatching {
+                window.background = java.awt.Color(0, 0, 0, 0)
+                val rpc = window as? javax.swing.RootPaneContainer
+                rpc?.rootPane?.isOpaque = false
+                rpc?.rootPane?.background = java.awt.Color(0, 0, 0, 0)
+                (rpc?.contentPane as? JComponent)?.isOpaque = false
+                rpc?.contentPane?.background = java.awt.Color(0, 0, 0, 0)
+            }
+        }
+
+        // Resize smoothly whenever layout width, font size, showOriginal, or wrapped text height changes,
+        // anchoring the bottom edge when the overlay sits in the lower half of the screen.
+        LaunchedEffect(targetWidth, measuredHeightDp, savedPosX, savedPosY) {
+            val nextH = measuredHeightDp.coerceIn(58f, 340f)
+            val prevW = window.width.toFloat()
+            val prevH = window.height.toFloat()
+            val sizeChanged = abs(prevW - targetWidth) >= 2f || abs(prevH - nextH) >= 2f
+            windowState.size = DpSize(targetWidth.dp, nextH.dp)
+            if (sizeChanged) {
+                val curLoc = runCatching { window.locationOnScreen }.getOrNull()
+                window.setSize(targetWidth.roundToInt(), nextH.roundToInt())
+                if (savedPosX < 0 || savedPosY < 0) {
+                    val nx = ((screen.width - targetWidth) / 2f).coerceAtLeast(16f)
+                    val ny = (screen.height - nextH - 88f).coerceAtLeast(40f)
+                    window.setLocation(nx.roundToInt(), ny.roundToInt())
+                } else if (curLoc != null && prevH > 0f && curLoc.y + prevH / 2f > screen.height / 2f) {
+                    val anchorBottom = curLoc.y + prevH
+                    val nextY = (anchorBottom - nextH).coerceIn(0f, (screen.height - nextH).coerceAtLeast(0f))
+                    val nextX = curLoc.x.toFloat().coerceIn(0f, (screen.width - targetWidth).coerceAtLeast(0f))
+                    window.setLocation(nextX.roundToInt(), nextY.roundToInt())
+                } else {
+                    val nx = savedPosX.toFloat().coerceIn(0f, (screen.width - targetWidth).coerceAtLeast(0f))
+                    val ny = savedPosY.toFloat().coerceIn(0f, (screen.height - nextH).coerceAtLeast(0f))
+                    window.setLocation(nx.roundToInt(), ny.roundToInt())
+                }
+            } else if (savedPosX < 0 || savedPosY < 0) {
+                val nx = ((screen.width - targetWidth) / 2f).coerceAtLeast(16f)
+                val ny = (screen.height - nextH - 88f).coerceAtLeast(40f)
+                window.setLocation(nx.roundToInt(), ny.roundToInt())
             }
         }
 
@@ -140,46 +185,58 @@ fun DesktopFloatingOverlayWindow(
             else -> state.statusText.ifBlank { strings.statusStandby }
         }
 
-        Surface(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(6.dp)
-                .hoverable(hoverSource)
-                .pointerInput(Unit) {
-                    detectDragGestures(
-                        onDragStart = {
-                            val mouse = MouseInfo.getPointerInfo()?.location
-                            val loc = window.locationOnScreen
-                            if (mouse != null) {
-                                dragOffsetX = mouse.x - loc.x
-                                dragOffsetY = mouse.y - loc.y
-                            }
-                        },
-                        onDrag = { _, _ ->
-                            val mouse = MouseInfo.getPointerInfo()?.location
-                            if (mouse != null) {
-                                val nextX = mouse.x - dragOffsetX
-                                val nextY = mouse.y - dragOffsetY
-                                window.setLocation(nextX, nextY)
-                            }
-                        },
-                        onDragEnd = {
-                            runCatching {
-                                val loc = window.locationOnScreen
-                                onPositionSaved(loc.x.coerceAtLeast(0), loc.y.coerceAtLeast(0))
-                            }
-                        }
-                    )
-                },
-            shape = RoundedCornerShape(16.dp),
-            color = Color(0xE80B1120),
-            border = BorderStroke(1.dp, Color(0x38FFFFFF)),
-            shadowElevation = 6.dp
+                .wrapContentHeight()
+                .background(Color.Transparent)
         ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .wrapContentHeight()
+                    .onGloballyPositioned { coords ->
+                        val hDp = (coords.size.height / density.density).coerceIn(58f, 340f)
+                        if (abs(hDp - measuredHeightDp) >= 2f) {
+                            measuredHeightDp = hDp
+                        }
+                    }
+                    .hoverable(hoverSource)
+                    .pointerInput(Unit) {
+                        detectDragGestures(
+                            onDragStart = {
+                                val mouse = MouseInfo.getPointerInfo()?.location
+                                val loc = window.locationOnScreen
+                                if (mouse != null) {
+                                    dragOffsetX = mouse.x - loc.x
+                                    dragOffsetY = mouse.y - loc.y
+                                }
+                            },
+                            onDrag = { _, _ ->
+                                val mouse = MouseInfo.getPointerInfo()?.location
+                                if (mouse != null) {
+                                    val nextX = mouse.x - dragOffsetX
+                                    val nextY = mouse.y - dragOffsetY
+                                    window.setLocation(nextX, nextY)
+                                }
+                            },
+                            onDragEnd = {
+                                runCatching {
+                                    val loc = window.locationOnScreen
+                                    onPositionSaved(loc.x.coerceAtLeast(0), loc.y.coerceAtLeast(0))
+                                }
+                            }
+                        )
+                    },
+                shape = RoundedCornerShape(14.dp),
+                color = Color(0xD80B1120),
+                border = BorderStroke(1.dp, Color(0x2EFFFFFF)),
+                shadowElevation = 0.dp
             ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
                 // Ultra-minimal auto-dimming micro-header
                 Row(
                     modifier = Modifier.fillMaxWidth().alpha(headerAlpha),
@@ -230,8 +287,29 @@ fun DesktopFloatingOverlayWindow(
                         onClick = onToggleCaptureSource
                     )
 
+                    if (state.noHistoryMode) {
+                        Spacer(Modifier.width(6.dp))
+                        OverlayPill(
+                            text = pickText(lang, "無紀錄", "Incognito", "履歴オフ", "기록안함", "无记录"),
+                            bgColor = Color(0x33F59E0B),
+                            textColor = Color(0xFFFCD34D),
+                            onClick = null
+                        )
+                    }
+
                     Spacer(Modifier.weight(1f))
 
+                    OverlayPill(
+                        text = when (widthPreset) {
+                            "compact" -> pickText(lang, "窄", "S", "狭", "좁", "窄")
+                            "ultra_wide" -> pickText(lang, "超寬", "L", "広", "넓", "超宽")
+                            else -> pickText(lang, "寬", "M", "標", "중", "宽")
+                        },
+                        bgColor = Color(0x24FFFFFF),
+                        textColor = Color(0xFFCBD5E1),
+                        onClick = onCycleWidthPreset
+                    )
+                    Spacer(Modifier.width(4.dp))
                     if (DesktopPlatform.currentOs == DesktopOs.WINDOWS || DesktopPlatform.currentOs == DesktopOs.MACOS) {
                         OverlayIconButton(
                             text = if (clickThrough) strings.overlayLock else strings.overlayPass,
@@ -272,6 +350,7 @@ fun DesktopFloatingOverlayWindow(
                         color = Color(0xFFCBD5E1),
                         fontSize = (fontSizeSp - 5f).coerceAtLeast(12f).sp,
                         fontStyle = if (hasInterim && state.interimOriginal.isNotBlank()) FontStyle.Italic else FontStyle.Normal,
+                        softWrap = true,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -287,7 +366,8 @@ fun DesktopFloatingOverlayWindow(
                     fontSize = fontSizeSp.sp,
                     fontWeight = FontWeight.Medium,
                     lineHeight = (fontSizeSp + 6f).sp,
-                    maxLines = 2,
+                    softWrap = true,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis
                 )
 
@@ -297,7 +377,7 @@ fun DesktopFloatingOverlayWindow(
                             text = "⚠ ${state.errorMessage}",
                             color = Color(0xFFFCA5A5),
                             fontSize = 11.sp,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -306,11 +386,12 @@ fun DesktopFloatingOverlayWindow(
                             text = DesktopPlatform.silenceWarningText(strings),
                             color = Color(0xFFFDE68A),
                             fontSize = 11.sp,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.clickable { onSwitchToMicrophone() }
                         )
                     }
+                }
                 }
             }
         }

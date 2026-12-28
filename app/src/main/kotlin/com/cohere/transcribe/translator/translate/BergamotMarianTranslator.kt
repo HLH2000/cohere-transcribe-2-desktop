@@ -151,6 +151,14 @@ object BergamotLanguageRouter {
     }
 }
 
+data class BergamotBatchDownloadState(
+    val isRunning: Boolean = false,
+    val completedPacks: Int = 0,
+    val totalPacks: Int = 0,
+    val currentPackLabel: String = "",
+    val error: String? = null
+)
+
 /**
  * On-device MarianMT / Bergamot offline translator backed by Foxlet Translate (`foxlet-v0.5.0.aar`,
  * Mozilla Firefox Translations models with ARM64 I8MM/SMMLA + SDOT + NEON kernels).
@@ -165,6 +173,8 @@ class BergamotMarianTranslator(private val context: Context) : Closeable {
     private var foxletClient: Foxlet? = null
     @Volatile
     private var closed = false
+    @Volatile
+    private var batchCancelRequested = false
 
     private val inFlightDownloads = HashMap<String, CompletableDeferred<Result<Unit>>>()
 
@@ -173,6 +183,9 @@ class BergamotMarianTranslator(private val context: Context) : Closeable {
 
     private val _downloadingPairs = MutableStateFlow<Map<String, String>>(emptyMap())
     val downloadingPairs: StateFlow<Map<String, String>> = _downloadingPairs.asStateFlow()
+
+    private val _batchDownloadState = MutableStateFlow(BergamotBatchDownloadState())
+    val batchDownloadState: StateFlow<BergamotBatchDownloadState> = _batchDownloadState.asStateFlow()
 
     private val cacheLock = Any()
     private val lruCache = object : LinkedHashMap<String, TranslationOutput>(MAX_CACHE_ENTRIES, 0.75f, true) {
@@ -342,6 +355,88 @@ class BergamotMarianTranslator(private val context: Context) : Closeable {
         synchronized(cacheLock) { lruCache.clear() }
         refreshInstalledPairs()
         ok
+    }
+
+    suspend fun downloadAllCuratedPairs(): Result<Int> = withContext(Dispatchers.IO) {
+        if (_batchDownloadState.value.isRunning) {
+            return@withContext Result.failure(IllegalStateException("正在批次下載語言包中"))
+        }
+        batchCancelRequested = false
+        val pairs = BergamotLanguageRouter.CURATED_PAIRS
+        var completed = 0
+        _batchDownloadState.value = BergamotBatchDownloadState(
+            isRunning = true,
+            completedPacks = 0,
+            totalPacks = pairs.size,
+            currentPackLabel = ""
+        )
+        try {
+            refreshInstalledPairs()
+            for (spec in pairs) {
+                if (batchCancelRequested) {
+                    _batchDownloadState.value = BergamotBatchDownloadState(
+                        isRunning = false,
+                        completedPacks = completed,
+                        totalPacks = pairs.size,
+                        error = "已取消批次下載"
+                    )
+                    return@withContext Result.success(completed)
+                }
+                if (spec.key in _installedPairs.value) {
+                    completed++
+                    _batchDownloadState.update { it.copy(completedPacks = completed) }
+                    continue
+                }
+                _batchDownloadState.update {
+                    it.copy(completedPacks = completed, currentPackLabel = spec.labelZh)
+                }
+                val res = downloadPair(spec.source, spec.target) { status ->
+                    _batchDownloadState.update { it.copy(currentPackLabel = status) }
+                }
+                if (res.isFailure) {
+                    val errMsg = res.exceptionOrNull()?.message ?: "下載 ${spec.labelZh} 失敗"
+                    _batchDownloadState.value = BergamotBatchDownloadState(
+                        isRunning = false,
+                        completedPacks = completed,
+                        totalPacks = pairs.size,
+                        error = errMsg
+                    )
+                    return@withContext Result.failure(IllegalStateException(errMsg))
+                }
+                completed++
+                _batchDownloadState.update { it.copy(completedPacks = completed) }
+            }
+            _batchDownloadState.value = BergamotBatchDownloadState(
+                isRunning = false,
+                completedPacks = completed,
+                totalPacks = pairs.size
+            )
+            Result.success(completed)
+        } catch (ce: CancellationException) {
+            _batchDownloadState.value = BergamotBatchDownloadState(
+                isRunning = false,
+                completedPacks = completed,
+                totalPacks = pairs.size,
+                error = "已取消批次下載"
+            )
+            throw ce
+        }
+    }
+
+    fun cancelAllBatchDownloads() {
+        batchCancelRequested = true
+    }
+
+    suspend fun deleteAllInstalledPairs(): Int = withContext(Dispatchers.IO) {
+        val current = refreshInstalledPairs().toList()
+        var removed = 0
+        for (key in current) {
+            val parts = key.split("->")
+            if (parts.size == 2 && deletePair(parts[0], parts[1])) {
+                removed++
+            }
+        }
+        removed
     }
 
     suspend fun translate(

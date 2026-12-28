@@ -126,7 +126,7 @@ class DesktopPreferences(
         set(value) = putBoolean("zh_to_tw", value)
 
     var translatorBackend: DesktopTranslatorBackend
-        get() = DesktopTranslatorBackend.fromId(getString("translator_backend", DesktopTranslatorBackend.EMBEDDED_GGUF.id))
+        get() = DesktopTranslatorBackend.fromId(getString("translator_backend", DesktopTranslatorBackend.CTRANSLATE2.id))
         set(value) = putString("translator_backend", value.id)
 
     var selectedGgufModelVariant: com.cohere.transcribe.desktop.translate.EmbeddedGgufModelVariant
@@ -144,8 +144,8 @@ class DesktopPreferences(
         set(value) = putBoolean("gguf_use_gpu", value)
 
     var ct2PreferredMode: String
-        get() = getString("ct2_preferred_mode", "auto").takeIf { it in setOf("auto", "m2m100", "opus_mt") } ?: "auto"
-        set(value) = putString("ct2_preferred_mode", if (value in setOf("auto", "m2m100", "opus_mt")) value else "auto")
+        get() = getString("ct2_preferred_mode", "opus_mt").takeIf { it in setOf("auto", "m2m100", "opus_mt") } ?: "opus_mt"
+        set(value) = putString("ct2_preferred_mode", if (value in setOf("auto", "m2m100", "opus_mt")) value else "opus_mt")
 
     var customCt2ModelDir: String
         get() = getString("custom_ct2_model_dir", "")
@@ -260,4 +260,12 @@ class DesktopPreferences(
     var overlayPosY: Int
         get() = getInt("overlay_pos_y", -1)
         set(value) = putInt("overlay_pos_y", value)
+
+    var noHistoryMode: Boolean
+        get() = getBoolean("no_history_mode", false)
+        set(value) = putBoolean("no_history_mode", value)
+
+    var onboardingDismissed: Boolean
+        get() = getBoolean("onboarding_dismissed", false)
+        set(value) = putBoolean("onboarding_dismissed", value)
 }

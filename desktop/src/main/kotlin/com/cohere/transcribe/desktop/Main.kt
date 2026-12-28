@@ -118,6 +118,15 @@ fun main() = application {
                         overlayFontSizeSp = next
                         hub.prefs.overlayFontSizeSp = next
                     },
+                    onCycleWidthPreset = {
+                        val next = when (overlayWidthPreset) {
+                            "compact" -> "wide"
+                            "wide" -> "ultra_wide"
+                            else -> "compact"
+                        }
+                        overlayWidthPreset = next
+                        hub.prefs.overlayWidthPreset = next
+                    },
                     onToggleCaptureSource = { liveController.toggleCaptureSource() },
                     onSwitchToMicrophone = { liveController.switchToMicrophone() },
                     onToggleClickThrough = {

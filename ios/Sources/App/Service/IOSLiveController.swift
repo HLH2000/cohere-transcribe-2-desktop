@@ -88,7 +88,8 @@ public final class IOSLiveController {
             vadBackendName: vadName,
             statusText: mode == .systemAudio
                 ? strings.broadcastPortReady
-                : strings.micLiveStatus
+                : strings.micLiveStatus,
+            noHistoryMode: hub.prefs.noHistoryMode
         )
 
         if hub.prefs.translatorBackend == .marianMt || hub.prefs.translatorBackend == .hybridDirect {
@@ -309,7 +310,10 @@ public final class IOSLiveController {
             guard let self, self.hub.liveState.isRunning else { return }
             self.hub.liveState.interimOriginal = display
             var txText = ""
-            if canTranslate {
+            self.stateLock.lock()
+            let hasPendingFinal = self.pendingFinal != nil || self.stopFlag || self.isPaused
+            self.stateLock.unlock()
+            if canTranslate && !hasPendingFinal {
                 if let out = try? await self.hub.translationRouter.translate(
                     IOSTranslationRouter.RouteRequest(
                         text: display,

@@ -64,6 +64,9 @@ struct SettingsModelsView: View {
                 if let err = downloadManager.lastError {
                     Text(err).font(.caption).foregroundColor(.red)
                 }
+                Text("說明 • 主流支援語言：繁／簡中文、英、日、韓、法、德、西、義、葡、荷、波、希、越、阿（共 14 語 + 自動偵測）。Nano INT8 低延遲省記憶體，Full INT8 高準確率但建議較大 RAM。")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
             }
 
             Section(strings.sectionInference) {
@@ -92,6 +95,10 @@ struct SettingsModelsView: View {
                     }
                 }
                 Toggle(strings.convertTraditional, isOn: $prefs.convertChineseToTraditional)
+
+                Text("主流支援語言：MarianMT 覆蓋中／英／日／韓／法／德／西／義／葡／荷／波／希／越／阿；Qwen3.5 與 Google 直譯支援全球主流多語。建議即時字幕優先使用 MarianMT。")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
 
                 if prefs.translatorBackend == .localQwen {
                     Text(strings.localQwenHint)
@@ -128,6 +135,8 @@ struct SettingsModelsView: View {
                     SecureField("API Key (optional for Ollama)", text: $prefs.apiKey)
                 }
             }
+
+            IOSBenchmarkSection(hub: hub, accent: accent)
 
             IOSMarianPacksSection(marian: hub.marianTranslator, prefs: prefs, accent: accent)
 
@@ -275,17 +284,145 @@ struct SettingsModelsView: View {
     }
 }
 
+private struct IOSBenchmarkSection: View {
+    @ObservedObject var hub: IOSEngineHub
+    let accent: Color
+
+    var body: some View {
+        Section("本機翻譯效能實測（Benchmark）與推薦指引") {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("實測比較 MarianMT、Qwen3.5 與 Google 直譯")
+                        .font(.caption)
+                    Text("測試後會自動卸載暫存載入的 Qwen3.5 模型")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                }
+                Spacer()
+                Button(hub.isBenchmarkRunning ? "實測中…" : "執行實測") {
+                    hub.runTranslationBenchmark()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(hub.isBenchmarkRunning)
+            }
+
+            if let report = hub.benchmarkReport {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(report.recommendationReason)
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.green)
+                    if report.recommendedBackend != nil {
+                        Button("套用推薦引擎") {
+                            hub.applyBenchmarkRecommendation()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
+                .padding(.vertical, 2)
+
+                ForEach(report.entries) { entry in
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text(entry.engineName)
+                                .font(.caption.weight(.semibold))
+                            Spacer()
+                            switch entry.status {
+                            case .measured:
+                                Text("\(entry.avgLatencyMs) ms • \(String(format: "%.1f", entry.charsPerSec)) c/s")
+                                    .font(.caption2)
+                                    .foregroundColor(accent)
+                            case .notInstalled:
+                                Text("未安裝")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                            case .failed:
+                                Text("測試失敗")
+                                    .font(.caption2)
+                                    .foregroundColor(.red)
+                            }
+                        }
+                        if !entry.sampleTranslation.isEmpty {
+                            Text("↳ \(entry.sampleTranslation)")
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                        } else if !entry.note.isEmpty {
+                            Text(entry.note)
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 private struct IOSMarianPacksSection: View {
     @ObservedObject var marian: IOSMarianOnnxTranslator
     @ObservedObject var prefs: IOSPreferences
     let accent: Color
+    @State private var showDetails = false
 
     private var lang: IOSResolvedLanguage { prefs.resolvedUiLanguage }
     private var strings: IOSAppStrings { prefs.strings }
 
     var body: some View {
         Section(strings.sectionMarian) {
-            if let activePack = marian.activeDownloadPack {
+            let total = IOSMarianModelPack.allCases.count
+            let installedCount = marian.installedPacks.count
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("一鍵全裝全部 \(total) 組 MarianMT 語言包（\(installedCount)/\(total)）")
+                            .font(.subheadline.weight(.semibold))
+                        Text("涵蓋中／英／日／韓／歐／越／阿主流語系，免逐一點選")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    if marian.isBatchDownloading {
+                        Button(strings.cancelDownload, role: .destructive) {
+                            marian.cancelAllBatchDownloads()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    } else if !marian.isAllPacksInstalled {
+                        Button("一鍵全裝") {
+                            marian.downloadAllPacks()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    } else {
+                        Text("✓ 已全裝")
+                            .font(.caption.bold())
+                            .foregroundColor(.green)
+                    }
+                }
+                if marian.isBatchDownloading {
+                    let frac = marian.batchTotalCount > 0
+                        ? min(1.0, (Double(marian.batchCompletedCount) + marian.downloadFraction) / Double(marian.batchTotalCount))
+                        : 0
+                    ProgressView(value: frac).tint(accent)
+                    Text("\(marian.batchCompletedCount)/\(marian.batchTotalCount) • \(marian.batchCurrentPackName)")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                } else if let err = marian.batchError {
+                    Text(err).font(.caption2).foregroundColor(.red)
+                }
+                if installedCount > 0 && !marian.isBatchDownloading {
+                    Button("移除全部語言包", role: .destructive) {
+                        marian.deleteAllPacks()
+                    }
+                    .font(.caption2)
+                }
+            }
+            .padding(.vertical, 2)
+
+            if let activePack = marian.activeDownloadPack, !marian.isBatchDownloading {
                 VStack(alignment: .leading, spacing: 6) {
                     ProgressView(value: marian.downloadFraction).tint(accent)
                     HStack {
@@ -299,37 +436,39 @@ private struct IOSMarianPacksSection: View {
                         .foregroundColor(.secondary)
                 }
             }
-            if let err = marian.lastError {
+            if let err = marian.lastError, !marian.isBatchDownloading {
                 Text(err).font(.caption).foregroundColor(.red)
             }
 
-            ForEach(IOSMarianModelPack.allCases) { pack in
-                let installed = marian.installedPacks.contains(pack)
-                HStack(alignment: .center, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(pack.displayName(in: lang))
-                            .font(.subheadline.weight(.semibold))
-                        Text(installed ? "\(strings.readyPrefix)\(pack.subtitle(in: lang))" : pack.subtitle(in: lang))
-                            .font(.caption2)
-                            .foregroundColor(installed ? .green : .secondary)
-                    }
-                    Spacer()
-                    if installed {
-                        Button(strings.remove, role: .destructive) {
-                            marian.deletePack(pack)
+            DisclosureGroup("檢視 \(total) 組語言包明細", isExpanded: $showDetails) {
+                ForEach(IOSMarianModelPack.allCases) { pack in
+                    let installed = marian.installedPacks.contains(pack)
+                    HStack(alignment: .center, spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(pack.displayName(in: lang))
+                                .font(.subheadline.weight(.semibold))
+                            Text(installed ? "\(strings.readyPrefix)\(pack.subtitle(in: lang))" : pack.subtitle(in: lang))
+                                .font(.caption2)
+                                .foregroundColor(installed ? .green : .secondary)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    } else {
-                        Button(strings.download) {
-                            marian.downloadPack(pack)
+                        Spacer()
+                        if installed {
+                            Button(strings.remove, role: .destructive) {
+                                marian.deletePack(pack)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        } else {
+                            Button(strings.download) {
+                                marian.downloadPack(pack)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(marian.activeDownloadPack != nil || marian.isBatchDownloading)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                        .disabled(marian.activeDownloadPack != nil)
                     }
+                    .padding(.vertical, 2)
                 }
-                .padding(.vertical, 2)
             }
         }
     }

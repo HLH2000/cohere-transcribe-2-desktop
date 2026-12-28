@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -21,7 +22,7 @@
 
 namespace {
 
-static constexpr const char* kWorkerVersion = "1.0.0";
+static constexpr const char* kWorkerVersion = "2.0.0";
 
 // Minimal RFC 8259 JSON object parser (supports strings with \uXXXX + surrogate pairs, ints, bools, null).
 struct JsonValue {
@@ -291,23 +292,25 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    std::unique_ptr<ctranslate2::Translator> translator;
-    std::unique_ptr<sentencepiece::SentencePieceProcessor> spSrc;
-    std::unique_ptr<sentencepiece::SentencePieceProcessor> spTgt;
-    std::string activeModelType;
-    std::string activeModelDir;
+    struct LoadedSlot {
+        std::string key;
+        std::string modelDir;
+        std::string modelType;
+        std::unique_ptr<ctranslate2::Translator> translator;
+        std::unique_ptr<sentencepiece::SentencePieceProcessor> spSrc;
+        std::unique_ptr<sentencepiece::SentencePieceProcessor> spTgt;
+    };
+
+    static constexpr size_t kMaxOpusSlots = 2;
+    std::deque<LoadedSlot> slots;
 
     auto unloadAll = [&]() {
-        translator.reset();
-        spSrc.reset();
-        spTgt.reset();
-        activeModelType.clear();
-        activeModelDir.clear();
+        slots.clear();
     };
 
     emitJson(
         std::string("{\"ok\":true,\"ready\":true,\"version\":\"") + kWorkerVersion +
-        "\",\"engine\":\"ctranslate2\",\"devices\":[\"cpu\"]}"
+        "\",\"engine\":\"ctranslate2\",\"devices\":[\"cpu\"],\"maxOpusSlots\":2}"
     );
 
     std::string line;
@@ -330,18 +333,51 @@ int main(int argc, char* argv[]) {
             unloadAll();
             emitJson("{\"ok\":true,\"unloaded\":true}");
         } else if (cmd == "ping") {
+            const std::string activeDir = slots.empty() ? "" : slots.back().modelDir;
             emitJson(
-                std::string("{\"ok\":true,\"loaded\":") + (translator ? "true" : "false") +
-                ",\"modelDir\":\"" + escapeJson(activeModelDir) + "\"}"
+                std::string("{\"ok\":true,\"loaded\":") + (!slots.empty() ? "true" : "false") +
+                ",\"modelDir\":\"" + escapeJson(activeDir) +
+                "\",\"cachedSlots\":" + std::to_string(slots.size()) + "}"
             );
         } else if (cmd == "load") {
             const std::string modelDir = getStr(req, "modelDir");
             const std::string modelType = getStr(req, "modelType", "opus_mt");
             const std::string computeTypeStr = getStr(req, "computeType", "int8");
             const int threads = std::clamp(static_cast<int>(getInt(req, "threads", 4)), 1, 16);
+            const std::string slotKey = modelDir + "|" + modelType + "|" + computeTypeStr + "|" + std::to_string(threads);
 
-            // Always free previous model memory first (exclusive active slot)
-            unloadAll();
+            // Fast path: promote already-loaded slot to MRU without touching disk.
+            auto foundIt = std::find_if(slots.begin(), slots.end(), [&](const LoadedSlot& s) {
+                return s.key == slotKey;
+            });
+            if (foundIt != slots.end()) {
+                if (foundIt != slots.end() - 1) {
+                    LoadedSlot promoted = std::move(*foundIt);
+                    slots.erase(foundIt);
+                    slots.push_back(std::move(promoted));
+                }
+                emitJson(
+                    std::string("{\"ok\":true,\"loaded\":true,\"cached\":true,\"modelDir\":\"") + escapeJson(modelDir) +
+                    "\",\"device\":\"cpu\",\"computeType\":\"" + escapeJson(computeTypeStr) +
+                    "\",\"cachedSlots\":" + std::to_string(slots.size()) + "}"
+                );
+                continue;
+            }
+
+            // Memory hygiene: M2M100 stays exclusive; OPUS-MT keeps up to 2 hot slots for 2-hop pivot.
+            if (modelType == "m2m100") {
+                slots.clear();
+            } else {
+                slots.erase(
+                    std::remove_if(slots.begin(), slots.end(), [](const LoadedSlot& s) {
+                        return s.modelType == "m2m100";
+                    }),
+                    slots.end()
+                );
+                while (slots.size() >= kMaxOpusSlots) {
+                    slots.pop_front();
+                }
+            }
 
             try {
                 std::string loadDir = modelDir;
@@ -402,28 +438,31 @@ int main(int argc, char* argv[]) {
                     poolCfg
                 );
 
-                translator = std::move(newTranslator);
-                spSrc = std::move(newSrc);
-                spTgt = std::move(newTgt);
-                activeModelType = modelType;
-                activeModelDir = modelDir;
+                LoadedSlot slot;
+                slot.key = slotKey;
+                slot.modelDir = modelDir;
+                slot.modelType = modelType;
+                slot.translator = std::move(newTranslator);
+                slot.spSrc = std::move(newSrc);
+                slot.spTgt = std::move(newTgt);
+                slots.push_back(std::move(slot));
 
                 emitJson(
-                    std::string("{\"ok\":true,\"loaded\":true,\"modelDir\":\"") + escapeJson(modelDir) +
-                    "\",\"device\":\"cpu\",\"computeType\":\"" + escapeJson(computeTypeStr) + "\"}"
+                    std::string("{\"ok\":true,\"loaded\":true,\"cached\":false,\"modelDir\":\"") + escapeJson(modelDir) +
+                    "\",\"device\":\"cpu\",\"computeType\":\"" + escapeJson(computeTypeStr) +
+                    "\",\"cachedSlots\":" + std::to_string(slots.size()) + "}"
                 );
             } catch (const std::exception& e) {
-                unloadAll();
                 emitError(std::string("Load failed: ") + e.what());
             } catch (...) {
-                unloadAll();
                 emitError("Load failed with unknown native error");
             }
         } else if (cmd == "translate") {
-            if (!translator || !spSrc) {
+            if (slots.empty() || !slots.back().translator || !slots.back().spSrc) {
                 emitError("No CTranslate2 model loaded");
                 continue;
             }
+            LoadedSlot& active = slots.back();
             const std::string text = getStr(req, "text");
             if (text.empty()) {
                 emitJson("{\"ok\":true,\"text\":\"\"}");
@@ -437,7 +476,7 @@ int main(int argc, char* argv[]) {
 
             try {
                 std::vector<std::string> pieces;
-                auto encStatus = spSrc->Encode(text, &pieces);
+                auto encStatus = active.spSrc->Encode(text, &pieces);
                 if (!encStatus.ok()) {
                     emitError("SentencePiece encode failed: " + encStatus.ToString());
                     continue;
@@ -445,7 +484,7 @@ int main(int argc, char* argv[]) {
 
                 std::vector<std::string> srcTokens;
                 srcTokens.reserve(pieces.size() + 3);
-                if (activeModelType == "m2m100") {
+                if (active.modelType == "m2m100") {
                     if (!sourceLang.empty()) srcTokens.push_back(sourceLang);
                     srcTokens.insert(srcTokens.end(), pieces.begin(), pieces.end());
                     srcTokens.push_back("</s>");
@@ -463,10 +502,10 @@ int main(int argc, char* argv[]) {
                 opts.disable_unk = true;
 
                 std::vector<ctranslate2::TranslationResult> results;
-                if (activeModelType == "m2m100" && !targetPrefix.empty()) {
-                    results = translator->translate_batch({srcTokens}, {{targetPrefix}}, opts);
+                if (active.modelType == "m2m100" && !targetPrefix.empty()) {
+                    results = active.translator->translate_batch({srcTokens}, {{targetPrefix}}, opts);
                 } else {
-                    results = translator->translate_batch({srcTokens}, opts);
+                    results = active.translator->translate_batch({srcTokens}, opts);
                 }
 
                 if (results.empty() || results[0].hypotheses.empty()) {
@@ -485,7 +524,7 @@ int main(int argc, char* argv[]) {
                 }
 
                 std::string decoded;
-                sentencepiece::SentencePieceProcessor* decoderSp = spTgt ? spTgt.get() : spSrc.get();
+                sentencepiece::SentencePieceProcessor* decoderSp = active.spTgt ? active.spTgt.get() : active.spSrc.get();
                 auto decStatus = decoderSp->Decode(outPieces, &decoded);
                 if (!decStatus.ok()) {
                     emitError("SentencePiece decode failed: " + decStatus.ToString());

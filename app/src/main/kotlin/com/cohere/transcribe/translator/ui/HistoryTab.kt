@@ -27,6 +27,8 @@ import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -46,6 +48,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.cohere.transcribe.core.LocalizedLanguageNames
+import com.cohere.transcribe.core.pickText
 import com.cohere.transcribe.translator.data.HistoryItem
 import com.cohere.transcribe.translator.data.HistoryRepository
 import com.cohere.transcribe.translator.model.InputMode
@@ -63,6 +66,7 @@ fun HistoryTab(
     onShare: (String) -> Unit,
     onSpeak: (String, Locale) -> Unit,
     onDeleteItem: (String) -> Unit,
+    onClearCategory: (InputMode) -> Unit,
     onClearAll: () -> Unit
 ) {
     val lang = LocalUiLanguage.current
@@ -70,6 +74,8 @@ fun HistoryTab(
     var query by remember { mutableStateOf("") }
     var selectedMode by remember { mutableStateOf<InputMode?>(null) }
     var showClearConfirm by remember { mutableStateOf(false) }
+    var categoryMenuExpanded by remember { mutableStateOf(false) }
+    var pendingCategoryClear by remember { mutableStateOf<InputMode?>(null) }
 
     val filtered = remember(history, query, selectedMode) {
         val q = query.trim().lowercase(Locale.ROOT)
@@ -85,8 +91,19 @@ fun HistoryTab(
     if (showClearConfirm) {
         AlertDialog(
             onDismissRequest = { showClearConfirm = false },
-            title = { Text(strings.clearHistoryDialogTitle) },
-            text = { Text(strings.clearHistoryDialogBody) },
+            title = { Text(pickText(lang, "全部清除翻譯資料", "Clear All Translation Data", "全翻訳データを削除", "모든 번역 데이터 삭제", "全部清除翻译数据")) },
+            text = {
+                Text(
+                    pickText(
+                        lang,
+                        "將同時清除「紀錄」以及「即時轉錄」兩個頁面的所有翻譯資料（含懸浮字幕與預覽畫面）。此動作無法復原，確定繼續嗎？",
+                        "This will permanently clear ALL translation data from BOTH History and Live Transcribe screens (including floating overlay). Continue?",
+                        "履歴とライブ画面の両方の翻訳データをすべて削除します。よろしいですか？",
+                        "기록 및 실시간 전사 화면의 모든 번역 데이터를 동시에 삭제합니다. 계속하시겠습니까?",
+                        "将同时清除「记录」以及「实时转录」两个页面的所有翻译数据。确定继续吗？"
+                    )
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
                     showClearConfirm = false
@@ -97,6 +114,39 @@ fun HistoryTab(
             },
             dismissButton = {
                 TextButton(onClick = { showClearConfirm = false }) {
+                    Text(strings.cancel)
+                }
+            }
+        )
+    }
+
+    pendingCategoryClear?.let { cat ->
+        val count = history.count { it.inputModeId == cat.id }
+        AlertDialog(
+            onDismissRequest = { pendingCategoryClear = null },
+            title = { Text(pickText(lang, "清除「${cat.shortLabel(lang)}」類別紀錄", "Clear ${cat.shortLabel(lang)} Records", "「${cat.shortLabel(lang)}」を削除", "${cat.shortLabel(lang)} 삭제", "清除「${cat.shortLabel(lang)}」类别记录")) },
+            text = {
+                Text(
+                    pickText(
+                        lang,
+                        "僅清除 $count 筆「${cat.shortLabel(lang)}」的歷史紀錄，不會影響其他類別或即時畫面。",
+                        "Deletes only $count records in ${cat.shortLabel(lang)}. Other categories and live display are unaffected.",
+                        "「${cat.shortLabel(lang)}」の履歴 $count 件のみ削除します。",
+                        "${cat.shortLabel(lang)} 기록 $count 개만 삭제합니다.",
+                        "仅清除 $count 条「${cat.shortLabel(lang)}」记录，不影响其他类别。"
+                    )
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingCategoryClear = null
+                    onClearCategory(cat)
+                }) {
+                    Text(strings.delete, color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingCategoryClear = null }) {
                     Text(strings.cancel)
                 }
             }
@@ -146,7 +196,7 @@ fun HistoryTab(
                 FilterChip(
                     selected = selectedMode == mode,
                     onClick = { selectedMode = mode },
-                    label = { Text(mode.shortLabel(lang)) }
+                    label = { Text("${mode.shortLabel(lang)} (${history.count { it.inputModeId == mode.id }})") }
                 )
             }
         }
@@ -174,9 +224,40 @@ fun HistoryTab(
                         Text(strings.exportSrt)
                     }
                 }
+                Box {
+                    TextButton(onClick = {
+                        val cur = selectedMode
+                        if (cur != null && history.any { it.inputModeId == cur.id }) {
+                            pendingCategoryClear = cur
+                        } else {
+                            categoryMenuExpanded = true
+                        }
+                    }) {
+                        Text(
+                            if (selectedMode != null) {
+                                pickText(lang, "清除此類", "Clear Cat.", "この類削除", "카테고리 삭제", "清除此类")
+                            } else {
+                                pickText(lang, "類別清除", "Category", "カテゴリ", "카테고리", "类别清除")
+                            }
+                        )
+                    }
+                    DropdownMenu(expanded = categoryMenuExpanded, onDismissRequest = { categoryMenuExpanded = false }) {
+                        InputMode.entries.forEach { mode ->
+                            val count = history.count { it.inputModeId == mode.id }
+                            DropdownMenuItem(
+                                enabled = count > 0,
+                                text = { Text("${mode.shortLabel(lang)} ($count)") },
+                                onClick = {
+                                    categoryMenuExpanded = false
+                                    pendingCategoryClear = mode
+                                }
+                            )
+                        }
+                    }
+                }
                 TextButton(onClick = { showClearConfirm = true }) {
                     Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Text(strings.clearAll)
+                    Text(strings.clearAll, color = MaterialTheme.colorScheme.error)
                 }
             }
         }

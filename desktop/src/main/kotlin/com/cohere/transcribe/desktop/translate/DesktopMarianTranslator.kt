@@ -487,6 +487,20 @@ class MarianOnnxSession(
     }
 }
 
+data class MarianBatchDownloadState(
+    val isDownloading: Boolean = false,
+    val completedCount: Int = 0,
+    val totalCount: Int = MarianModelPack.entries.size,
+    val currentPack: MarianModelPack? = null,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val speedBytesPerSec: Long = 0L,
+    val error: String? = null
+) {
+    val progressFraction: Float
+        get() = if (totalBytes > 0L) (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+}
+
 /**
  * Primary Desktop offline neural machine translation manager powered by MarianMT INT8 ONNX.
  *
@@ -506,6 +520,7 @@ class DesktopMarianTranslator(
         .build()
 
     private val sessionMutex = Mutex()
+    private val batchDownloadMutex = Mutex()
     private val loadedSessions = object : LinkedHashMap<MarianModelPack, MarianOnnxSession>(4, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<MarianModelPack, MarianOnnxSession>?): Boolean {
             if (size > MAX_LOADED_SESSIONS) {
@@ -517,12 +532,16 @@ class DesktopMarianTranslator(
     }
 
     private val cancelFlags = mutableMapOf<MarianModelPack, AtomicBoolean>()
+    private val batchCancelFlag = AtomicBoolean(false)
 
     private val _installedPacks = MutableStateFlow<Set<MarianModelPack>>(scanInstalledPacks())
     val installedPacks: StateFlow<Set<MarianModelPack>> = _installedPacks.asStateFlow()
 
     private val _downloadProgress = MutableStateFlow<Map<MarianModelPack, MarianDownloadProgress>>(emptyMap())
     val downloadProgress: StateFlow<Map<MarianModelPack, MarianDownloadProgress>> = _downloadProgress.asStateFlow()
+
+    private val _batchDownloadState = MutableStateFlow(MarianBatchDownloadState())
+    val batchDownloadState: StateFlow<MarianBatchDownloadState> = _batchDownloadState.asStateFlow()
 
     private val cacheLock = Any()
     private val lruCache = object : LinkedHashMap<String, TranslationOutput>(MAX_CACHE_ENTRIES, 0.75f, true) {
@@ -532,6 +551,8 @@ class DesktopMarianTranslator(
 
     val hasAnyInstalledPack: Boolean
         get() = _installedPacks.value.isNotEmpty()
+
+    fun isAllPacksInstalled(): Boolean = _installedPacks.value.size == MarianModelPack.entries.size
 
     fun refreshInstalledPacks(): Set<MarianModelPack> {
         val set = scanInstalledPacks()
@@ -549,7 +570,17 @@ class DesktopMarianTranslator(
         }
     }
 
-    suspend fun downloadPack(pack: MarianModelPack): Result<File> = withContext(Dispatchers.IO) {
+    fun cancelAllDownloads() {
+        batchCancelFlag.set(true)
+        synchronized(cancelFlags) {
+            cancelFlags.values.forEach { it.set(true) }
+        }
+    }
+
+    suspend fun downloadPack(
+        pack: MarianModelPack,
+        onProgress: ((MarianDownloadProgress) -> Unit)? = null
+    ): Result<File> = withContext(Dispatchers.IO) {
         val cancelFlag = AtomicBoolean(false)
         synchronized(cancelFlags) {
             cancelFlags[pack]?.set(true)
@@ -566,15 +597,15 @@ class DesktopMarianTranslator(
                 val minValidBytes = if (spec.fileName.endsWith(".onnx")) 10_000_000L else 100_000L
                 if (finalFile.isFile && finalFile.length() >= minValidBytes) {
                     completedBefore += finalFile.length()
-                    emitProgress(
-                        MarianDownloadProgress(
-                            pack = pack,
-                            isDownloading = true,
-                            currentFileName = spec.fileName,
-                            downloadedBytes = completedBefore,
-                            totalBytes = totalExpected
-                        )
+                    val dp = MarianDownloadProgress(
+                        pack = pack,
+                        isDownloading = true,
+                        currentFileName = spec.fileName,
+                        downloadedBytes = completedBefore,
+                        totalBytes = totalExpected
                     )
+                    emitProgress(dp)
+                    onProgress?.invoke(dp)
                     continue
                 }
 
@@ -615,16 +646,16 @@ class DesktopMarianTranslator(
                                 val nowMs = System.nanoTime() / 1_000_000L
                                 if (nowMs - lastEmitMs >= 150L) {
                                     val elapsedSec = ((System.nanoTime() - startNs) / 1e9).coerceAtLeast(0.05)
-                                    emitProgress(
-                                        MarianDownloadProgress(
-                                            pack = pack,
-                                            isDownloading = true,
-                                            currentFileName = spec.fileName,
-                                            downloadedBytes = completedBefore + written,
-                                            totalBytes = totalExpected,
-                                            speedBytesPerSec = (sinceStart / elapsedSec).toLong()
-                                        )
+                                    val dp = MarianDownloadProgress(
+                                        pack = pack,
+                                        isDownloading = true,
+                                        currentFileName = spec.fileName,
+                                        downloadedBytes = completedBefore + written,
+                                        totalBytes = totalExpected,
+                                        speedBytesPerSec = (sinceStart / elapsedSec).toLong()
                                     )
+                                    emitProgress(dp)
+                                    onProgress?.invoke(dp)
                                     lastEmitMs = nowMs
                                 }
                             }
@@ -639,14 +670,14 @@ class DesktopMarianTranslator(
 
             check(pack.isDownloaded(modelsRootDir)) { "MarianMT 語言包下載不完整：${pack.displayNameZh}" }
             refreshInstalledPacks()
-            emitProgress(
-                MarianDownloadProgress(
-                    pack = pack,
-                    isDownloading = false,
-                    downloadedBytes = totalExpected,
-                    totalBytes = totalExpected
-                )
+            val doneDp = MarianDownloadProgress(
+                pack = pack,
+                isDownloading = false,
+                downloadedBytes = totalExpected,
+                totalBytes = totalExpected
             )
+            emitProgress(doneDp)
+            onProgress?.invoke(doneDp)
             Result.success(targetDir)
         } catch (ce: CancellationException) {
             emitProgress(MarianDownloadProgress(pack = pack, isDownloading = false, error = "下載已取消"))
@@ -654,6 +685,90 @@ class DesktopMarianTranslator(
         } catch (e: Exception) {
             emitProgress(MarianDownloadProgress(pack = pack, isDownloading = false, error = e.message ?: "下載失敗"))
             Result.failure(e)
+        }
+    }
+
+    suspend fun downloadAllPacks(): Result<Int> = withContext(Dispatchers.IO) {
+        if (!batchDownloadMutex.tryLock()) {
+            return@withContext Result.failure(IllegalStateException("全套 MarianMT 語言包正在下載中"))
+        }
+        batchCancelFlag.set(false)
+        val packs = MarianModelPack.entries
+        val totalAllBytes = packs.sumOf { it.totalApproxBytes }
+        var completedBefore = 0L
+        var doneCount = 0
+        try {
+            refreshInstalledPacks()
+            val already = _installedPacks.value
+            for (pack in packs) {
+                if (pack in already && pack.isDownloaded(modelsRootDir)) {
+                    doneCount++
+                    completedBefore += pack.totalApproxBytes
+                    _batchDownloadState.value = MarianBatchDownloadState(
+                        isDownloading = true,
+                        completedCount = doneCount,
+                        totalCount = packs.size,
+                        currentPack = pack,
+                        downloadedBytes = completedBefore,
+                        totalBytes = totalAllBytes
+                    )
+                    continue
+                }
+                if (batchCancelFlag.get()) throw CancellationException("下載已取消")
+                val baseBefore = completedBefore
+                val activeDone = doneCount
+                val res = downloadPack(pack) { dp ->
+                    _batchDownloadState.value = MarianBatchDownloadState(
+                        isDownloading = true,
+                        completedCount = activeDone,
+                        totalCount = packs.size,
+                        currentPack = pack,
+                        downloadedBytes = (baseBefore + dp.downloadedBytes).coerceAtMost(totalAllBytes),
+                        totalBytes = totalAllBytes,
+                        speedBytesPerSec = dp.speedBytesPerSec
+                    )
+                }
+                if (res.isFailure) {
+                    val err = res.exceptionOrNull()
+                    if (err is CancellationException || batchCancelFlag.get()) {
+                        throw CancellationException("下載已取消")
+                    }
+                    throw err ?: IllegalStateException("下載 ${pack.shortBadgeZh} 失敗")
+                }
+                doneCount++
+                completedBefore += pack.totalApproxBytes
+            }
+            refreshInstalledPacks()
+            _batchDownloadState.value = MarianBatchDownloadState(
+                isDownloading = false,
+                completedCount = doneCount,
+                totalCount = packs.size,
+                downloadedBytes = totalAllBytes,
+                totalBytes = totalAllBytes
+            )
+            Result.success(doneCount)
+        } catch (ce: CancellationException) {
+            _batchDownloadState.value = MarianBatchDownloadState(
+                isDownloading = false,
+                completedCount = doneCount,
+                totalCount = packs.size,
+                downloadedBytes = completedBefore,
+                totalBytes = totalAllBytes,
+                error = "下載已取消"
+            )
+            Result.failure(ce)
+        } catch (e: Exception) {
+            _batchDownloadState.value = MarianBatchDownloadState(
+                isDownloading = false,
+                completedCount = doneCount,
+                totalCount = packs.size,
+                downloadedBytes = completedBefore,
+                totalBytes = totalAllBytes,
+                error = e.message ?: "全套下載失敗"
+            )
+            Result.failure(e)
+        } finally {
+            batchDownloadMutex.unlock()
         }
     }
 
@@ -668,6 +783,27 @@ class DesktopMarianTranslator(
         synchronized(cacheLock) { lruCache.clear() }
         refreshInstalledPacks()
         return ok
+    }
+
+    suspend fun deleteAllPacks(): Int {
+        sessionMutex.withLock {
+            loadedSessions.values.forEach { runCatching { it.close() } }
+            loadedSessions.clear()
+        }
+        val removed = withContext(Dispatchers.IO) {
+            var count = 0
+            for (pack in MarianModelPack.entries) {
+                val dir = File(File(modelsRootDir, "marian"), pack.id)
+                if (dir.exists() && runCatching { dir.deleteRecursively() }.getOrDefault(false)) {
+                    count++
+                }
+            }
+            count
+        }
+        synchronized(cacheLock) { lruCache.clear() }
+        refreshInstalledPacks()
+        _batchDownloadState.value = MarianBatchDownloadState()
+        return removed
     }
 
     suspend fun warmUp(

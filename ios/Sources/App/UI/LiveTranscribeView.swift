@@ -34,7 +34,7 @@ struct LiveTranscribeView: View {
                     warningBanner(banner)
                 }
 
-                if hub.loadedEngine == nil || needsMarianPack {
+                if !prefs.onboardingDismissed || hub.loadedEngine == nil || needsMarianPack {
                     quickStartCard
                 }
 
@@ -89,6 +89,9 @@ struct LiveTranscribeView: View {
         .onChange(of: selectedMode) { _, newMode in
             latencyTab = newMode
         }
+        .onChange(of: prefs.noHistoryMode) { _, newVal in
+            hub.liveState.noHistoryMode = newVal
+        }
     }
 
     private func warningBanner(_ text: String) -> some View {
@@ -103,28 +106,34 @@ struct LiveTranscribeView: View {
     }
 
     private var quickStartCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Label(strings.quickStartTitle, systemImage: "sparkles")
+                Label("新手指引（3 步驟快速上手）", systemImage: "sparkles")
                     .font(.caption.weight(.bold))
                     .foregroundColor(.orange)
                 Spacer()
+                if hub.loadedEngine != nil {
+                    Button("不再顯示") {
+                        prefs.onboardingDismissed = true
+                    }
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                }
                 Button(strings.quickStartGoSettings) {
                     onGoToModels()
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.mini)
             }
-            if hub.loadedEngine == nil {
-                Text(strings.quickStartNeedModel)
-                    .font(.caption2)
-                    .foregroundColor(.white.opacity(0.88))
-            }
-            if needsMarianPack {
-                Text(strings.quickStartNeedMarian)
-                    .font(.caption2)
-                    .foregroundColor(.white.opacity(0.88))
-            }
+            Text("① 前往「模型與設定」下載 Cohere 語音模型，並點擊 MarianMT「一鍵全裝」覆蓋 6 組離線語言包。")
+                .font(.caption2)
+                .foregroundColor(.white.opacity(0.9))
+            Text("② 選擇來源與語言，若不想寫入紀錄頁面可開啟「無紀錄翻譯」。")
+                .font(.caption2)
+                .foregroundColor(.white.opacity(0.9))
+            Text("③ 開始後即可看到即時雙語字幕與扁長 PiP 浮動條，可隨時在設定執行效能實測推薦。")
+                .font(.caption2)
+                .foregroundColor(.white.opacity(0.9))
         }
         .padding(12)
         .background(Color.orange.opacity(0.12))
@@ -147,6 +156,15 @@ struct LiveTranscribeView: View {
                     .lineLimit(2)
             }
             Spacer()
+            if prefs.onboardingDismissed && hub.loadedEngine != nil {
+                Button {
+                    prefs.onboardingDismissed = false
+                } label: {
+                    Image(systemName: "questionmark.circle")
+                        .foregroundColor(accent)
+                }
+                .buttonStyle(.plain)
+            }
             if hub.isModelLoading {
                 ProgressView()
             } else if hub.loadedEngine == nil {
@@ -237,6 +255,21 @@ struct LiveTranscribeView: View {
                 }
                 .pickerStyle(.menu)
                 .font(.caption)
+            }
+
+            HStack {
+                Toggle("無紀錄翻譯（不寫入紀錄頁）", isOn: $prefs.noHistoryMode)
+                    .font(.caption)
+                    .toggleStyle(.switch)
+                if prefs.noHistoryMode {
+                    Text("隱私中")
+                        .font(.caption2.bold())
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.orange.opacity(0.25))
+                        .foregroundColor(.orange)
+                        .cornerRadius(6)
+                }
             }
         }
         .padding(12)
@@ -427,6 +460,11 @@ struct LiveTranscribeView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Spacer()
+                        Button("清空畫面（不影響紀錄）") {
+                            hub.clearLiveDisplayOnly()
+                        }
+                        .font(.caption2)
+                        .foregroundColor(.red.opacity(0.85))
                         Button(copiedMediaBanner ? "✓ \(strings.copiedShort)" : strings.copyBilingual) {
                             let combined = hub.mediaResultTranslated.isEmpty
                                 ? hub.mediaResultOriginal
@@ -468,6 +506,15 @@ struct LiveTranscribeView: View {
                     .font(.caption)
                     .foregroundColor(.secondary)
                 Spacer()
+                if hub.liveState.noHistoryMode {
+                    Text("無紀錄")
+                        .font(.caption2.bold())
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.orange.opacity(0.25))
+                        .foregroundColor(.orange)
+                        .cornerRadius(6)
+                }
                 if !hub.liveState.stickyAutoLangCode.isEmpty {
                     Text("\(strings.lockPrefix)\(hub.liveState.stickyAutoLangCode)")
                         .font(.caption2.bold())
@@ -525,8 +572,8 @@ struct LiveTranscribeView: View {
                     .font(.caption2.bold())
                     .foregroundColor(copiedLiveBanner ? .green : accent)
 
-                    Button(strings.clear) {
-                        hub.clearLiveRecentLines()
+                    Button("清空畫面（不影響紀錄）") {
+                        hub.clearLiveDisplayOnly()
                     }
                     .font(.caption2)
                     .foregroundColor(.red.opacity(0.85))

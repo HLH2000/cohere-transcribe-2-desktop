@@ -27,7 +27,9 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -41,6 +43,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,8 +51,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.cohere.transcribe.core.AppUiLanguage
 import com.cohere.transcribe.core.TranscriptMode
@@ -61,6 +66,7 @@ import com.cohere.transcribe.translator.model.description
 import com.cohere.transcribe.translator.model.displayName
 import com.cohere.transcribe.translator.model.shortBadge
 import com.cohere.transcribe.translator.model.subtitle
+import com.cohere.transcribe.translator.service.AndroidBenchmarkStatus
 import com.cohere.transcribe.translator.translate.BergamotLanguageRouter
 import com.cohere.transcribe.translator.translate.TranslatorBackend
 import com.cohere.transcribe.translator.translate.displayName
@@ -85,6 +91,11 @@ fun ModelsSettingsTab(
     onTestQwenTranslation: () -> Unit,
     onDownloadBergamotPair: (String, String) -> Unit,
     onDeleteBergamotPair: (String, String) -> Unit,
+    onDownloadAllBergamotPairs: () -> Unit,
+    onCancelAllBergamotDownloads: () -> Unit,
+    onDeleteAllBergamotPairs: () -> Unit,
+    onRunBenchmark: () -> Unit,
+    onApplyBenchmarkRecommendation: () -> Unit,
     onTestBergamotTranslation: () -> Unit,
     onTranscriptModeSelected: (TranscriptMode) -> Unit,
     onExecutionProviderSelected: (ExecutionProviderMode) -> Unit,
@@ -113,6 +124,7 @@ fun ModelsSettingsTab(
     val hw = state.hardwareProfile
 
     var advancedExpanded by remember { mutableStateOf(false) }
+    var showBergamotDetails by remember { mutableStateOf(false) }
     var apiEndpointDraft by remember(state.apiEndpoint) { mutableStateOf(state.apiEndpoint) }
     var apiKeyDraft by remember(state.apiKey) { mutableStateOf(state.apiKey) }
     var apiModelDraft by remember(state.apiModel) { mutableStateOf(state.apiModel) }
@@ -178,6 +190,38 @@ fun ModelsSettingsTab(
             )
             IconButton(onClick = onRefreshModels, modifier = Modifier.size(32.dp)) {
                 Icon(Icons.Rounded.Refresh, contentDescription = strings.refresh, modifier = Modifier.size(18.dp))
+            }
+        }
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.42f),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = pickText(
+                        lang,
+                        "說明 • 主流支援語言：繁／簡中文、英文、日文、韓文、法文、德文、西班牙文、義大利文、葡萄牙文、荷蘭文、波蘭文、希臘文、越南文、阿拉伯文（共 14 語 + 自動偵測）",
+                        "Info • Supported Languages: ZH, EN, JA, KO, FR, DE, ES, IT, PT, NL, PL, EL, VI, AR (14 langs + Auto-detect)",
+                        "説明 • 対応言語：中・英・日・韓・仏・独・西・伊・葡・蘭・波・希・越・阿（14言語＋自動検出）",
+                        "설명 • 지원 언어: 중·영·일·한·프·독·스·이·포·네·폴·그·베·아 (14개 + 자동 감지)",
+                        "说明 • 主流支持语言：繁／简中文、英文、日文、韩文、法文、德文、西班牙文、意大利文、葡萄牙文、荷兰文、波兰文、希腊文、越南文、阿拉伯文（14 语 + 自动检测）"
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                )
+                Text(
+                    text = pickText(
+                        lang,
+                        "Nano INT8：低延遲省記憶體（即時字幕首選） • Full INT8：高準確率但較吃記憶體（建議 ≥ 8 GB RAM）",
+                        "Nano INT8: Low-latency default • Full INT8: Higher accuracy, heavier RAM (≥ 8 GB recommended)",
+                        "Nano INT8：低遅延推奨・Full INT8：高精度（RAM 8GB 以上推奨）",
+                        "Nano INT8: 저지연 권장 • Full INT8: 고정밀(8GB RAM 이상 권장)",
+                        "Nano INT8：低延迟省内存（实时字幕首选）• Full INT8：高准确率但较吃内存（建议 ≥ 8 GB RAM）"
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
 
@@ -376,21 +420,108 @@ fun ModelsSettingsTab(
 
                 when (state.translatorBackend) {
                     TranslatorBackend.BERGAMOT_MARIAN, TranslatorBackend.HYBRID_DIRECT -> {
-                        Text(
-                            text = if (state.translatorBackend == TranslatorBackend.BERGAMOT_MARIAN) {
-                                strings.marianAndroidDesc
-                            } else {
-                                strings.hybridAndroidDesc
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        OutlinedButton(
-                            onClick = onTestBergamotTranslation,
-                            enabled = !state.isTestingBergamot
+                        val totalPairs = BergamotLanguageRouter.CURATED_PAIRS.size
+                        val installedCount = BergamotLanguageRouter.CURATED_PAIRS.count { it.key in state.installedBergamotPairs }
+                        val allInstalled = installedCount == totalPairs
+                        val batch = state.bergamotBatchDownload
+
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.42f),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(if (state.isTestingBergamot) strings.testingOrDownloading else strings.testMarianBtn)
+                            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(
+                                    pickText(
+                                        lang,
+                                        "說明 • 主流支援語言：繁／簡中文、英、日、韓、法、德、西、義、葡、荷、波、希、越、阿（${totalPairs} 組雙向模型，自動英文樞紐）",
+                                        "Info • Languages: ZH, EN, JA, KO, FR, DE, ES, IT, PT, NL, PL, EL, VI, AR ($totalPairs curated pairs, auto English pivot)",
+                                        "説明 • 対応言語：中・英・日・韓・仏・独・西・伊・葡・蘭・波・希・越・阿（$totalPairs 組）",
+                                        "설명 • 지원 언어: 중·영·일·한·프·독·스·이·포·네·폴·그·베·아 ($totalPairs 개)",
+                                        "说明 • 主流支持语言：繁／简中文、英、日、韩、法、德、西、意、葡、荷、波、希、越、阿（$totalPairs 组）"
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                                Text(
+                                    text = if (state.translatorBackend == TranslatorBackend.BERGAMOT_MARIAN) {
+                                        "速度 ★★★★★ • 品質 ★★★★☆ • 離線低耗電推薦預設"
+                                    } else {
+                                        strings.hybridAndroidDesc
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
+
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            pickText(
+                                                lang,
+                                                "一鍵全裝全部 $totalPairs 組語言包（$installedCount / $totalPairs）",
+                                                "One-Click Install All $totalPairs Packs ($installedCount / $totalPairs)",
+                                                "全 $totalPairs パック一括導入（$installedCount / $totalPairs）",
+                                                "전체 $totalPairs 개 팩 일괄 설치 ($installedCount / $totalPairs)",
+                                                "一键全装全部 $totalPairs 组语言包（$installedCount / $totalPairs）"
+                                            ),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            pickText(lang, "強制涵蓋全部主流語系，免逐一挑選", "Full offline coverage without manual picking", "主要言語を漏れなく一括導入", "모든 주요 언어 자동 설치", "强制覆盖全部主流语系"),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    when {
+                                        batch.isRunning -> OutlinedButton(onClick = onCancelAllBergamotDownloads) {
+                                            Text(strings.cancel)
+                                        }
+                                        !allInstalled -> Button(onClick = onDownloadAllBergamotPairs) {
+                                            Text(pickText(lang, "一鍵全裝", "Install All", "一括導入", "일괄 설치", "一键全装"))
+                                        }
+                                        else -> Text(
+                                            "✓",
+                                            color = MaterialTheme.colorScheme.secondary,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                                if (batch.isRunning) {
+                                    val prog = if (batch.totalPacks > 0) (batch.completedPacks.toFloat() / batch.totalPacks).coerceIn(0f, 1f) else 0f
+                                    LinearProgressIndicator(progress = { prog }, modifier = Modifier.fillMaxWidth())
+                                    Text(
+                                        "${batch.completedPacks}/${batch.totalPacks} • ${batch.currentPackLabel}",
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                } else if (batch.error != null) {
+                                    Text(batch.error, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(
+                                        onClick = onTestBergamotTranslation,
+                                        enabled = !state.isTestingBergamot
+                                    ) {
+                                        Text(if (state.isTestingBergamot) strings.testingOrDownloading else strings.testMarianBtn)
+                                    }
+                                    if (installedCount > 0 && !batch.isRunning) {
+                                        TextButton(onClick = onDeleteAllBergamotPairs) {
+                                            Text(pickText(lang, "移除全部", "Delete All", "全削除", "모두 삭제", "移除全部"), color = MaterialTheme.colorScheme.error)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         if (state.bergamotTestResult != null) {
                             Text(
                                 text = state.bergamotTestResult,
@@ -402,33 +533,55 @@ fun ModelsSettingsTab(
                                 }
                             )
                         }
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { showBergamotDetails = !showBergamotDetails }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            BergamotLanguageRouter.CURATED_PAIRS.forEach { spec ->
-                                val isInstalled = spec.key in state.installedBergamotPairs
-                                val dlStatus = state.downloadingBergamotPairs[spec.key]
-                                FilterChip(
-                                    selected = isInstalled,
-                                    enabled = dlStatus == null,
-                                    onClick = {
-                                        if (isInstalled) {
-                                            onDeleteBergamotPair(spec.source, spec.target)
-                                        } else {
-                                            onDownloadBergamotPair(spec.source, spec.target)
-                                        }
-                                    },
-                                    label = {
-                                        Text(
-                                            when {
-                                                dlStatus != null -> dlStatus
-                                                isInstalled -> "✓ ${spec.displayLabel(lang)} ×"
-                                                else -> "↓ ${spec.displayLabel(lang)} (${spec.approxSizeMb}MB)"
+                            Text(
+                                pickText(lang, "檢視 $totalPairs 組語言包明細", "Inspect $totalPairs Individual Packs", "$totalPairs パック詳細", "$totalPairs 개 팩 상세", "查看 $totalPairs 组语言包明细"),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(
+                                if (showBergamotDetails) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        AnimatedVisibility(visible = showBergamotDetails) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                BergamotLanguageRouter.CURATED_PAIRS.forEach { spec ->
+                                    val isInstalled = spec.key in state.installedBergamotPairs
+                                    val dlStatus = state.downloadingBergamotPairs[spec.key]
+                                    FilterChip(
+                                        selected = isInstalled,
+                                        enabled = dlStatus == null,
+                                        onClick = {
+                                            if (isInstalled) {
+                                                onDeleteBergamotPair(spec.source, spec.target)
+                                            } else {
+                                                onDownloadBergamotPair(spec.source, spec.target)
                                             }
-                                        )
-                                    }
-                                )
+                                        },
+                                        label = {
+                                            Text(
+                                                when {
+                                                    dlStatus != null -> dlStatus
+                                                    isInstalled -> "✓ ${spec.displayLabel(lang)} ×"
+                                                    else -> "↓ ${spec.displayLabel(lang)} (${spec.approxSizeMb}MB)"
+                                                }
+                                            )
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
@@ -490,6 +643,116 @@ fun ModelsSettingsTab(
                             onClick = { onSaveApiConfig(apiEndpointDraft, apiKeyDraft, apiModelDraft) }
                         ) {
                             Text(strings.saveApiConfig)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Section 2.2: On-Device Translation Benchmark & Recommendation
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Rounded.Speed, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            pickText(lang, "本機翻譯效能實測（Benchmark）與推薦指引", "On-Device Translation Benchmark & Guide", "ローカル翻訳ベンチマーク・推奨", "로컬 번역 벤치마크 및 추천", "本机翻译效能实测（Benchmark）与推荐指引"),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            pickText(lang, "自動比較 MarianMT、Qwen3.5 與 Google 直譯延遲，測試後自動卸載暫存模型。", "Compares MarianMT, Qwen3.5, and Google Direct; auto-unloads temporary LLM after testing.", "MarianMT・Qwen3.5・Google の遅延を実測比較します。", "MarianMT·Qwen3.5·Google 속도를 실측 비교합니다.", "自动比较 MarianMT、Qwen3.5 与 Google 直译延迟。"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Button(enabled = !state.isBenchmarkRunning, onClick = onRunBenchmark) {
+                        if (state.isBenchmarkRunning) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(6.dp))
+                            Text(pickText(lang, "實測中…", "Testing…", "計測中…", "측정 중…", "实测中…"))
+                        } else {
+                            Text(pickText(lang, "執行實測", "Run", "実測", "실행", "执行实测"))
+                        }
+                    }
+                }
+                state.benchmarkReport?.let { report ->
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = Color(0x2210B981),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                report.recommendationReason,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = Color(0xFF047857),
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (report.recommendedBackend != null) {
+                                OutlinedButton(onClick = onApplyBenchmarkRecommendation) {
+                                    Text(pickText(lang, "套用推薦引擎", "Apply", "推奨適用", "적용", "应用推荐"))
+                                }
+                            }
+                        }
+                    }
+                    report.entries.forEach { entry ->
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(entry.engineName, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                    when (entry.status) {
+                                        AndroidBenchmarkStatus.MEASURED -> Text(
+                                            "${entry.avgLatencyMs} ms • ${"%.1f".format(entry.charsPerSec)} c/s",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        AndroidBenchmarkStatus.NOT_INSTALLED -> Text(
+                                            pickText(lang, "未安裝", "Not Installed", "未導入", "미설치", "未安装"),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        AndroidBenchmarkStatus.FAILED -> Text(
+                                            pickText(lang, "測試失敗", "Failed", "失敗", "실패", "测试失败"),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                }
+                                if (entry.sampleTranslation.isNotBlank()) {
+                                    Text(
+                                        "↳ ${entry.sampleTranslation}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                } else if (entry.note.isNotBlank()) {
+                                    Text(
+                                        entry.note,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
                     }
                 }

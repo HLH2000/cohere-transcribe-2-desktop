@@ -48,7 +48,53 @@ public struct LiveSubtitleState: Equatable, Sendable {
     public var stickyAutoLangCode: String = ""
     public var statusText: String = "待命中"
     public var errorMessage: String?
+    public var noHistoryMode: Bool = false
     public var recentLines: [LiveSubtitleLine] = []
+}
+
+public enum IOSBenchmarkStatus: String, Sendable {
+    case measured
+    case notInstalled
+    case failed
+}
+
+public struct IOSBenchmarkEntry: Identifiable, Sendable {
+    public let id: String
+    public let backend: IOSTranslatorBackend
+    public let engineName: String
+    public let status: IOSBenchmarkStatus
+    public let avgLatencyMs: Int64
+    public let charsPerSec: Double
+    public let sampleTranslation: String
+    public let note: String
+
+    public init(
+        id: String = UUID().uuidString,
+        backend: IOSTranslatorBackend,
+        engineName: String,
+        status: IOSBenchmarkStatus,
+        avgLatencyMs: Int64 = 0,
+        charsPerSec: Double = 0,
+        sampleTranslation: String = "",
+        note: String = ""
+    ) {
+        self.id = id
+        self.backend = backend
+        self.engineName = engineName
+        self.status = status
+        self.avgLatencyMs = avgLatencyMs
+        self.charsPerSec = charsPerSec
+        self.sampleTranslation = sampleTranslation
+        self.note = note
+    }
+}
+
+public struct IOSBenchmarkReport: Sendable {
+    public let timestamp: Date
+    public let targetLanguage: TargetLanguage
+    public let entries: [IOSBenchmarkEntry]
+    public let recommendedBackend: IOSTranslatorBackend?
+    public let recommendationReason: String
 }
 
 @MainActor
@@ -77,6 +123,8 @@ public final class IOSEngineHub: ObservableObject {
 
     @Published public var liveState = LiveSubtitleState()
     @Published public var historyItems: [IOSHistoryItem] = []
+    @Published public var benchmarkReport: IOSBenchmarkReport?
+    @Published public var isBenchmarkRunning: Bool = false
     @Published public var statsByMode: [InputMode: ModeLatencyStats] = [
         .systemAudio: ModeLatencyStats(mode: .systemAudio),
         .microphone: ModeLatencyStats(mode: .microphone),
@@ -97,6 +145,7 @@ public final class IOSEngineHub: ObservableObject {
         historyItems = historyRepo.loadAll()
         let strings = prefs.strings
         liveState.statusText = strings.standby
+        liveState.noHistoryMode = prefs.noHistoryMode
         modelStatusMessage = strings.modelNotLoaded
         pipManager.applyLocalization(
             emptyPlaceholder: strings.pipEmptyPlaceholder,
@@ -129,6 +178,13 @@ public final class IOSEngineHub: ObservableObject {
         liveState.interimTranslated = ""
         liveState.latestOriginal = ""
         liveState.latestTranslated = ""
+    }
+
+    public func clearLiveDisplayOnly() {
+        clearLiveRecentLines()
+        mediaResultOriginal = ""
+        mediaResultTranslated = ""
+        mediaStatusText = ""
     }
 
     public func refreshLocalizedPlaceholders() {
@@ -208,14 +264,15 @@ public final class IOSEngineHub: ObservableObject {
     }
 
     public func appendHistoryAndRecordStats(_ item: IOSHistoryItem, measurement: LatencyMeasurement) {
+        var current = statsByMode[measurement.inputMode] ?? ModeLatencyStats(mode: measurement.inputMode)
+        current = current.record(measurement)
+        statsByMode[measurement.inputMode] = current
+        guard !prefs.noHistoryMode else { return }
         historyItems.insert(item, at: 0)
         if historyItems.count > 500 {
             historyItems = Array(historyItems.prefix(500))
         }
         historyRepo.saveAll(historyItems)
-        var current = statsByMode[measurement.inputMode] ?? ModeLatencyStats(mode: measurement.inputMode)
-        current = current.record(measurement)
-        statsByMode[measurement.inputMode] = current
     }
 
     public func resetStats(for mode: InputMode) {
@@ -227,9 +284,153 @@ public final class IOSEngineHub: ObservableObject {
         historyRepo.saveAll(historyItems)
     }
 
-    public func clearAllHistory() {
+    public func clearHistory(forMode mode: InputMode) {
+        historyItems.removeAll { $0.inputModeId == mode.rawValue }
+        historyRepo.saveAll(historyItems)
+    }
+
+    public func clearAllHistoryIncludingLive() {
         historyItems.removeAll()
         historyRepo.saveAll(historyItems)
+        clearLiveDisplayOnly()
+        pipManager.updateSubtitle(
+            original: "",
+            translated: "",
+            status: prefs.strings.pipDefaultStatus,
+            showOriginal: prefs.pipShowOriginal,
+            fontSize: prefs.pipFontSize,
+            aspectPreset: prefs.pipAspectPreset
+        )
+    }
+
+    public func clearAllHistory() {
+        clearAllHistoryIncludingLive()
+    }
+
+    public func runTranslationBenchmark() {
+        guard !isBenchmarkRunning else { return }
+        isBenchmarkRunning = true
+        let targetLang = prefs.targetLanguage
+        let sampleSrc: CohereLanguage = targetLang == .en ? .zh : .en
+        let sampleText = targetLang == .en
+            ? "今天的天氣非常適合測試即時離線字幕翻譯速度。"
+            : "Real-time offline subtitle translation is now running smoothly on your device."
+        let convertTw = prefs.convertChineseToTraditional
+        let threads = prefs.numThreads
+        let qwenVariant = prefs.selectedQwenVariant
+        let useMetal = prefs.qwenUseMetal
+        let wasQwenLoaded = qwenTranslator.isLoaded
+
+        Task { [weak self] in
+            guard let self else { return }
+            var entries: [IOSBenchmarkEntry] = []
+
+            // 1. MarianMT INT8 ONNX
+            if self.marianTranslator.hasAnyInstalledPack {
+                let t0 = DispatchTime.now().uptimeNanoseconds
+                do {
+                    let out = try await self.translationRouter.translate(
+                        IOSTranslationRouter.RouteRequest(
+                            text: sampleText,
+                            sourceLanguage: sampleSrc,
+                            targetLanguage: targetLang,
+                            backend: .marianMt,
+                            convertChineseToTraditional: convertTw,
+                            numThreads: threads,
+                            qwenVariant: qwenVariant,
+                            qwenUseMetal: useMetal
+                        )
+                    )
+                    let ms = max(Int64(1), Int64((DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000))
+                    let cps = Double(sampleText.count) * 1000.0 / Double(ms)
+                    entries.append(IOSBenchmarkEntry(backend: .marianMt, engineName: "MarianMT INT8 ONNX", status: .measured, avgLatencyMs: ms, charsPerSec: cps, sampleTranslation: out.translatedText, note: "免網路 • 推薦預設"))
+                } catch {
+                    entries.append(IOSBenchmarkEntry(backend: .marianMt, engineName: "MarianMT INT8 ONNX", status: .failed, note: error.localizedDescription))
+                }
+            } else {
+                entries.append(IOSBenchmarkEntry(backend: .marianMt, engineName: "MarianMT INT8 ONNX", status: .notInstalled, note: "請先一鍵全裝 6 組語言包"))
+            }
+
+            // 2. Local Qwen3.5 GGUF
+            if wasQwenLoaded || qwenVariant.isDownloaded() {
+                let t0 = DispatchTime.now().uptimeNanoseconds
+                do {
+                    if !wasQwenLoaded {
+                        self.qwenTranslator.loadModel(variant: qwenVariant, numThreads: threads, useMetal: useMetal)
+                    }
+                    let out = try await self.translationRouter.translate(
+                        IOSTranslationRouter.RouteRequest(
+                            text: sampleText,
+                            sourceLanguage: sampleSrc,
+                            targetLanguage: targetLang,
+                            backend: .localQwen,
+                            convertChineseToTraditional: convertTw,
+                            numThreads: threads,
+                            qwenVariant: qwenVariant,
+                            qwenUseMetal: useMetal
+                        )
+                    )
+                    let ms = max(Int64(1), Int64((DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000))
+                    let cps = Double(sampleText.count) * 1000.0 / Double(ms)
+                    entries.append(IOSBenchmarkEntry(backend: .localQwen, engineName: "Qwen3.5 Local LLM", status: .measured, avgLatencyMs: ms, charsPerSec: cps, sampleTranslation: out.translatedText, note: "高準確度但較吃算力與記憶體"))
+                } catch {
+                    entries.append(IOSBenchmarkEntry(backend: .localQwen, engineName: "Qwen3.5 Local LLM", status: .failed, note: error.localizedDescription))
+                }
+                if !wasQwenLoaded {
+                    self.qwenTranslator.unloadModel()
+                }
+            } else {
+                entries.append(IOSBenchmarkEntry(backend: .localQwen, engineName: "Qwen3.5 Local LLM", status: .notInstalled, note: "尚未下載本機 Qwen 模型"))
+            }
+
+            // 3. Google Direct online / hybrid
+            let t0 = DispatchTime.now().uptimeNanoseconds
+            do {
+                let out = try await self.translationRouter.translate(
+                    IOSTranslationRouter.RouteRequest(
+                        text: sampleText,
+                        sourceLanguage: sampleSrc,
+                        targetLanguage: targetLang,
+                        backend: .hybridDirect,
+                        convertChineseToTraditional: convertTw,
+                        numThreads: threads,
+                        qwenVariant: qwenVariant,
+                        qwenUseMetal: useMetal
+                    )
+                )
+                let ms = max(Int64(1), Int64((DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000))
+                let cps = Double(sampleText.count) * 1000.0 / Double(ms)
+                entries.append(IOSBenchmarkEntry(backend: .hybridDirect, engineName: "Google 線上直譯 / 混合", status: .measured, avgLatencyMs: ms, charsPerSec: cps, sampleTranslation: out.translatedText, note: "需網路連線"))
+            } catch {
+                entries.append(IOSBenchmarkEntry(backend: .hybridDirect, engineName: "Google 線上直譯 / 混合", status: .failed, note: error.localizedDescription))
+            }
+
+            let measured = entries.filter { $0.status == .measured }
+            let marian = measured.first { $0.backend == .marianMt }
+            let best = marian ?? measured.min(by: { $0.avgLatencyMs < $1.avgLatencyMs })
+            let reason: String
+            if let m = marian {
+                reason = "推薦：MarianMT INT8（實測 \(m.avgLatencyMs) ms，免網路且不佔 LLM 記憶體）"
+            } else if let b = best {
+                reason = "推薦：\(b.engineName)（實測 \(b.avgLatencyMs) ms；離線極速建議一鍵全裝 MarianMT）"
+            } else {
+                reason = "建議先一鍵全裝 MarianMT 語言包後再執行實測。"
+            }
+
+            self.benchmarkReport = IOSBenchmarkReport(
+                timestamp: Date(),
+                targetLanguage: targetLang,
+                entries: entries,
+                recommendedBackend: best?.backend ?? .marianMt,
+                recommendationReason: reason
+            )
+            self.isBenchmarkRunning = false
+        }
+    }
+
+    public func applyBenchmarkRecommendation() {
+        guard let rec = benchmarkReport?.recommendedBackend else { return }
+        prefs.translatorBackend = rec
     }
 
     public func transcribeMediaFile(url: URL, displayName: String) {
