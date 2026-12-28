@@ -410,7 +410,7 @@ class DesktopCTranslate2Translator(
     private var workerProcess: Process? = null
     private var workerWriter: BufferedWriter? = null
     private var workerReader: BufferedReader? = null
-    private var loadedModelKey: String = ""
+    private val loadedSlotKeys = LinkedHashSet<String>()
 
     val opusPackOrder: List<Ct2ModelPack>
         get() = Ct2ModelPack.opusQuickPacks
@@ -734,6 +734,7 @@ class DesktopCTranslate2Translator(
         customModelDir: String = "",
         convertChineseToTraditional: Boolean = true,
         isInterim: Boolean = false,
+        lowLatencyMode: Boolean = false,
         numThreads: Int = DesktopPlatform.cpuCores.coerceIn(4, 8)
     ): TranslationOutput = withContext(Dispatchers.IO) {
         val clean = text.trim()
@@ -758,6 +759,11 @@ class DesktopCTranslate2Translator(
             )
         }
 
+        val effectiveThreads = if (lowLatencyMode) numThreads.coerceIn(2, 4) else numThreads
+        val useFastDecode = isInterim || lowLatencyMode
+        val beamSize = if (useFastDecode) 1 else 2
+        val maxDecodeLen = if (isInterim) 48 else if (lowLatencyMode) 96 else 160
+
         // Handle optional custom CTranslate2 directory if provided and contains model.bin
         val customDir = customModelDir.trim().takeIf { it.isNotEmpty() }?.let(::File)
         if (customDir != null && File(customDir, "model.bin").isFile) {
@@ -771,7 +777,9 @@ class DesktopCTranslate2Translator(
                     srcLangToken = if (isM2m) m2mLangToken(detection.baseCode) else "",
                     tgtLangToken = if (isM2m) m2mLangToken(tgtBase) else "",
                     isInterim = isInterim,
-                    numThreads = numThreads
+                    numThreads = effectiveThreads,
+                    beamSize = beamSize,
+                    maxDecodingLength = maxDecodeLen
                 )
             }
             val finalText = if (targetLanguage == TargetLanguage.ZH_TW && convertChineseToTraditional) {
@@ -797,13 +805,10 @@ class DesktopCTranslate2Translator(
         )
 
         val cacheKey = "${detection.baseCode}|${targetLanguage.code}|$convertChineseToTraditional|$preferredMode|$clean"
-        if (!isInterim) {
-            synchronized(cacheLock) {
-                lruCache[cacheKey]?.let { return@withContext it }
-            }
+        synchronized(cacheLock) {
+            lruCache[cacheKey]?.let { return@withContext it }
         }
 
-        val beamSize = if (isInterim) 1 else 2
         val (translated, label) = when (plan) {
             is Ct2RoutePlan.SameLanguage -> clean to "原語言直出"
             is Ct2RoutePlan.Direct -> {
@@ -820,8 +825,9 @@ class DesktopCTranslate2Translator(
                         srcLangToken = if (p.isMultilingual) m2mLangToken(detection.baseCode) else "",
                         tgtLangToken = if (p.isMultilingual) m2mLangToken(tgtBase) else "",
                         isInterim = isInterim,
-                        numThreads = numThreads,
-                        beamSize = beamSize
+                        numThreads = effectiveThreads,
+                        beamSize = beamSize,
+                        maxDecodingLength = maxDecodeLen
                     )
                 }
                 res to p.shortBadgeZh
@@ -829,30 +835,37 @@ class DesktopCTranslate2Translator(
             is Ct2RoutePlan.PivotViaEnglish -> {
                 val p1 = plan.firstPack
                 val p2 = plan.secondPack
-                val enText = workerMutex.withLock {
-                    translateChunksLocked(
+                val finalOut = workerMutex.withLock {
+                    val dir1 = File(modelsRootDir, p1.id)
+                    val dir2 = File(modelsRootDir, p2.id)
+                    val type1 = if (p1.isMultilingual) "m2m100" else "opus_mt"
+                    val type2 = if (p2.isMultilingual) "m2m100" else "opus_mt"
+                    // Ensure both slots are hot in one lock acquisition so zero cmd:load IPC runs per sentence.
+                    preloadModelLocked(dir1, type1, p1, effectiveThreads)
+                    preloadModelLocked(dir2, type2, p2, effectiveThreads)
+                    val enText = translateChunksLocked(
                         text = clean,
-                        modelDir = File(modelsRootDir, p1.id),
-                        modelType = if (p1.isMultilingual) "m2m100" else "opus_mt",
+                        modelDir = dir1,
+                        modelType = type1,
                         pack = p1,
                         srcLangToken = if (p1.isMultilingual) m2mLangToken(detection.baseCode) else "",
                         tgtLangToken = if (p1.isMultilingual) "__en__" else "",
                         isInterim = isInterim,
-                        numThreads = numThreads,
-                        beamSize = beamSize
+                        numThreads = effectiveThreads,
+                        beamSize = beamSize,
+                        maxDecodingLength = maxDecodeLen
                     )
-                }
-                val finalOut = workerMutex.withLock {
                     translateChunksLocked(
                         text = enText,
-                        modelDir = File(modelsRootDir, p2.id),
-                        modelType = if (p2.isMultilingual) "m2m100" else "opus_mt",
+                        modelDir = dir2,
+                        modelType = type2,
                         pack = p2,
                         srcLangToken = if (p2.isMultilingual) "__en__" else "",
                         tgtLangToken = if (p2.isMultilingual) m2mLangToken(tgtBase) else "",
                         isInterim = isInterim,
-                        numThreads = numThreads,
-                        beamSize = beamSize
+                        numThreads = effectiveThreads,
+                        beamSize = beamSize,
+                        maxDecodingLength = maxDecodeLen
                     )
                 }
                 finalOut to "${p1.shortBadgeZh} → ${p2.shortBadgeZh.removePrefix("CT2 ")}"
@@ -894,7 +907,12 @@ class DesktopCTranslate2Translator(
     ) {
         val modelKey = "${modelDir.absolutePath}|$modelType|$numThreads"
         ensureWorkerStartedLocked()
-        if (loadedModelKey == modelKey) return
+        if (modelKey in loadedSlotKeys) {
+            loadedSlotKeys.remove(modelKey)
+            loadedSlotKeys.add(modelKey)
+            _snapshot.update { it.copy(loadedPack = pack, isRunning = true, lastError = null) }
+            return
+        }
         val loadReq = JSONObject()
             .put("cmd", "load")
             .put("modelDir", modelDir.absolutePath)
@@ -907,7 +925,16 @@ class DesktopCTranslate2Translator(
             _snapshot.update { it.copy(lastError = err) }
             error(err)
         }
-        loadedModelKey = modelKey
+        if (modelType == "m2m100") {
+            loadedSlotKeys.clear()
+        } else {
+            loadedSlotKeys.removeAll { it.contains("|m2m100|") }
+            while (loadedSlotKeys.size >= MAX_OPUS_SLOTS) {
+                val oldest = loadedSlotKeys.firstOrNull() ?: break
+                loadedSlotKeys.remove(oldest)
+            }
+        }
+        loadedSlotKeys.add(modelKey)
         _snapshot.value = Ct2EngineSnapshot(
             loadedPack = pack,
             isRunning = true,
@@ -925,7 +952,8 @@ class DesktopCTranslate2Translator(
         tgtLangToken: String,
         isInterim: Boolean,
         numThreads: Int,
-        beamSize: Int = 2
+        beamSize: Int = 2,
+        maxDecodingLength: Int = if (isInterim) 64 else 160
     ): String {
         preloadModelLocked(
             modelDir = modelDir,
@@ -943,11 +971,12 @@ class DesktopCTranslate2Translator(
             if (c.isEmpty()) continue
             val req = JSONObject()
                 .put("cmd", "translate")
+                .put("modelDir", modelDir.absolutePath)
                 .put("text", c)
                 .put("sourceLang", srcLangToken)
                 .put("targetPrefix", tgtLangToken)
                 .put("beamSize", beamSize)
-                .put("maxDecodingLength", if (isInterim) 64 else 160)
+                .put("maxDecodingLength", maxDecodingLength)
             val resp = sendCommandLocked(req)
             if (!resp.optBoolean("ok", false)) {
                 val err = resp.optString("error", "CTranslate2 翻譯失敗")
@@ -986,7 +1015,7 @@ class DesktopCTranslate2Translator(
         workerProcess = proc
         workerWriter = w
         workerReader = r
-        loadedModelKey = ""
+        loadedSlotKeys.clear()
     }
 
     private fun sendCommandLocked(payload: JSONObject): JSONObject {
@@ -1016,7 +1045,7 @@ class DesktopCTranslate2Translator(
         workerWriter = null
         workerReader = null
         workerProcess = null
-        loadedModelKey = ""
+        loadedSlotKeys.clear()
         synchronized(cacheLock) { lruCache.clear() }
         if (w != null) {
             runCatching {
@@ -1043,6 +1072,7 @@ class DesktopCTranslate2Translator(
 
     companion object {
         private const val MAX_CACHE_ENTRIES = 192
+        private const val MAX_OPUS_SLOTS = 2
 
         fun m2mLangToken(baseCode: String): String {
             val normalized = when (baseCode.lowercase(Locale.ROOT).substringBefore('-')) {

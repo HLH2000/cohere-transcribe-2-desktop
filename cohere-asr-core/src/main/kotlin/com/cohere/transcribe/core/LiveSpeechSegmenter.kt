@@ -91,7 +91,11 @@ class LiveSpeechSegmenter(
     private var pendingLen = 0
     private val frameScratch = FloatArray(frameSamples)
 
-    private val preRollFrames = ArrayDeque<FloatArray>()
+    // Zero-allocation circular pre-roll ring (only copies out when speech starts)
+    private var preRollRing = Array(16) { FloatArray(frameSamples) }
+    private var preRollWriteIdx = 0
+    private var preRollCount = 0
+
     private val speechFrames = ArrayList<FloatArray>(256)
     private val speechFrameProbs = ArrayList<Float>(256)
     private val speechFrameRms = ArrayList<Float>(256)
@@ -101,7 +105,23 @@ class LiveSpeechSegmenter(
     private var trailingSilenceFrames = 0
     private var framesSinceLastInterim = 0
 
-    // Adaptive Auto-VAD online EMA state
+    // Cached config-derived frame counts (recomputed only when config reference changes)
+    private val frameMs: Double = frameSamples * 1000.0 / sampleRate
+    private var cachedConfigRef: VadConfig? = null
+    private var cachedMaxPreRollFrames = 4
+    private var cachedMinSpeechFrames = 8
+    private var cachedManualHangoverFrames = 10
+    private var cachedManualSoftSplitFrames = 68
+    private var cachedManualHardSplitFrames = 118
+    private var cachedInterimIntervalFrames = 30
+    private var cachedMinInterimFrames = 20
+    private val softDipFrames = max(1, (96.0 / frameMs).toInt())
+    private val tailKeepFrames = max(1, (64.0 / frameMs).toInt())
+    private val hardSearchFrames = max(1, (1_200.0 / frameMs).toInt())
+    private val manualInterimSuppressTailFrames = max(1, (450.0 / frameMs).toInt())
+    private val autoInterimSuppressTailFrames = max(1, (650.0 / frameMs).toInt())
+
+    // Adaptive Auto-VAD v2 online EMA state
     @Volatile private var ambientProbEma = 0.05f
     @Volatile private var ambientRmsEma = 0.004f
     @Volatile private var utteranceDurationEmaMs = 2_400f
@@ -109,11 +129,39 @@ class LiveSpeechSegmenter(
     @Volatile private var recentHardSplitRatio = 0f
     private var framesSinceLastEmission = 0
 
+    /**
+     * Optional controller-driven interim cooldown override based on live ASR RTF.
+     * - `> 0`: minimum interval between interim snapshots in ms
+     * - `< 0`: suppress interim snapshots while overloaded
+     * - `0`: use config default (min 950 ms when Auto-VAD is enabled)
+     */
+    @Volatile var dynamicInterimCooldownMs: Int = 0
+
     var lastSpeechProb: Float = 0f
+        private set
+
+    var lastFrameRms: Float = 0f
         private set
 
     val isSpeaking: Boolean
         get() = inSpeech
+
+    private fun ensureConfigCache(cfg: VadConfig) {
+        if (cfg === cachedConfigRef) return
+        cachedConfigRef = cfg
+        cachedMaxPreRollFrames = max(1, (cfg.preRollMs / frameMs).toInt())
+        if (preRollRing.size < cachedMaxPreRollFrames) {
+            preRollRing = Array(cachedMaxPreRollFrames) { FloatArray(frameSamples) }
+            preRollWriteIdx = 0
+            preRollCount = 0
+        }
+        cachedMinSpeechFrames = max(1, (cfg.minSpeechMs / frameMs).toInt())
+        cachedManualHangoverFrames = max(1, (cfg.hangoverSilenceMs / frameMs).toInt())
+        cachedManualSoftSplitFrames = max(cachedMinSpeechFrames + 1, (cfg.softSplitMs / frameMs).toInt())
+        cachedManualHardSplitFrames = max(cachedManualSoftSplitFrames + 1, (cfg.hardSplitMs / frameMs).toInt())
+        cachedInterimIntervalFrames = max(1, (cfg.interimIntervalMs / frameMs).toInt())
+        cachedMinInterimFrames = max(1, (cfg.minInterimMs / frameMs).toInt())
+    }
 
     fun autoVadTelemetry(): AutoVadTelemetry {
         val cfg = config
@@ -139,14 +187,13 @@ class LiveSpeechSegmenter(
         }
         val effStart = resolveAutoStartThreshold()
         val effEnd = resolveAutoEndThreshold(effStart)
-        val (hangMs, softMs, hardMs) = resolveAutoTimings(pace)
         return AutoVadTelemetry(
             enabled = true,
             effectiveStartThreshold = effStart,
             effectiveEndThreshold = effEnd,
-            effectiveHangoverMs = hangMs,
-            effectiveSoftSplitMs = softMs,
-            effectiveHardSplitMs = hardMs,
+            effectiveHangoverMs = resolveAutoHangoverMs(pace),
+            effectiveSoftSplitMs = resolveAutoSoftSplitMs(pace),
+            effectiveHardSplitMs = resolveAutoHardSplitMs(pace),
             ambientProbEma = ambientProbEma,
             ambientRmsEma = ambientRmsEma,
             noiseLevel = noise,
@@ -155,11 +202,11 @@ class LiveSpeechSegmenter(
     }
 
     private fun resolveAutoStartThreshold(): Float {
-        return (0.36f + ambientProbEma * 0.95f).coerceIn(0.35f, 0.68f)
+        return (0.42f + ambientProbEma * 0.95f).coerceIn(0.40f, 0.72f)
     }
 
     private fun resolveAutoEndThreshold(effectiveStart: Float): Float {
-        return (effectiveStart * 0.62f).coerceIn(0.22f, 0.46f)
+        return (effectiveStart * 0.64f).coerceIn(0.24f, 0.48f)
     }
 
     private fun resolveSpeechPace(): AutoVadPace = when {
@@ -168,13 +215,25 @@ class LiveSpeechSegmenter(
         else -> AutoVadPace.NORMAL
     }
 
-    private fun resolveAutoTimings(pace: AutoVadPace): Triple<Int, Int, Int> = when (pace) {
-        AutoVadPace.FAST -> Triple(250, 1_900, 3_400)
-        AutoVadPace.DELIBERATE -> Triple(400, 2_600, 4_600)
-        AutoVadPace.NORMAL -> Triple(310, 2_200, 3_900)
+    private fun resolveAutoHangoverMs(pace: AutoVadPace): Int = when (pace) {
+        AutoVadPace.FAST -> 200
+        AutoVadPace.DELIBERATE -> 360
+        AutoVadPace.NORMAL -> 240
     }
 
-    private fun recordEmittedSegment(segmentFrames: Int, frameMs: Double, isHardSplit: Boolean) {
+    private fun resolveAutoSoftSplitMs(pace: AutoVadPace): Int = when (pace) {
+        AutoVadPace.FAST -> 1_450
+        AutoVadPace.DELIBERATE -> 2_300
+        AutoVadPace.NORMAL -> 1_750
+    }
+
+    private fun resolveAutoHardSplitMs(pace: AutoVadPace): Int = when (pace) {
+        AutoVadPace.FAST -> 2_600
+        AutoVadPace.DELIBERATE -> 4_100
+        AutoVadPace.NORMAL -> 3_100
+    }
+
+    private fun recordEmittedSegment(segmentFrames: Int, isHardSplit: Boolean) {
         val segMs = (segmentFrames * frameMs).toFloat()
         utteranceDurationEmaMs = (0.78f * utteranceDurationEmaMs + 0.22f * segMs).coerceIn(400f, 8_000f)
         recentHardSplitRatio = if (isHardSplit) {
@@ -184,9 +243,18 @@ class LiveSpeechSegmenter(
         }
     }
 
+    private fun pushPreRollFrame(frame: FloatArray, maxFrames: Int) {
+        val slot = preRollRing[preRollWriteIdx]
+        System.arraycopy(frame, 0, slot, 0, frameSamples)
+        preRollWriteIdx++
+        if (preRollWriteIdx >= maxFrames) preRollWriteIdx = 0
+        if (preRollCount < maxFrames) preRollCount++
+    }
+
     fun reset() {
         pendingLen = 0
-        preRollFrames.clear()
+        preRollWriteIdx = 0
+        preRollCount = 0
         clearSpeechBuffers()
         inSpeech = false
         consecutiveStartFrames = 0
@@ -199,6 +267,7 @@ class LiveSpeechSegmenter(
         recentHardSplitRatio = 0f
         framesSinceLastEmission = 0
         lastSpeechProb = 0f
+        lastFrameRms = 0f
     }
 
     /**
@@ -226,46 +295,36 @@ class LiveSpeechSegmenter(
 
     private fun processExactFrame(frame: FloatArray, events: MutableList<SegmenterEvent>) {
         val cfg = config
-        val frameMs = frameSamples * 1000.0 / sampleRate
+        ensureConfigCache(cfg)
+
         val prob = speechProbProvider(frame).coerceIn(0f, 1f)
         lastSpeechProb = prob
         val rms = EnergyVadDetector.computeRms(frame, frameSamples)
+        lastFrameRms = rms
 
         val autoVad = cfg.autoVadEnabled
         val effectiveStart: Float
         val effectiveEnd: Float
-        val effectiveHangoverMs: Int
-        val effectiveSoftSplitMs: Int
-        val effectiveHardSplitMs: Int
+        val hangoverFrames: Int
+        val minSpeechFrames = cachedMinSpeechFrames
+        val softSplitFrames: Int
+        val hardSplitFrames: Int
         if (autoVad) {
+            val pace = resolveSpeechPace()
             effectiveStart = resolveAutoStartThreshold()
             effectiveEnd = resolveAutoEndThreshold(effectiveStart)
-            val (hangMs, softMs, hardMs) = resolveAutoTimings(resolveSpeechPace())
-            effectiveHangoverMs = hangMs
-            effectiveSoftSplitMs = softMs
-            effectiveHardSplitMs = hardMs
+            hangoverFrames = max(1, (resolveAutoHangoverMs(pace) / frameMs).toInt())
+            softSplitFrames = max(minSpeechFrames + 1, (resolveAutoSoftSplitMs(pace) / frameMs).toInt())
+            hardSplitFrames = max(softSplitFrames + 1, (resolveAutoHardSplitMs(pace) / frameMs).toInt())
         } else {
             effectiveStart = cfg.startThreshold
             effectiveEnd = cfg.endThreshold
-            effectiveHangoverMs = cfg.hangoverSilenceMs
-            effectiveSoftSplitMs = cfg.softSplitMs
-            effectiveHardSplitMs = cfg.hardSplitMs
+            hangoverFrames = cachedManualHangoverFrames
+            softSplitFrames = cachedManualSoftSplitFrames
+            hardSplitFrames = cachedManualHardSplitFrames
         }
         val useStrictFilter = cfg.enableStrictVadFilter || autoVad
-
-        val maxPreRollFrames = max(1, (cfg.preRollMs / frameMs).toInt())
-        val hangoverFrames = max(1, (effectiveHangoverMs / frameMs).toInt())
-        val minSpeechFrames = max(1, (cfg.minSpeechMs / frameMs).toInt())
-        val softSplitFrames = max(minSpeechFrames + 1, (effectiveSoftSplitMs / frameMs).toInt())
-        val hardSplitFrames = max(softSplitFrames + 1, (effectiveHardSplitMs / frameMs).toInt())
-        val interimIntervalFrames = max(1, (cfg.interimIntervalMs / frameMs).toInt())
-        val minInterimFrames = max(1, (cfg.minInterimMs / frameMs).toInt())
-        val interimSuppressTailFrames = max(1, (450.0 / frameMs).toInt())
-        val softDipFrames = max(1, (96.0 / frameMs).toInt())
-        val tailKeepFrames = max(1, (64.0 / frameMs).toInt())
-        val hardSearchFrames = max(1, (1_200.0 / frameMs).toInt())
-
-        val copyFrame = frame.copyOf()
+        val maxPreRollFrames = cachedMaxPreRollFrames
 
         if (!inSpeech) {
             framesSinceLastEmission++
@@ -281,10 +340,7 @@ class LiveSpeechSegmenter(
 
             if (prob >= effectiveStart && energyGuardPassed) {
                 consecutiveStartFrames++
-                if (preRollFrames.size >= maxPreRollFrames) {
-                    preRollFrames.removeFirst()
-                }
-                preRollFrames.addLast(copyFrame)
+                pushPreRollFrame(frame, maxPreRollFrames)
 
                 if (consecutiveStartFrames >= max(1, cfg.minSpeechStartFrames)) {
                     if (autoVad) {
@@ -298,26 +354,28 @@ class LiveSpeechSegmenter(
                     trailingSilenceFrames = 0
                     framesSinceLastInterim = 0
                     clearSpeechBuffers()
-                    for (pre in preRollFrames) {
-                        speechFrames.add(pre)
+                    val count = preRollCount.coerceAtMost(maxPreRollFrames)
+                    val startIdx = (preRollWriteIdx - count + maxPreRollFrames) % maxPreRollFrames
+                    for (i in 0 until count) {
+                        val ringIdx = (startIdx + i) % maxPreRollFrames
+                        val copied = preRollRing[ringIdx].copyOf()
+                        speechFrames.add(copied)
                         speechFrameProbs.add(prob)
-                        speechFrameRms.add(EnergyVadDetector.computeRms(pre, pre.size))
+                        speechFrameRms.add(EnergyVadDetector.computeRms(copied, copied.size))
                     }
-                    preRollFrames.clear()
+                    preRollWriteIdx = 0
+                    preRollCount = 0
                     consecutiveStartFrames = 0
                 }
             } else {
                 consecutiveStartFrames = 0
-                if (preRollFrames.size >= maxPreRollFrames) {
-                    preRollFrames.removeFirst()
-                }
-                preRollFrames.addLast(copyFrame)
+                pushPreRollFrame(frame, maxPreRollFrames)
             }
             return
         }
 
-        // Currently in speech
-        speechFrames.add(copyFrame)
+        // Currently in speech: allocate copy only while actively recording an utterance
+        speechFrames.add(frame.copyOf())
         speechFrameProbs.add(prob)
         speechFrameRms.add(rms)
         framesSinceLastInterim++
@@ -326,6 +384,12 @@ class LiveSpeechSegmenter(
             trailingSilenceFrames = 0
         } else {
             trailingSilenceFrames++
+            if (autoVad && trailingSilenceFrames >= 2 && prob < effectiveStart * 0.85f) {
+                ambientProbEma += 0.008f * (prob - ambientProbEma)
+                if (rms > 1e-6f) {
+                    ambientRmsEma += 0.008f * (rms - ambientRmsEma)
+                }
+            }
         }
 
         val currentCount = speechFrames.size
@@ -348,8 +412,11 @@ class LiveSpeechSegmenter(
                 endExclusive >= minSpeechFrames
             }
             if (emit) {
-                if (autoVad) recordEmittedSegment(endExclusive, frameMs, isHardSplit = false)
+                if (autoVad) recordEmittedSegment(endExclusive, isHardSplit = false)
                 events.add(SegmenterEvent.FinalSegment(flattenFrames(0, endExclusive), "pause"))
+            } else if (autoVad && endExclusive >= minSpeechFrames) {
+                // False-alarm BGM burst rejected by active-speech filter: nudge ambient floor up immediately
+                ambientProbEma = min(0.35f, ambientProbEma + 0.04f)
             }
             inSpeech = false
             trailingSilenceFrames = 0
@@ -363,7 +430,7 @@ class LiveSpeechSegmenter(
         if (currentCount >= softSplitFrames && trailingSilenceFrames >= softDipFrames) {
             val dropTail = (trailingSilenceFrames - tailKeepFrames / 2).coerceAtLeast(0)
             val endExclusive = (currentCount - dropTail).coerceAtLeast(minSpeechFrames)
-            if (autoVad) recordEmittedSegment(endExclusive, frameMs, isHardSplit = false)
+            if (autoVad) recordEmittedSegment(endExclusive, isHardSplit = false)
             events.add(SegmenterEvent.FinalSegment(flattenFrames(0, endExclusive), "soft_split"))
             keepSuffixAsNextUtterance(endExclusive)
             trailingSilenceFrames = 0
@@ -408,7 +475,7 @@ class LiveSpeechSegmenter(
                 }
             }
             val splitExclusive = (bestIdx + 1).coerceIn(minSpeechFrames, currentCount)
-            if (autoVad) recordEmittedSegment(splitExclusive, frameMs, isHardSplit = true)
+            if (autoVad) recordEmittedSegment(splitExclusive, isHardSplit = true)
             events.add(SegmenterEvent.FinalSegment(flattenFrames(0, splitExclusive), "hard_split"))
             keepSuffixAsNextUtterance(splitExclusive)
             trailingSilenceFrames = 0
@@ -416,20 +483,34 @@ class LiveSpeechSegmenter(
             return
         }
 
-        // 4. Periodic interim preview snapshot (suppressed right before hard_split so final never stalls)
-        if (
-            cfg.enableInterim &&
-            currentCount >= minInterimFrames &&
-            framesSinceLastInterim >= interimIntervalFrames &&
-            (hardSplitFrames - currentCount) > interimSuppressTailFrames
-        ) {
-            framesSinceLastInterim = 0
-            events.add(SegmenterEvent.InterimSnapshot(flattenFrames(0, currentCount), prob))
+        // 4. Periodic interim preview snapshot (dynamically throttled/suppressed under load)
+        val cooldownOverride = dynamicInterimCooldownMs
+        if (cfg.enableInterim && cooldownOverride >= 0) {
+            val effInterimIntervalMs = if (autoVad) {
+                max(cfg.interimIntervalMs, if (cooldownOverride > 0) cooldownOverride else 950)
+            } else if (cooldownOverride > 0) {
+                max(cfg.interimIntervalMs, cooldownOverride)
+            } else {
+                cfg.interimIntervalMs
+            }
+            val interimIntervalFrames = if (effInterimIntervalMs == cfg.interimIntervalMs) {
+                cachedInterimIntervalFrames
+            } else {
+                max(1, (effInterimIntervalMs / frameMs).toInt())
+            }
+            val suppressTailFrames = if (autoVad) autoInterimSuppressTailFrames else manualInterimSuppressTailFrames
+            if (
+                currentCount >= cachedMinInterimFrames &&
+                framesSinceLastInterim >= interimIntervalFrames &&
+                (hardSplitFrames - currentCount) > suppressTailFrames
+            ) {
+                framesSinceLastInterim = 0
+                events.add(SegmenterEvent.InterimSnapshot(flattenFrames(0, currentCount), prob))
+            }
         }
     }
 
     fun flush(): SegmenterEvent.FinalSegment? {
-        val frameMs = frameSamples * 1000.0 / sampleRate
         val minSpeechFrames = max(1, (config.minSpeechMs / frameMs).toInt())
         val result = if (inSpeech && speechFrames.size >= minSpeechFrames) {
             SegmenterEvent.FinalSegment(flattenFrames(0, speechFrames.size), "flush")

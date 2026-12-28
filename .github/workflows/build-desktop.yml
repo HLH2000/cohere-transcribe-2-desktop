@@ -49,7 +49,7 @@ jobs:
           if not exist "desktop\appResources\windows-x64" mkdir "desktop\appResources\windows-x64"
           cl /O2 /EHsc /std:c++17 /DUNICODE /D_UNICODE /MT desktop\native\windows\cohere_win_audio.cpp ^
             /Fe:desktop\appResources\windows-x64\cohere-win-audio.exe ^
-            ole32.lib avrt.lib mfplat.lib mfreadwrite.lib mfuuid.lib uuid.lib ksuser.lib dxgi.lib shell32.lib
+            ole32.lib avrt.lib mfplat.lib mfreadwrite.lib mfuuid.lib uuid.lib ksuser.lib dxgi.lib shell32.lib winmm.lib
 
       - name: Smoke test Windows native audio & GPU helper
         shell: pwsh
@@ -272,8 +272,8 @@ jobs:
             Write-Error "No MSI produced"
             exit 1
           }
-          Copy-Item $msi.FullName "CohereTranscribe2-3.1.0.msi" -Force
-          Get-Item "CohereTranscribe2-Windows-x64-Portable.zip", "CohereTranscribe2-3.1.0.msi" | Format-Table Name, Length
+          Copy-Item $msi.FullName "CohereTranscribe2-3.2.0.msi" -Force
+          Get-Item "CohereTranscribe2-Windows-x64-Portable.zip", "CohereTranscribe2-3.2.0.msi" | Format-Table Name, Length
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
@@ -281,7 +281,7 @@ jobs:
           name: cohere-transcribe-windows-x64
           path: |
             CohereTranscribe2-Windows-x64-Portable.zip
-            CohereTranscribe2-3.1.0.msi
+            CohereTranscribe2-3.2.0.msi
 
   build-macos:
     name: macOS Apple Silicon (DMG)
@@ -490,7 +490,7 @@ jobs:
           path: CohereTranscribe2-macOS-arm64.dmg
 
   publish-release:
-    name: Publish GitHub Release v3.1.0
+    name: Publish GitHub Release v3.2.0
     needs: [ build-windows, build-macos ]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
@@ -505,37 +505,37 @@ jobs:
         run: |
           cd release-assets
           ls -lh
-          sha256sum CohereTranscribe2-macOS-arm64.dmg CohereTranscribe2-3.1.0.msi CohereTranscribe2-Windows-x64-Portable.zip > SHA256SUMS.txt
+          sha256sum CohereTranscribe2-macOS-arm64.dmg CohereTranscribe2-3.2.0.msi CohereTranscribe2-Windows-x64-Portable.zip > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Create or update GitHub Release v3.1.0
+      - name: Create or update GitHub Release v3.2.0
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd release-assets
-          if gh release view v3.1.0 --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload v3.1.0 \
+          if gh release view v3.2.0 --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload v3.2.0 \
               CohereTranscribe2-macOS-arm64.dmg \
-              CohereTranscribe2-3.1.0.msi \
+              CohereTranscribe2-3.2.0.msi \
               CohereTranscribe2-Windows-x64-Portable.zip \
               SHA256SUMS.txt \
               --repo "${{ github.repository }}" \
               --clobber
           else
-            gh release create v3.1.0 \
+            gh release create v3.2.0 \
               CohereTranscribe2-macOS-arm64.dmg \
-              CohereTranscribe2-3.1.0.msi \
+              CohereTranscribe2-3.2.0.msi \
               CohereTranscribe2-Windows-x64-Portable.zip \
               SHA256SUMS.txt \
               --repo "${{ github.repository }}" \
-              --title "Cohere Transcribe 2.0 Desktop v3.1.0 (Guided 1-2-3-4 + Auto-VAD + Multi-Line Animated Subtitles)" \
-              --notes "Desktop v3.1.0 unifies all 4 platforms on v3.1.0 with major contrast, UX, subtitle animation, and adaptive Auto-VAD upgrades:
+              --title "Cohere Transcribe 2.0 Desktop v3.2.0 (Vertical Multi-Line Overlay + Auto-VAD v2 + Latency Overhaul)" \
+              --notes "Desktop v3.2.0 delivers a major vertical multi-line floating subtitle fix, Auto-VAD v2 CPU/power optimization, and end-to-end latency overhaul across all 4 platforms:
 
-          - **WCAG-AAA High-Contrast Dark Theme & Non-Clipping Benchmark UI**: Completed full Material 3 dark palette + \`LocalContentColor\` provider, explicit \`contentColor\` on every tinted/alpha \`Surface\`, bright readable engine labels, and non-clipping latency/status badges.
-          - **Guided \`1 → 2 → 3 → 4\` Settings Flow**: Strictly separates **1 Speech (Cohere)** first and **2 Translation** second, followed by **3 Subtitles & Auto-VAD** and **4 Advanced**, with green \`✓\` completion badges.
-          - **1-Click Smart Auto-Configure**: Automatically selects optimal GPU/CPU backend, Cohere Nano variant, \`OPUS-MT\` (\`CTranslate2\`), Auto-VAD, live interim preview, and 2-line animated floating subtitles in one click.
-          - **Dropdown Pickers & Collapsible Details**: Replaced cluttered chip grids with clean dropdown menus; guides, pack lists, benchmark panel, and manual VAD sliders collapse smoothly.
-          - **Multi-Line Animated Floating Subtitles**: Cycle \`1 / 2 / 3\` visible sentences (current + previous + two-back) with smooth upward slide & fade transitions via \`AnimatedContent\`.
-          - **Adaptive Auto-VAD**: Online EMA ambient probability & RMS floor tracking, energy-gated BGM false-start guard, speaking-pace-adaptive timings, and forced 3-frame smoothed valley splitting with live telemetry pill.
-          - **Assets**: \`CohereTranscribe2-3.1.0.msi\`, \`CohereTranscribe2-Windows-x64-Portable.zip\`, \`CohereTranscribe2-macOS-arm64.dmg\`, \`SHA256SUMS.txt\`."
+          - **True Vertical Stacked Multi-Line Floating Overlay**: Rebuilt \`DesktopFloatingOverlay\` with \`UnconstrainedHeightBox\` (\`maxHeight = Constraints.Infinity\` + inner \`onSizeChanged\`), strict top-to-bottom chronological \`Column\` (\`prev2 → prev1 → hairline → current\`), GPU-composited slide-up animation, and lockstep AWT window size/position syncing so bottom-anchored captions expand upward cleanly like Android.
+          - **Auto-VAD v2 (Zero-Spin Silence Sleep & Anti-BGM Lock-In)**: Silero VAD now runs SEQUENTIAL with reusable direct buffers, \`allow_spinning=0\`, \`denormal_as_zero=1\`, and digital-silence fast bypass; zero-alloc circular pre-roll ring, in-speech anti-BGM drift, false-alarm \`+0.04\` floor nudge, \`200–360 ms\` hangover timings, and decoupled \`AudioMeterState\` leaf composables so 5 Hz meters never recompose the main window.
+          - **End-to-End Latency Overhaul**:
+            - Windows WASAPI ring tightened from \`100 ms → 30 ms\` with \`timeBeginPeriod(1)\` and unbuffered stdout.
+            - \`CTranslate2\` worker adds 2-slot LRU model lookup (\`std::rotate\`), \`beamSize=1\` low-latency mode, read-only LRU cache during interims, and zero-reload 2-hop English pivot IPC.
+            - Skips WebGPU for INT8 models under Windows \`GPU_AUTO\`; warms up Cohere ASR and embedded GGUF on load/start; trailing 2.2 s interim clips (\`maxTokensCap=24\`) with decoupled cancellable translation and RTF-adaptive cooldown; \`1/2\` queue caps and 150 ms partial throttle.
+          - **Assets**: \`CohereTranscribe2-3.2.0.msi\`, \`CohereTranscribe2-Windows-x64-Portable.zip\`, \`CohereTranscribe2-macOS-arm64.dmg\`, \`SHA256SUMS.txt\`."
           fi

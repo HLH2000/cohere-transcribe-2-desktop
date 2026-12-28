@@ -633,6 +633,7 @@ fun DesktopMainScreen(
             when (selectedTab) {
                 DesktopTab.LIVE -> LiveAndTranscribePane(
                     activeInputMode = activeInputMode,
+                    audioMeterFlow = hub.audioMeterState,
                     onInputModeSelected = { activeInputMode = it },
                     sourceLang = sourceLang,
                     targetLang = targetLang,
@@ -945,6 +946,7 @@ fun DesktopMainScreen(
                     },
                     onStartLiveNow = { selectedTab = DesktopTab.LIVE },
                     liveAutoVadStatus = liveState.autoVadStatus,
+                    audioMeterFlow = hub.audioMeterState,
                     isLiveRunning = liveState.isRunning,
                     ggufVariant = ggufVariant,
                     customGgufPath = customGgufPath,
@@ -1390,26 +1392,31 @@ fun DesktopMainScreen(
                     onAutoVadEnabledChanged = {
                         autoVadEnabled = it
                         hub.prefs.autoVadEnabled = it
+                        hub.invalidateVadConfigCache()
                     },
                     vadThreshold = vadThreshold,
                     onVadThresholdChanged = {
                         vadThreshold = it
                         hub.prefs.vadThreshold = it
+                        hub.invalidateVadConfigCache()
                     },
                     vadHangoverMs = vadHangoverMs,
                     onVadHangoverChanged = {
                         vadHangoverMs = it
                         hub.prefs.vadHangoverMs = it
+                        hub.invalidateVadConfigCache()
                     },
                     vadHardSplitMs = vadHardSplitMs,
                     onVadHardSplitChanged = {
                         vadHardSplitMs = it
                         hub.prefs.vadHardSplitMs = it
+                        hub.invalidateVadConfigCache()
                     },
                     liveInterim = liveInterim,
                     onLiveInterimChanged = {
                         liveInterim = it
                         hub.prefs.liveInterimEnabled = it
+                        hub.invalidateVadConfigCache()
                     },
                     stickyAuto = stickyAuto,
                     onStickyAutoChanged = {
@@ -1430,6 +1437,7 @@ fun DesktopMainScreen(
                     onStrictVadChanged = {
                         strictVad = it
                         hub.prefs.enableStrictVadFilter = it
+                        hub.invalidateVadConfigCache()
                     },
                     overlayShowOriginal = overlayShowOriginal,
                     onOverlayShowOriginalChanged = onOverlayShowOriginalChanged,
@@ -1504,6 +1512,7 @@ private fun LiveAndTranscribePane(
     onInputDeviceSelected: (String) -> Unit,
     onRefreshDevices: () -> Unit,
     liveState: com.cohere.transcribe.desktop.service.LiveOverlayState,
+    audioMeterFlow: kotlinx.coroutines.flow.StateFlow<com.cohere.transcribe.desktop.service.AudioMeterState>,
     hasActiveModel: Boolean,
     needsMarianPack: Boolean,
     opusInstalledCount: Int,
@@ -1812,21 +1821,8 @@ private fun LiveAndTranscribePane(
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        if (liveState.isRunning && liveState.autoVadStatus.isNotBlank()) {
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
-                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                            ) {
-                                Text(
-                                    text = liveState.autoVadStatus,
-                                    fontSize = 10.5.sp,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                )
-                            }
+                        if (liveState.isRunning) {
+                            LiveAudioMeterBadge(audioMeterFlow = audioMeterFlow)
                         }
                         if (noHistoryMode) {
                             Surface(
@@ -1843,10 +1839,7 @@ private fun LiveAndTranscribePane(
                             }
                         }
                         Spacer(Modifier.weight(1f))
-                        LinearProgressIndicator(
-                            progress = { liveState.audioLevel },
-                            modifier = Modifier.width(120.dp).height(6.dp).clip(RoundedCornerShape(3.dp))
-                        )
+                        LiveAudioMeterBar(audioMeterFlow = audioMeterFlow)
                     }
 
                     if (liveState.drmSilenceWarning) {
@@ -2614,6 +2607,7 @@ private fun ModelsAndSettingsPane(
     onApplySmartAutoConfig: () -> Unit,
     onStartLiveNow: () -> Unit,
     liveAutoVadStatus: String,
+    audioMeterFlow: kotlinx.coroutines.flow.StateFlow<com.cohere.transcribe.desktop.service.AudioMeterState>,
     isLiveRunning: Boolean,
     ggufVariant: EmbeddedGgufModelVariant,
     customGgufPath: String,
@@ -3784,30 +3778,12 @@ private fun ModelsAndSettingsPane(
                             onCheckedChange = onAutoVadEnabledChanged
                         )
 
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (autoVadEnabled) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f) else MaterialTheme.colorScheme.surfaceContainerHigh,
-                            contentColor = if (autoVadEnabled) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = when {
-                                    isLiveRunning && liveAutoVadStatus.isNotBlank() -> "● $liveAutoVadStatus"
-                                    autoVadEnabled -> pickText(
-                                        lang,
-                                        "● 待機中：開始辨識後將自動偵測環境噪音／BGM 並動態調整靈敏度與切句速度（含 3 幀平滑谷值防斷詞）。",
-                                        "● Standby: Once capture starts, Auto-VAD adapts threshold & split cadence live (with 3-frame smoothed valley cuts).",
-                                        "● 待機中：開始後に雑音・話速を自動検知して閾値と分割速度を調整します。",
-                                        "● 대기 중: 시작 후 배경음/말 속도를 감지하여 임계값과 분할 속도를 자동 조절합니다.",
-                                        "● 待机中：开始识别后将自动检测背景噪音/BGM 并动态调整灵敏度与切句速度。"
-                                    )
-                                    else -> pickText(lang, "目前為手動 VAD 模式（可於下方微調滑桿）", "Manual VAD mode active (adjust sliders below)", "手動 VAD モード", "수동 VAD 모드", "当前为手动 VAD 模式")
-                                },
-                                fontSize = 11.5.sp,
-                                color = if (autoVadEnabled) Color(0xFF99F6E4) else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(10.dp)
-                            )
-                        }
+                        AutoVadLiveStatusBanner(
+                            lang = lang,
+                            autoVadEnabled = autoVadEnabled,
+                            isLiveRunning = isLiveRunning,
+                            audioMeterFlow = audioMeterFlow
+                        )
 
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -4422,6 +4398,74 @@ private fun <T> DropdownSelector(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun LiveAudioMeterBadge(
+    audioMeterFlow: kotlinx.coroutines.flow.StateFlow<com.cohere.transcribe.desktop.service.AudioMeterState>
+) {
+    val meter by audioMeterFlow.collectAsState()
+    if (meter.autoVadStatus.isNotBlank()) {
+        Surface(
+            shape = RoundedCornerShape(6.dp),
+            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+        ) {
+            Text(
+                text = meter.autoVadStatus,
+                fontSize = 10.5.sp,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun LiveAudioMeterBar(
+    audioMeterFlow: kotlinx.coroutines.flow.StateFlow<com.cohere.transcribe.desktop.service.AudioMeterState>
+) {
+    val meter by audioMeterFlow.collectAsState()
+    LinearProgressIndicator(
+        progress = { meter.audioLevel },
+        modifier = Modifier.width(120.dp).height(6.dp).clip(RoundedCornerShape(3.dp))
+    )
+}
+
+@Composable
+private fun AutoVadLiveStatusBanner(
+    lang: com.cohere.transcribe.core.ResolvedUiLanguage,
+    autoVadEnabled: Boolean,
+    isLiveRunning: Boolean,
+    audioMeterFlow: kotlinx.coroutines.flow.StateFlow<com.cohere.transcribe.desktop.service.AudioMeterState>
+) {
+    val meter by audioMeterFlow.collectAsState()
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = if (autoVadEnabled) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = if (autoVadEnabled) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Text(
+            text = when {
+                isLiveRunning && meter.autoVadStatus.isNotBlank() -> "● ${meter.autoVadStatus}"
+                autoVadEnabled -> pickText(
+                    lang,
+                    "● 待機中（Auto-VAD v2）：純靜音自動休眠免跑 ONNX（零自旋）、抗 BGM 誤鎖、200–360ms 靈敏切句，並依辨識負載 RTF 動態節流預覽。",
+                    "● Standby (Auto-VAD v2): Sleeps on pure silence (zero-spin ONNX bypass), resists BGM lock-in, cuts in 200–360ms, and throttles interims by live RTF.",
+                    "● 待機中（Auto-VAD v2）：無音時は ONNX を休止（ゼロスピン）、BGM 誤検知抑止、200–360ms 切替、RTF に応じたプレビュー制御。",
+                    "● 대기 중 (Auto-VAD v2): 무음 시 ONNX 절전(제로 스핀), BGM 오인식 방지, 200–360ms 분할, RTF 기반 미리보기 자동 조절.",
+                    "● 待机中（Auto-VAD v2）：纯静音自动休眠免跑 ONNX（零自旋）、抗 BGM 误锁、200–360ms 灵敏切句，并依识别负载 RTF 动态节流预览。"
+                )
+                else -> pickText(lang, "目前為手動 VAD 模式（可於下方微調滑桿）", "Manual VAD mode active (adjust sliders below)", "手動 VAD モード", "수동 VAD 모드", "当前为手动 VAD 模式")
+            },
+            fontSize = 11.5.sp,
+            color = if (autoVadEnabled) Color(0xFF99F6E4) else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(10.dp)
+        )
     }
 }
 

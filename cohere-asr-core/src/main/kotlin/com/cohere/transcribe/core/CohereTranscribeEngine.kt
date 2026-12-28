@@ -397,14 +397,15 @@ class CohereTranscribeEngine(
         try {
             // 1. Run Encoder once per chunk using reusable direct native buffer (eliminates JNI heap copy)
             val encStartNs = System.nanoTime()
-            if (melDirectBuffer.capacity() < mel.data.size) {
+            val melElemCount = mel.numMels * mel.numFrames
+            if (melDirectBuffer.capacity() < melElemCount) {
                 melDirectBuffer = ByteBuffer
-                    .allocateDirect(mel.data.size * 4)
+                    .allocateDirect(melElemCount * 4)
                     .order(ByteOrder.nativeOrder())
                     .asFloatBuffer()
             }
             melDirectBuffer.clear()
-            melDirectBuffer.put(mel.data)
+            melDirectBuffer.put(mel.data, 0, melElemCount)
             melDirectBuffer.flip()
             encResult = OnnxTensor.createTensor(
                 env,
@@ -584,6 +585,27 @@ class CohereTranscribeEngine(
             if (view.get(i) != 0f) return@synchronized false
         }
         true
+    }
+
+    /**
+     * Runs a tiny 0.25 s synthetic pass to prime ONNX Runtime CPU arenas / GPU shaders / CoreML
+     * graph compilation once before the first live subtitle arrives.
+     */
+    fun warmUp() = synchronized(lock) {
+        if (closed) return@synchronized
+        val sampleCount = 4_000
+        val sine = FloatArray(sampleCount) { i ->
+            (kotlin.math.sin(2.0 * kotlin.math.PI * 440.0 * i / featureExtractor.sampleRate) * 0.1).toFloat()
+        }
+        runCatching {
+            transcribe(
+                audioSamples = sine,
+                language = CohereLanguage.AUTO,
+                mode = TranscriptMode.CLEAN,
+                enableRepetitionGuard = false,
+                maxTokensCap = 1
+            )
+        }
     }
 
     override fun close() {

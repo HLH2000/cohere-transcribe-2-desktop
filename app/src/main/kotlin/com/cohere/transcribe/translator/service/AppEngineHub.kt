@@ -551,9 +551,9 @@ class AppEngineHub(context: Context) {
             minSpeechMs = 260,
             softSplitMs = softSplit,
             hardSplitMs = hardSplit,
-            preRollMs = 192,
-            interimIntervalMs = 650,
-            minInterimMs = 500,
+            preRollMs = 128,
+            interimIntervalMs = 950,
+            minInterimMs = 650,
             enableInterim = prefs.liveInterimEnabled,
             enableStrictVadFilter = prefs.enableStrictVadFilter,
             autoVadEnabled = prefs.autoVadEnabled
@@ -625,6 +625,7 @@ class AppEngineHub(context: Context) {
                         throw e
                     }
                 }
+                runCatching { created.warmUp() }
                 created to fallbackNotice
             }
             val (newEngine, notice) = outcome
@@ -1016,13 +1017,14 @@ class AppEngineHub(context: Context) {
         transcriptMode: TranscriptMode = prefs.transcriptMode,
         convertTraditional: Boolean = prefs.convertChineseToTraditional,
         maxTokensCap: Int? = null,
+        forceRepetitionGuard: Boolean = false,
         onPartialText: ((String) -> Unit)? = null,
         onFirstToken: ((Long) -> Unit)? = null,
         onChunkProgress: ((Int, Int) -> Unit)? = null,
         isCancelled: (() -> Boolean)? = null
     ): AsrOnlyResult? {
         val currentEngine = engine ?: return null
-        val useRepetitionGuard = prefs.enableRepetitionGuard
+        val useRepetitionGuard = prefs.enableRepetitionGuard || forceRepetitionGuard
         val useSanitizer = prefs.enableTranscriptSanitizer
         val asrResult = withContext(Dispatchers.Default) {
             currentEngine.transcribe(

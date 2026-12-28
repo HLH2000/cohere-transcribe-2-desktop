@@ -128,17 +128,15 @@ jobs:
               SHA256SUMS.txt \
               --repo "${{ github.repository }}" \
               --latest=false \
-              --title "Cohere Transcribe 2.0 Android ${RELEASE_TAG} (Unified v3.1.0 / 引導式流程 + 自動 VAD + 多行動畫字幕)" \
+              --title "Cohere Transcribe 2.0 Android ${RELEASE_TAG} (Unified v3.2.0 / Auto-VAD v2 省電降延遲 + 引擎預熱)" \
               --notes "Ready-to-install signed **Android arm64-v8a** Release APK (16 KB page aligned, \`minSdk 28\`, \`targetSdk 35\`).
 
           - **Direct install**: Download \`${APK_NAME}\` directly on your Android phone/tablet and install (allow *Install unknown apps* if prompted).
           - **In-place upgrade compatible**: Signed with the project release keystore.
-          - **v3.1.0 Highlights**:
-            - **Guided 1 → 2 → 3 → 4 Settings Flow**: Strict separation placing **1 Speech (Cohere)** first, **2 Translation** second, **3 Subtitles & Auto-VAD** third, and **4 Advanced** fourth, with completion \`✓\` badges.
-            - **1-Click Smart Auto-Configure**: Sets optimal CPU threads, Nano INT8, MarianMT, Auto-VAD, live interim preview, and 2-line animated overlay in one tap.
-            - **WCAG-AAA High-Contrast Theme & Dropdown Pickers**: Completed Material 3 dark/light color roles + explicit \`LocalContentColor\`, dropdown pickers replacing cluttered chip grids, collapsible packs/guides/benchmark, and non-clipping benchmark status badges.
-            - **Multi-Line Animated Floating Subtitles**: Cycle \`1 / 2 / 3\` visible lines (current + previous + two-back) with smooth 220 ms slide-up & alpha transition.
-            - **Adaptive Auto-VAD**: Online EMA ambient probability & RMS floor tracking, BGM false-start guard, speaking-pace-adaptive timings, and forced 3-frame smoothed valley splitting.
+          - **v3.2.0 Highlights**:
+            - **Auto-VAD v2 (Zero-Spin Silence Sleep & Anti-BGM Lock-In)**: Silero VAD now runs SEQUENTIAL with reusable direct buffers, \`allow_spinning=0\`, \`denormal_as_zero=1\`, and digital-silence fast bypass; circular zero-alloc pre-roll ring, in-speech anti-BGM drift, false-alarm \`+0.04\` floor nudge, and snappier \`200–360 ms\` hangover timings.
+            - **Massive Latency & CPU Reduction**: 500 ms config sync (no per-32 ms SharedPrefs reads), 200 ms UI meter push with state-flip overlay redraw gating, RTF-adaptive interim throttling/suppression, trailing 2.2 s interim clips (\`maxTokensCap=24\`) with decoupled cancellable translation, \`1/2\` queue caps, 150 ms partial throttle, and Cohere \`warmUp()\` on load.
+            - **Includes all v3.1.0 features**: Guided \`1 → 2 → 3 → 4\` setup, 1-click Smart Auto-Config, WCAG-AAA contrast, dropdown pickers, and multi-line animated floating subtitles.
           - **Integrity check**: Verify against attached \`SHA256SUMS.txt\`."
           fi
 

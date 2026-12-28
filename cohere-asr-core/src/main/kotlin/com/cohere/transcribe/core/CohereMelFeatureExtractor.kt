@@ -89,6 +89,7 @@ class CohereMelFeatureExtractor(
     private val scratchPower = DoubleArray(numFreqBins)
     private var scratchPreemph = FloatArray(0)
     private var scratchLogMel = DoubleArray(0)
+    private var scratchOut = FloatArray(0)
 
     init {
         require(nFft > 0 && (nFft and (nFft - 1)) == 0) { "nFft must be a power of 2" }
@@ -244,7 +245,14 @@ class CohereMelFeatureExtractor(
 
         // Reference-centered per-feature mean and sample-variance normalization in Double
         // prevents catastrophic cancellation on constant log-floor mel bins.
-        val out = FloatArray(numMelBins * numFrames)
+        val out = if (reuseBuffers) {
+            if (scratchOut.size < melSize) {
+                scratchOut = FloatArray(melSize)
+            }
+            scratchOut
+        } else {
+            FloatArray(melSize)
+        }
         var absMax = 0f
         val denom = (numFrames - 1).toDouble()
 

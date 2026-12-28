@@ -20,7 +20,13 @@ public final class IOSLiveController {
     private var isWorkerBusy = false
     private var lastConfiguredSource: CohereLanguage = .auto
     private var lastUiPushNs: UInt64 = 0
+    private var lastConfigSyncNs: UInt64 = 0
+    private var lastPushedAutoStatus: String = ""
+    private var asrRtfEma: Double = 0.25
+    private var interimTxTask: Task<Void, Never>?
     private var activeMode: InputMode = .systemAudio
+
+    private static let maxInterimSamples = 35_200 // trailing 2.2 s @ 16 kHz
 
     private var pendingFinal: (samples: [Float], reason: String, readyNs: UInt64)?
     private var pendingInterim: [Float]?
@@ -139,6 +145,11 @@ public final class IOSLiveController {
         if paused { pendingInterim = nil }
         stateLock.unlock()
 
+        if paused {
+            interimTxTask?.cancel()
+            interimTxTask = nil
+        }
+
         hub.liveState.isPaused = paused
         hub.liveState.statusText = paused ? "已暫停辨識" : "監聽中..."
         if paused {
@@ -148,10 +159,16 @@ public final class IOSLiveController {
     }
 
     public func stop() {
+        interimTxTask?.cancel()
+        interimTxTask = nil
+
         stateLock.lock()
         stopFlag = true
         pendingFinal = nil
         pendingInterim = nil
+        lastConfigSyncNs = 0
+        lastPushedAutoStatus = ""
+        asrRtfEma = 0.25
         stickyTracker.reset()
         stateLock.unlock()
 
@@ -181,7 +198,22 @@ public final class IOSLiveController {
         stateLock.unlock()
         guard !stopped, !paused, let seg = activeSegmenter else { return }
 
-        seg.config = hub.prefs.currentVadConfig()
+        let nowNs = DispatchTime.now().uptimeNanoseconds
+        if lastConfigSyncNs == 0 || nowNs - lastConfigSyncNs >= 500_000_000 {
+            lastConfigSyncNs = nowNs
+            seg.config = hub.prefs.currentVadConfig()
+            stateLock.lock()
+            let rtf = asrRtfEma
+            stateLock.unlock()
+            if rtf > 0.75 {
+                seg.dynamicInterimCooldownMs = -1
+            } else if rtf > 0.45 {
+                seg.dynamicInterimCooldownMs = 1_800
+            } else {
+                seg.dynamicInterimCooldownMs = 950
+            }
+        }
+
         let rms = EnergyVadDetector.computeRms(samples)
         let level = min(1.0, max(0.0, rms * 5.0))
         let events = seg.processSamples(samples)
@@ -200,12 +232,15 @@ public final class IOSLiveController {
                 pendingInterim = nil
                 pendingFinal = (segSamples, reason, DispatchTime.now().uptimeNanoseconds)
                 stateLock.unlock()
+                Task { @MainActor [weak self] in
+                    self?.interimTxTask?.cancel()
+                    self?.interimTxTask = nil
+                }
                 scheduleWorkerIfNeeded()
             }
         }
 
-        let nowNs = DispatchTime.now().uptimeNanoseconds
-        if nowNs - lastUiPushNs >= 125_000_000 {
+        if nowNs - lastUiPushNs >= 200_000_000 {
             lastUiPushNs = nowNs
             let prob = seg.lastSpeechProb
             let speaking = seg.isSpeaking
@@ -241,7 +276,10 @@ public final class IOSLiveController {
                 }
                 self.hub.liveState.vadSpeechProb = prob
                 self.hub.liveState.isVadSpeaking = speaking
-                self.hub.liveState.autoVadStatus = autoStatus
+                if autoStatus != self.lastPushedAutoStatus {
+                    self.lastPushedAutoStatus = autoStatus
+                    self.hub.liveState.autoVadStatus = autoStatus
+                }
                 self.hub.liveState.audioLevel = level
             }
         }
@@ -304,12 +342,17 @@ public final class IOSLiveController {
         let configured = hub.prefs.sourceLanguage
         let effective = resolveEffectiveSource(configured: configured, stickyEnabled: hub.prefs.enableStickyAutoLanguage)
         let mode = hub.prefs.transcriptMode
-        let repGuard = hub.prefs.enableRepetitionGuard
         let sanitizer = hub.prefs.enableTranscriptSanitizer
         let threads = hub.prefs.numThreads
+        let clippedSamples: [Float]
+        if samples.count > Self.maxInterimSamples {
+            clippedSamples = Array(samples.suffix(Self.maxInterimSamples))
+        } else {
+            clippedSamples = samples
+        }
 
         guard let res = try? engine.transcribe(
-            audioSamples: samples,
+            audioSamples: clippedSamples,
             language: effective,
             mode: mode,
             isCancelled: { [weak self] in
@@ -319,8 +362,8 @@ public final class IOSLiveController {
                 self.stateLock.unlock()
                 return cancel
             },
-            enableRepetitionGuard: repGuard,
-            maxTokensCap: 48
+            enableRepetitionGuard: true,
+            maxTokensCap: 24
         ) else { return }
 
         let display = sanitizer ? TranscriptSanitizer.clean(res.text) : res.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -339,32 +382,10 @@ public final class IOSLiveController {
         Task { @MainActor [weak self] in
             guard let self, self.hub.liveState.isRunning else { return }
             self.hub.liveState.interimOriginal = display
-            var txText = ""
-            self.stateLock.lock()
-            let hasPendingFinal = self.pendingFinal != nil || self.stopFlag || self.isPaused
-            self.stateLock.unlock()
-            if canTranslate && !hasPendingFinal {
-                if let out = try? await self.hub.translationRouter.translate(
-                    IOSTranslationRouter.RouteRequest(
-                        text: display,
-                        sourceLanguage: configured,
-                        targetLanguage: targetLang,
-                        backend: backend,
-                        convertChineseToTraditional: convertZhTw,
-                        isInterim: true,
-                        numThreads: threads,
-                        qwenVariant: qwenVariant,
-                        qwenUseMetal: qwenUseMetal
-                    )
-                ) {
-                    txText = out.translatedText
-                    self.hub.liveState.interimTranslated = txText
-                }
-            }
             let prevForInterim = Array(self.hub.liveState.recentLines.prefix(2).map { $0.translatedText.isEmpty ? $0.originalText : $0.translatedText })
             self.hub.pipManager.updateSubtitle(
                 original: display,
-                translated: txText,
+                translated: self.hub.liveState.interimTranslated,
                 status: "辨識中...",
                 showOriginal: self.hub.prefs.pipShowOriginal,
                 fontSize: self.hub.prefs.pipFontSize,
@@ -372,11 +393,56 @@ public final class IOSLiveController {
                 previousLines: prevForInterim,
                 historyLineCount: self.hub.prefs.overlayHistoryLines
             )
+
+            self.stateLock.lock()
+            let hasPendingFinal = self.pendingFinal != nil || self.stopFlag || self.isPaused
+            self.stateLock.unlock()
+            if canTranslate && !hasPendingFinal {
+                self.interimTxTask?.cancel()
+                self.interimTxTask = Task { @MainActor [weak self] in
+                    guard let self, !Task.isCancelled, self.hub.liveState.isRunning else { return }
+                    if let out = try? await self.hub.translationRouter.translate(
+                        IOSTranslationRouter.RouteRequest(
+                            text: display,
+                            sourceLanguage: configured,
+                            targetLanguage: targetLang,
+                            backend: backend,
+                            convertChineseToTraditional: convertZhTw,
+                            isInterim: true,
+                            numThreads: threads,
+                            qwenVariant: qwenVariant,
+                            qwenUseMetal: qwenUseMetal
+                        )
+                    ) {
+                        guard !Task.isCancelled, self.hub.liveState.isRunning else { return }
+                        self.stateLock.lock()
+                        let blocked = self.stopFlag || self.isPaused || self.pendingFinal != nil
+                        self.stateLock.unlock()
+                        guard !blocked else { return }
+                        self.hub.liveState.interimTranslated = out.translatedText
+                        let updatedPrev = Array(self.hub.liveState.recentLines.prefix(2).map { $0.translatedText.isEmpty ? $0.originalText : $0.translatedText })
+                        self.hub.pipManager.updateSubtitle(
+                            original: display,
+                            translated: out.translatedText,
+                            status: "辨識中...",
+                            showOriginal: self.hub.prefs.pipShowOriginal,
+                            fontSize: self.hub.prefs.pipFontSize,
+                            aspectPreset: self.hub.prefs.pipAspectPreset,
+                            previousLines: updatedPrev,
+                            historyLineCount: self.hub.prefs.overlayHistoryLines
+                        )
+                    }
+                }
+            }
         }
     }
 
     private func processFinal(_ samples: [Float], reason: String, readyNs: UInt64) {
         guard let engine = hub.loadedEngine else { return }
+        Task { @MainActor [weak self] in
+            self?.interimTxTask?.cancel()
+            self?.interimTxTask = nil
+        }
         let queueWaitMs = max(Int64(0), Int64((DispatchTime.now().uptimeNanoseconds - readyNs) / 1_000_000))
         let configured = hub.prefs.sourceLanguage
         let stickyEnabled = hub.prefs.enableStickyAutoLanguage
@@ -404,7 +470,7 @@ public final class IOSLiveController {
             onPartialText: { [weak self] partial in
                 let now = DispatchTime.now().uptimeNanoseconds
                 let trimmed = partial.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty && now - lastPartialNs >= 80_000_000 {
+                if !trimmed.isEmpty && now - lastPartialNs >= 150_000_000 {
                     lastPartialNs = now
                     Task { @MainActor [weak self] in
                         guard let self, self.hub.liveState.isRunning else { return }
@@ -426,6 +492,10 @@ public final class IOSLiveController {
             },
             enableRepetitionGuard: repGuard
         ) else { return }
+
+        stateLock.lock()
+        asrRtfEma = min(5.0, max(0.05, 0.65 * asrRtfEma + 0.35 * asrRes.rtf))
+        stateLock.unlock()
 
         let display = sanitizer ? TranscriptSanitizer.clean(asrRes.text) : asrRes.text.trimmingCharacters(in: .whitespacesAndNewlines)
         if display.isEmpty {

@@ -208,7 +208,7 @@ jobs:
             CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip
 
   publish-ios-release:
-    name: Publish GitHub Release v3.1.0-ios
+    name: Publish GitHub Release v3.2.0-ios
     needs: [ build-and-test-ios ]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
@@ -229,13 +229,13 @@ jobs:
             CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Create or update GitHub Release v3.1.0-ios
+      - name: Create or update GitHub Release v3.2.0-ios
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd release-assets
-          if gh release view v3.1.0-ios --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload v3.1.0-ios \
+          if gh release view v3.2.0-ios --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload v3.2.0-ios \
               CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa \
               CohereTranscribe2-iOS-iPadOS-SingleApp-NoExt-unsigned.ipa \
               CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip \
@@ -243,21 +243,19 @@ jobs:
               --repo "${{ github.repository }}" \
               --clobber
           else
-            gh release create v3.1.0-ios \
+            gh release create v3.2.0-ios \
               CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa \
               CohereTranscribe2-iOS-iPadOS-SingleApp-NoExt-unsigned.ipa \
               CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip \
               SHA256SUMS.txt \
               --repo "${{ github.repository }}" \
-              --title "Cohere Transcribe 2.0 iOS / iPadOS v3.1.0-ios (Unified v3.1.0 / 引導式流程 + 自動 VAD + 多行動畫字幕)" \
-              --notes "雲端虛擬 macOS (macos-15-intel, Xcode 16.4) 實機編譯並通過 iOS 模擬器單元測試（含 v3.1.0 自動 VAD、PiP 多行換句動畫字幕與一鍵智慧最佳配置測試）。
+              --title "Cohere Transcribe 2.0 iOS / iPadOS v3.2.0-ios (Unified v3.2.0 / Auto-VAD v2 省電降延遲)" \
+              --notes "雲端虛擬 macOS (macos-15-intel, Xcode 16.4) 實機編譯並通過 iOS 模擬器單元測試（含 v3.2.0 Auto-VAD v2、靜音休眠常數與動態預覽節流測試）。
 
-          **v3.1.0-ios 重點更新**：
-          - **引導式 \`1 → 2 → 3 → 4\` 設定分頁**：嚴格分離 \`1 Cohere\`（步驟 1 語音模型）與 \`2 翻譯\`（步驟 2 翻譯引擎），接續 \`3 字幕/VAD\` 與 \`4 進階\`。
-          - **一鍵智慧最佳配置**：依裝置記憶體自動推薦 Nano / Full INT8，設定 MarianMT、自動 VAD 與雙行換句字幕。
-          - **下拉選單與可收合細節**：模型與引擎改為 \`.menu\` 下拉選單；語言說明、MarianMT 語言包明細、Benchmark 與手動 VAD 滑桿皆支援收合，並修正 Benchmark 狀態標籤對比度。
-          - **多行換句動畫字幕（App 內與 PiP）**：支援顯示 \`1 / 2 / 3\` 句（含上一句／上上句），新句進來時具流暢上滑淡入動畫。
-          - **自適應自動 VAD**：完整移植線上 EMA 底噪／BGM 能量保護與語速自適應演算法，免手動調閾值。
+          **v3.2.0-ios 重點更新**：
+          - **Auto-VAD v2（零自旋純靜音休眠與抗 BGM 誤鎖）**：\`SileroVadEngine\` 新增數位靜音快速略過（\`0.0005\` 閾值 / 8 幀排空），\`LiveSpeechSegmenter\` 同步升級 \`200–360 ms\` 靈敏停頓、句內抗 BGM 飄移、誤觸 \`+0.04\` 墊高與 \`650 ms\` 句尾抑制。
+          - **端到端低延遲與省電**：設定同步降為 500 ms、UI 更新降為 200 ms 並去重 \`autoVadStatus\`；即時預覽裁切至尾端 2.2 s（\`maxTokensCap=24\`、強制防重複），並改為可取消背景翻譯與 RTF 動態節流（150 ms 局部字幕節流）。
+          - **完整保留 v3.1.0 功能**：引導式 \`1 → 2 → 3 → 4\` 設定分頁、一鍵智慧最佳配置、下拉選單與可收合細節、多行換句動畫 PiP 字幕（\`1 / 2 / 3\` 句）。
           - **CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa**：完整版（含 ReplayKit Broadcast Extension）。
           - **CohereTranscribe2-iOS-iPadOS-SingleApp-NoExt-unsigned.ipa**：單包相容版（不含 Extension）。
           - **CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip**：完整 XcodeGen 原始碼專案包。"

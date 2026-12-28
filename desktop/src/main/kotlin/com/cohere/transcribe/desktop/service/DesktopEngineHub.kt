@@ -79,6 +79,12 @@ data class LiveSubtitleLine(
     val reason: String
 )
 
+data class AudioMeterState(
+    val audioLevel: Float = 0f,
+    val vadSpeechProb: Float = 0f,
+    val autoVadStatus: String = ""
+)
+
 data class LiveOverlayState(
     val isRunning: Boolean = false,
     val isPaused: Boolean = false,
@@ -172,6 +178,15 @@ class DesktopEngineHub(
     private val bgIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile
+    private var pendingHistorySaveJob: kotlinx.coroutines.Job? = null
+
+    @Volatile
+    private var lastNotifiedTxLabel: String = ""
+
+    @Volatile
+    private var cachedVadConfig: VadConfig? = null
+
+    @Volatile
     var engine: CohereTranscribeEngine? = null
         private set
 
@@ -189,6 +204,9 @@ class DesktopEngineHub(
 
     private val _memorySnapshot = MutableStateFlow(DesktopMemorySnapshot())
     val memorySnapshot: StateFlow<DesktopMemorySnapshot> = _memorySnapshot.asStateFlow()
+
+    private val _audioMeterState = MutableStateFlow(AudioMeterState())
+    val audioMeterState: StateFlow<AudioMeterState> = _audioMeterState.asStateFlow()
 
     private val _detectedGpus = MutableStateFlow<List<DetectedGpuAdapter>>(emptyList())
     val detectedGpus: StateFlow<List<DetectedGpuAdapter>> = _detectedGpus.asStateFlow()
@@ -483,15 +501,28 @@ class DesktopEngineHub(
         }
         if (prefs.noHistoryMode) return
         _history.update { listOf(item) + it }
-        bgIoScope.launch {
+        scheduleHistorySave()
+    }
+
+    private fun scheduleHistorySave() {
+        pendingHistorySaveJob?.cancel()
+        pendingHistorySaveJob = bgIoScope.launch {
+            delay(1_500L)
             historySaveMutex.withLock {
                 historyRepo.saveAll(_history.value)
             }
         }
     }
 
+    fun flushHistoryNow() {
+        pendingHistorySaveJob?.cancel()
+        pendingHistorySaveJob = null
+        runCatching { historyRepo.saveAll(_history.value) }
+    }
+
     fun deleteHistoryItem(id: String) {
         _history.update { list -> list.filterNot { it.id == id } }
+        pendingHistorySaveJob?.cancel()
         bgIoScope.launch {
             historySaveMutex.withLock { historyRepo.saveAll(_history.value) }
         }
@@ -499,6 +530,7 @@ class DesktopEngineHub(
 
     fun clearHistoryByCategory(mode: InputMode) {
         _history.update { list -> list.filterNot { it.inputModeId == mode.id } }
+        pendingHistorySaveJob?.cancel()
         bgIoScope.launch {
             historySaveMutex.withLock { historyRepo.saveAll(_history.value) }
         }
@@ -508,6 +540,7 @@ class DesktopEngineHub(
         _history.value = emptyList()
         clearLiveDisplayOnly()
         _clearLiveSignal.update { it + 1L }
+        pendingHistorySaveJob?.cancel()
         bgIoScope.launch {
             historySaveMutex.withLock { historyRepo.saveAll(emptyList()) }
         }
@@ -555,12 +588,29 @@ class DesktopEngineHub(
         _liveOverlayState.update(transform)
     }
 
-    fun currentVadConfig(): VadConfig {
+    fun updateAudioMeterState(next: AudioMeterState) {
+        val prev = _audioMeterState.value
+        if (kotlin.math.abs(prev.audioLevel - next.audioLevel) >= 0.015f ||
+            kotlin.math.abs(prev.vadSpeechProb - next.vadSpeechProb) >= 0.02f ||
+            prev.autoVadStatus != next.autoVadStatus
+        ) {
+            _audioMeterState.value = next
+        }
+    }
+
+    fun invalidateVadConfigCache() {
+        cachedVadConfig = null
+    }
+
+    fun currentVadConfig(forceRefresh: Boolean = false): VadConfig {
+        if (!forceRefresh) {
+            cachedVadConfig?.let { return it }
+        }
         val start = prefs.vadThreshold
         val end = (start - 0.17f).coerceAtLeast(0.15f)
         val hardSplit = prefs.vadHardSplitMs
         val softSplit = (hardSplit - 1_600).coerceAtLeast(1_600)
-        return VadConfig(
+        val cfg = VadConfig(
             startThreshold = start,
             endThreshold = end,
             minSpeechStartFrames = 2,
@@ -568,13 +618,15 @@ class DesktopEngineHub(
             minSpeechMs = 260,
             softSplitMs = softSplit,
             hardSplitMs = hardSplit,
-            preRollMs = 192,
-            interimIntervalMs = 650,
-            minInterimMs = 500,
+            preRollMs = 128,
+            interimIntervalMs = 950,
+            minInterimMs = 650,
             enableInterim = prefs.liveInterimEnabled,
             enableStrictVadFilter = prefs.enableStrictVadFilter,
             autoVadEnabled = prefs.autoVadEnabled
         )
+        cachedVadConfig = cfg
+        return cfg
     }
 
     fun applySmartAutoConfig(): String {
@@ -607,6 +659,7 @@ class DesktopEngineHub(
         prefs.liveInterimEnabled = true
         prefs.overlayHistoryLines = 1
         prefs.autoUnloadIdleMinutes = 3
+        invalidateVadConfigCache()
 
         val asrShort = if (recommendedAsr == DesktopModelVariant.COHERE_2_NANO_FP32) "Nano FP32 GPU" else "Nano INT8"
         val computeLabel = if (hasGpu) {
@@ -658,13 +711,13 @@ class DesktopEngineHub(
     fun createSegmenter(sileroVad: SileroVadEngine?): Pair<LiveSpeechSegmenter, String> {
         return if (sileroVad != null) {
             LiveSpeechSegmenter(
-                config = currentVadConfig(),
+                config = currentVadConfig(forceRefresh = true),
                 speechProbProvider = { frame -> sileroVad.predictSpeechProbability(frame) }
             ) to "Silero VAD v5"
         } else {
             val fallback = EnergyVadDetector(sampleRate = 16_000)
             LiveSpeechSegmenter(
-                config = currentVadConfig(),
+                config = currentVadConfig(forceRefresh = true),
                 speechProbProvider = { frame -> fallback.adaptiveSpeechProbability(frame) }
             ) to "自適應能量 VAD"
         }
@@ -685,6 +738,7 @@ class DesktopEngineHub(
     }
 
     private fun buildSessionAttempts(
+        variant: DesktopModelVariant,
         epMode: DesktopExecutionProvider,
         preferredAdapterKey: String,
         preferredCudaMajor: Int,
@@ -692,6 +746,8 @@ class DesktopEngineHub(
         cudaInfo: SystemCudaRuntimeInfo
     ): List<SessionAttempt> {
         val attempts = ArrayList<SessionAttempt>()
+        val isInt8Model = variant == DesktopModelVariant.COHERE_2_NANO_INT8 ||
+            variant == DesktopModelVariant.COHERE_2_FULL_INT8
         val preferredAdapter = if (preferredAdapterKey != "auto") {
             detectedGpus.firstOrNull { it.adapterKey == preferredAdapterKey }
         } else {
@@ -758,23 +814,24 @@ class DesktopEngineHub(
                 when (DesktopPlatform.currentOs) {
                     DesktopOs.MACOS -> attempts.add(SessionAttempt.CoreMl("CoreML"))
                     DesktopOs.WINDOWS -> {
+                        // INT8 quantized models ping-pong heavily across PCIe on WebGPU; prefer CUDA/OpenVINO or fast AVX2/VNNI CPU.
                         when (topVendor) {
                             GpuVendor.NVIDIA -> {
                                 addCudaAttempts(requireInstalledAndRuntime = true)
-                                addWebGpuAttempt(onlyIfInstalled = true)
+                                if (!isInt8Model) addWebGpuAttempt(onlyIfInstalled = true)
                                 addOpenVinoAttempt(onlyIfInstalled = true)
                             }
                             GpuVendor.INTEL -> {
                                 addOpenVinoAttempt(onlyIfInstalled = true)
-                                addWebGpuAttempt(onlyIfInstalled = true)
+                                if (!isInt8Model) addWebGpuAttempt(onlyIfInstalled = true)
                             }
                             GpuVendor.AMD -> {
-                                addWebGpuAttempt(onlyIfInstalled = true)
+                                if (!isInt8Model) addWebGpuAttempt(onlyIfInstalled = true)
                             }
                             else -> {
                                 addCudaAttempts(requireInstalledAndRuntime = true)
                                 addOpenVinoAttempt(onlyIfInstalled = true)
-                                addWebGpuAttempt(onlyIfInstalled = true)
+                                if (!isInt8Model) addWebGpuAttempt(onlyIfInstalled = true)
                             }
                         }
                     }
@@ -828,6 +885,7 @@ class DesktopEngineHub(
                 val cudaInfo = _systemCudaInfo.value
                 val preferredAdapterKey = prefs.preferredGpuAdapterKey
                 val attempts = buildSessionAttempts(
+                    variant = variant,
                     epMode = epMode,
                     preferredAdapterKey = preferredAdapterKey,
                     preferredCudaMajor = prefs.preferredCudaMajor,
@@ -861,6 +919,7 @@ class DesktopEngineHub(
                 }
 
                 val finalEngine = createdEngine ?: error("Failed to initialize any inference backend")
+                runCatching { finalEngine.warmUp() }
                 val used = usedAttempt ?: SessionAttempt.Cpu("CPU")
 
                 val notice = when {
@@ -1040,8 +1099,10 @@ class DesktopEngineHub(
         sourceLanguage: CohereLanguage,
         targetLanguage: TargetLanguage = prefs.targetLanguage,
         isInterim: Boolean = false,
+        lowLatencyMode: Boolean = false,
         bypassOnlineCooldown: Boolean = false
     ): TranslationOutput {
+        val txThreads = if (lowLatencyMode) (prefs.numThreads / 2).coerceIn(2, 4) else prefs.numThreads
         val out = translationRouter.translate(
             DesktopTranslationRouter.RouteRequest(
                 text = text,
@@ -1060,13 +1121,26 @@ class DesktopEngineHub(
                 apiKey = prefs.apiKey,
                 apiModel = prefs.apiModel,
                 isInterim = isInterim,
+                lowLatencyMode = lowLatencyMode,
                 bypassOnlineCooldown = bypassOnlineCooldown,
-                numThreads = prefs.numThreads
+                numThreads = txThreads
             )
         )
         lastTranslatorUsedMs = System.currentTimeMillis()
-        refreshMemorySnapshot()
+        val curTxLabel = currentLoadedTranslatorLabel()
+        if (curTxLabel != lastNotifiedTxLabel) {
+            lastNotifiedTxLabel = curTxLabel
+            refreshMemorySnapshot()
+        }
         return out
+    }
+
+    private fun currentLoadedTranslatorLabel(): String = when {
+        embeddedGguf.isRunning -> embeddedGguf.snapshot.value.activeBackendLabel
+        ctranslate2.isRunning -> ctranslate2.snapshot.value.loadedPack?.shortBadgeZh ?: "CTranslate2"
+        translationRouter.localOnnx.isLoaded -> translationRouter.localOnnx.snapshot.value.activeLabel
+        marianTranslator.hasLoadedSessions -> "MarianMT ONNX"
+        else -> ""
     }
 
     suspend fun transcribeOnly(
@@ -1075,6 +1149,7 @@ class DesktopEngineHub(
         transcriptMode: TranscriptMode = prefs.transcriptMode,
         convertTraditional: Boolean = prefs.convertChineseToTraditional,
         maxTokensCap: Int? = null,
+        forceRepetitionGuard: Boolean = false,
         onPartialText: ((String) -> Unit)? = null,
         onFirstToken: ((Long) -> Unit)? = null,
         onChunkProgress: ((Int, Int) -> Unit)? = null,
@@ -1082,7 +1157,7 @@ class DesktopEngineHub(
     ): AsrOnlyResult? {
         val currentEngine = engine ?: return null
         lastAsrUsedMs = System.currentTimeMillis()
-        val useRepGuard = prefs.enableRepetitionGuard
+        val useRepGuard = prefs.enableRepetitionGuard || forceRepetitionGuard
         val useSanitizer = prefs.enableTranscriptSanitizer
         val asrResult = withContext(Dispatchers.Default) {
             currentEngine.transcribe(
@@ -1584,6 +1659,7 @@ class DesktopEngineHub(
     }
 
     override fun close() {
+        flushHistoryNow()
         runCatching { engine?.close() }
         engine = null
         translationRouter.close()

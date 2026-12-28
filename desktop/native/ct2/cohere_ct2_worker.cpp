@@ -458,11 +458,30 @@ int main(int argc, char* argv[]) {
                 emitError("Load failed with unknown native error");
             }
         } else if (cmd == "translate") {
-            if (slots.empty() || !slots.back().translator || !slots.back().spSrc) {
+            if (slots.empty()) {
                 emitError("No CTranslate2 model loaded");
                 continue;
             }
-            LoadedSlot& active = slots.back();
+            const std::string reqModelDir = getStr(req, "modelDir");
+            LoadedSlot* activePtr = &slots.back();
+            if (!reqModelDir.empty()) {
+                auto foundIt = std::find_if(slots.begin(), slots.end(), [&](const LoadedSlot& s) {
+                    return s.modelDir == reqModelDir;
+                });
+                if (foundIt == slots.end()) {
+                    emitError("Requested CTranslate2 model slot is not loaded: " + reqModelDir);
+                    continue;
+                }
+                if (foundIt + 1 != slots.end()) {
+                    std::rotate(foundIt, foundIt + 1, slots.end());
+                }
+                activePtr = &slots.back();
+            }
+            LoadedSlot& active = *activePtr;
+            if (!active.translator || !active.spSrc) {
+                emitError("No CTranslate2 model loaded");
+                continue;
+            }
             const std::string text = getStr(req, "text");
             if (text.empty()) {
                 emitJson("{\"ok\":true,\"text\":\"\"}");
@@ -497,7 +516,7 @@ int main(int argc, char* argv[]) {
                 ctranslate2::TranslationOptions opts;
                 opts.beam_size = static_cast<size_t>(beamSize);
                 opts.max_decoding_length = static_cast<size_t>(maxDecodingLength);
-                opts.repetition_penalty = 1.15f;
+                opts.repetition_penalty = (beamSize == 1) ? 1.12f : 1.15f;
                 opts.no_repeat_ngram_size = 3;
                 opts.disable_unk = true;
 

@@ -945,7 +945,7 @@ class DesktopMarianTranslator(
     ): String {
         val normalized = ScriptLanguageResolver.normalizeForTranslation(text)
         val chunks = ScriptLanguageResolver.splitForHttpChunks(normalized, MAX_CHARS_PER_CHUNK)
-        val maxTokens = if (isInterim) 48 else 112
+        val maxTokens = if (isInterim) 40 else 80
         val sb = StringBuilder(text.length * 2)
         for (chunk in chunks) {
             val trimmed = chunk.trim()
@@ -978,8 +978,9 @@ class DesktopMarianTranslator(
             loadedSessions[pack]?.let { return@withLock it }
             val paths = pack.resolvePaths(modelsRootDir)
                 ?: throw IllegalStateException("找不到 ${pack.displayNameZh} 的模型檔案")
+            val sessionThreads = numThreads.coerceIn(2, 4)
             val created = withContext(Dispatchers.IO) {
-                MarianOnnxSession(paths = paths, numThreads = numThreads, label = pack.shortBadgeZh)
+                MarianOnnxSession(paths = paths, numThreads = sessionThreads, label = pack.shortBadgeZh)
             }
             loadedSessions[pack] = created
             created

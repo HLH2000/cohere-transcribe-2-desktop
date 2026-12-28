@@ -6,6 +6,8 @@ public final class SileroVadEngine {
     public static let sampleRate = 16_000
     public static let frameSamples = 512
     public static let contextSamples = 64
+    public static let digitalSilenceThreshold: Float = 0.0005
+    public static let digitalSilenceDrainFrames = 8
     private static let stateSize = 2 * 1 * 128
 
     private let session: CohereOrtSession
@@ -21,6 +23,7 @@ public final class SileroVadEngine {
     private var inputBuf = Array(repeating: Float(0), count: contextSamples + frameSamples)
     private let inputShape: [NSNumber] = [1, NSNumber(value: contextSamples + frameSamples)]
     private let stateShape: [NSNumber] = [2, 1, 128]
+    private var consecutiveDigitalSilenceFrames = 0
     private var closed = false
 
     public init(modelURL: URL) throws {
@@ -78,6 +81,7 @@ public final class SileroVadEngine {
         defer { lock.unlock() }
         for i in 0..<Self.contextSamples { context[i] = 0 }
         for i in 0..<Self.stateSize { state[i] = 0 }
+        consecutiveDigitalSilenceFrames = 0
     }
 
     /// Evaluates a 512-sample (32 ms @ 16 kHz) mono Float32 frame and returns speech probability in [0, 1].
@@ -97,6 +101,24 @@ public final class SileroVadEngine {
                 code: 5,
                 userInfo: [NSLocalizedDescriptionKey: "Expected >= \(Self.frameSamples) samples at offset \(offset)"]
             )
+        }
+
+        var maxAbs: Float = 0
+        let end = offset + Self.frameSamples
+        for i in offset..<end {
+            let a = abs(frame512[i])
+            if a > maxAbs { maxAbs = a }
+        }
+        if maxAbs < Self.digitalSilenceThreshold {
+            consecutiveDigitalSilenceFrames += 1
+            if consecutiveDigitalSilenceFrames > Self.digitalSilenceDrainFrames {
+                if consecutiveDigitalSilenceFrames == Self.digitalSilenceDrainFrames + 1 {
+                    for i in 0..<Self.contextSamples { context[i] = 0 }
+                }
+                return 0
+            }
+        } else {
+            consecutiveDigitalSilenceFrames = 0
         }
 
         for i in 0..<Self.contextSamples {

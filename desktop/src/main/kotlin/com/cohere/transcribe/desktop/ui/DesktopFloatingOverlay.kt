@@ -1,15 +1,9 @@
 package com.cohere.transcribe.desktop.ui
 
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -29,10 +23,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -43,12 +39,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -64,13 +64,139 @@ import com.cohere.transcribe.desktop.platform.NativeWindowBridge
 import com.cohere.transcribe.desktop.service.LiveOverlayState
 import java.awt.MouseInfo
 import java.awt.Toolkit
+import java.util.concurrent.atomic.AtomicInteger
 import javax.swing.JComponent
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+internal data class ResolvedOverlayStack(
+    val prev2Text: String,
+    val prev1Orig: String,
+    val prev1Text: String,
+    val currentOrig: String,
+    val currentTrans: String,
+    val isStreaming: Boolean,
+    val showDivider: Boolean
+)
+
+/**
+ * Resolves vertical top-to-bottom chronological subtitle slots matching Android's proven overlay:
+ * oldest (`prev2`) -> previous (`prev1`) -> hairline divider -> current (`currentOrig` / `currentTrans`).
+ */
+internal fun resolveOverlayStack(
+    state: LiveOverlayState,
+    clampedHistory: Int,
+    showOriginal: Boolean,
+    fallbackStatus: String,
+    pausedLabel: String
+): ResolvedOverlayStack {
+    val isStreaming = state.interimTranslated.isNotBlank() || state.interimOriginal.isNotBlank()
+    val prevOffset = if (isStreaming) 0 else 1
+    val prevCandidates = if (clampedHistory > 0 && state.recentLines.size > prevOffset) {
+        state.recentLines.drop(prevOffset).take(clampedHistory)
+    } else {
+        emptyList()
+    }
+    val prev1Line = prevCandidates.getOrNull(0)
+    val prev2Line = prevCandidates.getOrNull(1)
+    val prev1Text = prev1Line?.let { it.translatedText.ifBlank { it.originalText } }.orEmpty()
+    val prev1Orig = if (
+        showOriginal &&
+        prev1Line != null &&
+        prev1Line.originalText.isNotBlank() &&
+        prev1Line.originalText != prev1Text
+    ) {
+        prev1Line.originalText
+    } else {
+        ""
+    }
+    val prev2Text = prev2Line?.let { it.translatedText.ifBlank { it.originalText } }.orEmpty()
+
+    val currentOrig: String
+    val currentTrans: String
+    when {
+        state.interimTranslated.isNotBlank() -> {
+            currentOrig = state.interimOriginal
+            currentTrans = state.interimTranslated
+        }
+        state.interimOriginal.isNotBlank() -> {
+            // Avoid showing identical interim ASR text in both original and translated slots.
+            currentOrig = if (showOriginal) state.interimOriginal else ""
+            currentTrans = if (showOriginal) "" else state.interimOriginal
+        }
+        state.latestTranslated.isNotBlank() -> {
+            currentOrig = if (showOriginal && state.latestOriginal != state.latestTranslated) state.latestOriginal else ""
+            currentTrans = state.latestTranslated
+        }
+        state.latestOriginal.isNotBlank() -> {
+            currentOrig = ""
+            currentTrans = state.latestOriginal
+        }
+        state.errorMessage != null -> {
+            currentOrig = ""
+            currentTrans = "⚠ ${state.errorMessage}"
+        }
+        state.isPaused -> {
+            currentOrig = ""
+            currentTrans = pausedLabel
+        }
+        else -> {
+            currentOrig = ""
+            currentTrans = fallbackStatus
+        }
+    }
+
+    val showDivider = (prev1Text.isNotBlank() || prev2Text.isNotBlank()) &&
+        (currentOrig.isNotBlank() || currentTrans.isNotBlank())
+
+    return ResolvedOverlayStack(
+        prev2Text = prev2Text,
+        prev1Orig = prev1Orig,
+        prev1Text = prev1Text,
+        currentOrig = currentOrig,
+        currentTrans = currentTrans,
+        isStreaming = isStreaming,
+        showDivider = showDivider
+    )
+}
+
+/**
+ * Measures child content with `maxHeight = Constraints.Infinity` so Compose Desktop's window
+ * bounds never clamp the measured height of multi-line vertically stacked subtitles.
+ */
+@Composable
+private fun UnconstrainedHeightBox(
+    modifier: Modifier = Modifier,
+    onIntrinsicHeightPx: (Int) -> Unit,
+    content: @Composable () -> Unit
+) {
+    val lastPx = remember { AtomicInteger(0) }
+    val flushHeight = {
+        val px = lastPx.get()
+        if (px > 0) onIntrinsicHeightPx(px)
+    }
+    SideEffect { flushHeight() }
+    Layout(
+        content = content,
+        modifier = modifier.onGloballyPositioned { flushHeight() }
+    ) { measurables, constraints ->
+        val childConstraints = constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity)
+        val placeables = measurables.map { it.measure(childConstraints) }
+        val maxChildW = placeables.maxOfOrNull { it.width } ?: constraints.minWidth
+        val maxChildH = placeables.maxOfOrNull { it.height } ?: constraints.minHeight
+        lastPx.set(maxChildH)
+        val layoutW = maxChildW.coerceIn(constraints.minWidth, constraints.maxWidth)
+        val layoutH = maxChildH.coerceIn(constraints.minHeight, constraints.maxHeight)
+        layout(layoutW, layoutH) {
+            placeables.forEach { it.placeRelative(0, 0) }
+        }
+    }
+}
+
 /**
  * Undecorated, fully transparent, always-on-top floating bilingual subtitle window.
- * Supports 1–3 visible sentences (current + previous 1 or 2) with smooth upward line-shift animations.
+ * Stacks 1–3 sentences strictly vertically top-to-bottom (matching Android) with smooth
+ * GPU-composited upward slide-in transitions and unconstrained dynamic window height.
  */
 @Composable
 fun DesktopFloatingOverlayWindow(
@@ -103,7 +229,7 @@ fun DesktopFloatingOverlayWindow(
         "ultra_wide" -> (screen.width * 0.80f).coerceIn(820f, 1320f)
         else -> (screen.width * 0.60f).coerceIn(620f, 980f)
     }
-    var measuredHeightDp by remember { mutableFloatStateOf(110f) }
+    var measuredHeightDp by remember { mutableFloatStateOf(112f + clampedHistory * 42f) }
     val defaultX = ((screen.width - targetWidth) / 2f).coerceAtLeast(16f)
     val defaultY = (screen.height - measuredHeightDp - 88f).coerceAtLeast(40f)
     val clampedX = if (savedPosX >= 0) savedPosX.toFloat().coerceIn(0f, (screen.width - targetWidth).coerceAtLeast(0f)) else defaultX
@@ -136,36 +262,35 @@ fun DesktopFloatingOverlayWindow(
             }
         }
 
-        // Resize smoothly whenever layout width, font size, showOriginal, or wrapped text height changes,
-        // anchoring the bottom edge when the overlay sits in the lower half of the screen.
+        // Sync BOTH windowState and AWT window bounds in lockstep so resizing never snaps back
+        // and bottom-anchored overlays expand upward cleanly as stacked lines grow.
         LaunchedEffect(targetWidth, measuredHeightDp, savedPosX, savedPosY) {
-            val nextH = measuredHeightDp.coerceIn(58f, 480f)
+            val nextH = (measuredHeightDp + 4f).coerceIn(64f, 540f)
             val prevW = window.width.toFloat()
             val prevH = window.height.toFloat()
             val sizeChanged = abs(prevW - targetWidth) >= 2f || abs(prevH - nextH) >= 2f
-            windowState.size = DpSize(targetWidth.dp, nextH.dp)
-            if (sizeChanged) {
-                val curLoc = runCatching { window.locationOnScreen }.getOrNull()
-                window.setSize(targetWidth.roundToInt(), nextH.roundToInt())
-                if (savedPosX < 0 || savedPosY < 0) {
-                    val nx = ((screen.width - targetWidth) / 2f).coerceAtLeast(16f)
-                    val ny = (screen.height - nextH - 88f).coerceAtLeast(40f)
-                    window.setLocation(nx.roundToInt(), ny.roundToInt())
-                } else if (curLoc != null && prevH > 0f && curLoc.y + prevH / 2f > screen.height / 2f) {
-                    val anchorBottom = curLoc.y + prevH
-                    val nextY = (anchorBottom - nextH).coerceIn(0f, (screen.height - nextH).coerceAtLeast(0f))
-                    val nextX = curLoc.x.toFloat().coerceIn(0f, (screen.width - targetWidth).coerceAtLeast(0f))
-                    window.setLocation(nextX.roundToInt(), nextY.roundToInt())
-                } else {
-                    val nx = savedPosX.toFloat().coerceIn(0f, (screen.width - targetWidth).coerceAtLeast(0f))
-                    val ny = savedPosY.toFloat().coerceIn(0f, (screen.height - nextH).coerceAtLeast(0f))
-                    window.setLocation(nx.roundToInt(), ny.roundToInt())
+            val curLoc = runCatching { window.locationOnScreen }.getOrNull()
+            val (nextX, nextY) = when {
+                savedPosX < 0 || savedPosY < 0 -> {
+                    ((screen.width - targetWidth) / 2f).coerceAtLeast(16f) to
+                        (screen.height - nextH - 88f).coerceAtLeast(40f)
                 }
-            } else if (savedPosX < 0 || savedPosY < 0) {
-                val nx = ((screen.width - targetWidth) / 2f).coerceAtLeast(16f)
-                val ny = (screen.height - nextH - 88f).coerceAtLeast(40f)
-                window.setLocation(nx.roundToInt(), ny.roundToInt())
+                curLoc != null && prevH > 0f && curLoc.y + prevH / 2f > screen.height / 2f -> {
+                    val anchorBottom = curLoc.y + prevH
+                    curLoc.x.toFloat().coerceIn(0f, (screen.width - targetWidth).coerceAtLeast(0f)) to
+                        (anchorBottom - nextH).coerceIn(0f, (screen.height - nextH).coerceAtLeast(0f))
+                }
+                else -> {
+                    savedPosX.toFloat().coerceIn(0f, (screen.width - targetWidth).coerceAtLeast(0f)) to
+                        savedPosY.toFloat().coerceIn(0f, (screen.height - nextH).coerceAtLeast(0f))
+                }
             }
+            windowState.size = DpSize(targetWidth.dp, nextH.dp)
+            windowState.position = WindowPosition(nextX.dp, nextY.dp)
+            if (sizeChanged) {
+                window.setSize(targetWidth.roundToInt(), nextH.roundToInt())
+            }
+            window.setLocation(nextX.roundToInt(), nextY.roundToInt())
         }
 
         LaunchedEffect(window, clickThrough, state.isRunning) {
@@ -181,47 +306,48 @@ fun DesktopFloatingOverlayWindow(
         var dragOffsetX by remember { mutableStateOf(0) }
         var dragOffsetY by remember { mutableStateOf(0) }
 
-        val hasInterim = state.interimOriginal.isNotBlank() || state.interimTranslated.isNotBlank()
-        val latestLineId = state.recentLines.firstOrNull()?.id ?: ""
-        val prevLines = remember(state.recentLines, clampedHistory, hasInterim) {
-            if (clampedHistory <= 0) {
-                emptyList()
-            } else if (hasInterim) {
-                state.recentLines.take(clampedHistory).reversed()
-            } else {
-                state.recentLines.drop(1).take(clampedHistory).reversed()
+        val latestLineId = state.recentLines.firstOrNull()?.id.orEmpty()
+        val slideAnim = remember { Animatable(0f) }
+        LaunchedEffect(latestLineId) {
+            if (latestLineId.isNotBlank()) {
+                slideAnim.snapTo(1f)
+                slideAnim.animateTo(0f, tween(220, easing = FastOutSlowInEasing))
             }
         }
+        val slideOffsetPx = slideAnim.value * 14f * density.density
+        val slideAlphaFactor = 1f - slideAnim.value * 0.45f
 
-        val displayOrig = when {
-            state.interimOriginal.isNotBlank() -> state.interimOriginal
-            state.latestOriginal.isNotBlank() -> state.latestOriginal
-            else -> ""
-        }
-        val displayTrans = when {
-            state.interimTranslated.isNotBlank() -> state.interimTranslated
-            state.interimOriginal.isNotBlank() -> state.interimOriginal
-            state.latestTranslated.isNotBlank() -> state.latestTranslated
-            state.latestOriginal.isNotBlank() -> state.latestOriginal
-            state.errorMessage != null -> "⚠ ${state.errorMessage}"
-            state.isPaused -> strings.statusSubtitlesPaused
-            else -> state.statusText.ifBlank { strings.statusStandby }
+        val stack = remember(state, clampedHistory, showOriginal, strings.statusSubtitlesPaused, strings.statusStandby) {
+            resolveOverlayStack(
+                state = state,
+                clampedHistory = clampedHistory,
+                showOriginal = showOriginal,
+                fallbackStatus = state.statusText.ifBlank { strings.statusStandby },
+                pausedLabel = strings.statusSubtitlesPaused
+            )
         }
 
-        Box(
+        UnconstrainedHeightBox(
             modifier = Modifier
                 .fillMaxWidth()
-                .wrapContentHeight()
-                .background(Color.Transparent)
+                .background(Color.Transparent),
+            onIntrinsicHeightPx = { hPx ->
+                val hDp = (hPx / density.density).coerceIn(60f, 536f)
+                if (abs(hDp - measuredHeightDp) >= 2f) {
+                    measuredHeightDp = hDp
+                }
+            }
         ) {
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
                     .wrapContentHeight()
-                    .onGloballyPositioned { coords ->
-                        val hDp = (coords.size.height / density.density).coerceIn(58f, 480f)
-                        if (abs(hDp - measuredHeightDp) >= 2f) {
-                            measuredHeightDp = hDp
+                    .onSizeChanged { sz ->
+                        if (sz.height > 0) {
+                            val hDp = (sz.height / density.density).coerceIn(60f, 536f)
+                            if (abs(hDp - measuredHeightDp) >= 2f) {
+                                measuredHeightDp = hDp
+                            }
                         }
                     }
                     .hoverable(hoverSource)
@@ -246,7 +372,10 @@ fun DesktopFloatingOverlayWindow(
                             onDragEnd = {
                                 runCatching {
                                     val loc = window.locationOnScreen
-                                    onPositionSaved(loc.x.coerceAtLeast(0), loc.y.coerceAtLeast(0))
+                                    val sx = loc.x.coerceAtLeast(0)
+                                    val sy = loc.y.coerceAtLeast(0)
+                                    windowState.position = WindowPosition(sx.dp, sy.dp)
+                                    onPositionSaved(sx, sy)
                                 }
                             }
                         )
@@ -260,7 +389,6 @@ fun DesktopFloatingOverlayWindow(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .animateContentSize(animationSpec = tween(220, easing = FastOutSlowInEasing))
                         .padding(horizontal = 16.dp, vertical = 9.dp),
                     verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
@@ -382,78 +510,76 @@ fun DesktopFloatingOverlayWindow(
                         )
                     }
 
-                    // Animated sentence history stack: shifts smoothly upward on every new finalized sentence
-                    AnimatedContent(
-                        targetState = latestLineId,
-                        transitionSpec = {
-                            (slideInVertically(tween(240, easing = FastOutSlowInEasing)) { it / 2 } + fadeIn(tween(200))) togetherWith
-                                (slideOutVertically(tween(180)) { -it / 2 } + fadeOut(tween(150)))
-                        },
-                        label = "overlayLineShift"
-                    ) { _ ->
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            prevLines.forEachIndexed { idx, line ->
-                                val isOldestOfTwo = prevLines.size == 2 && idx == 0
-                                val lineText = line.translatedText.ifBlank { line.originalText }
-                                if (showOriginal && !isOldestOfTwo && line.originalText.isNotBlank() && line.originalText != lineText) {
-                                    Text(
-                                        text = line.originalText,
-                                        color = Color(0x8A94A3B8),
-                                        fontSize = (fontSizeSp * 0.62f).coerceAtLeast(10.5f).sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                    // Strict top-to-bottom vertical history stack (prev2 -> prev1 -> hairline -> current)
+                    if (clampedHistory >= 2 && stack.prev2Text.isNotBlank()) {
+                        Text(
+                            text = stack.prev2Text,
+                            color = Color(0x94CBD5E1),
+                            fontSize = (fontSizeSp * 0.72f).coerceAtLeast(11.5f).sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .graphicsLayer {
+                                    translationY = slideOffsetPx
+                                    alpha = slideAlphaFactor
                                 }
-                                Text(
-                                    text = lineText,
-                                    color = if (isOldestOfTwo) Color(0x94CBD5E1) else Color(0xCCE2E8F0),
-                                    fontSize = if (isOldestOfTwo) {
-                                        (fontSizeSp * 0.72f).coerceAtLeast(12f).sp
-                                    } else {
-                                        (fontSizeSp * 0.84f).coerceAtLeast(13f).sp
-                                    },
-                                    maxLines = if (isOldestOfTwo) 1 else 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                        )
+                    }
 
-                            if (!hasInterim) {
-                                if (showOriginal && displayOrig.isNotBlank() && displayOrig != displayTrans) {
-                                    Text(
-                                        text = displayOrig,
-                                        color = Color(0xFFCBD5E1),
-                                        fontSize = (fontSizeSp - 5f).coerceAtLeast(12f).sp,
-                                        softWrap = true,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
+                    if (clampedHistory >= 1 && stack.prev1Text.isNotBlank()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .graphicsLayer {
+                                    translationY = slideOffsetPx
+                                    alpha = slideAlphaFactor
+                                },
+                            verticalArrangement = Arrangement.spacedBy(1.dp)
+                        ) {
+                            if (stack.prev1Orig.isNotBlank()) {
                                 Text(
-                                    text = displayTrans,
-                                    color = if (state.errorMessage != null && state.latestTranslated.isBlank()) {
-                                        Color(0xFFFCA5A5)
-                                    } else {
-                                        Color.White
-                                    },
-                                    fontSize = fontSizeSp.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    lineHeight = (fontSizeSp + 6f).sp,
-                                    softWrap = true,
-                                    maxLines = 3,
+                                    text = stack.prev1Orig,
+                                    color = Color(0x9994A3B8),
+                                    fontSize = (fontSizeSp * 0.60f).coerceAtLeast(10.5f).sp,
+                                    maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+                            Text(
+                                text = stack.prev1Text,
+                                color = Color(0xD4E2E8F0),
+                                fontSize = (fontSizeSp * 0.80f).coerceAtLeast(12.5f).sp,
+                                lineHeight = (fontSizeSp * 0.98f).coerceAtLeast(16f).sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
 
-                    // Streaming interim text stays anchored smoothly below animated finalized lines
-                    if (hasInterim) {
-                        if (showOriginal && displayOrig.isNotBlank() && displayOrig != displayTrans) {
+                    if (stack.showDivider) {
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = Color(0x28FFFFFF),
+                            modifier = Modifier.padding(vertical = 2.dp)
+                        )
+                    }
+
+                    // Current sentence (anchored cleanly at the bottom)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer {
+                                if (!stack.isStreaming) {
+                                    translationY = slideOffsetPx
+                                    alpha = slideAlphaFactor
+                                }
+                            },
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        if (showOriginal && stack.currentOrig.isNotBlank()) {
                             Text(
-                                text = displayOrig,
+                                text = stack.currentOrig,
                                 color = Color(0xFFCBD5E1),
                                 fontSize = (fontSizeSp - 5f).coerceAtLeast(12f).sp,
                                 fontStyle = if (state.interimOriginal.isNotBlank()) FontStyle.Italic else FontStyle.Normal,
@@ -462,16 +588,22 @@ fun DesktopFloatingOverlayWindow(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        Text(
-                            text = displayTrans,
-                            color = if (state.interimTranslated.isNotBlank()) Color(0xFFE2E8F0) else Color.White,
-                            fontSize = fontSizeSp.sp,
-                            fontWeight = FontWeight.Medium,
-                            lineHeight = (fontSizeSp + 6f).sp,
-                            softWrap = true,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        if (stack.currentTrans.isNotBlank()) {
+                            Text(
+                                text = stack.currentTrans,
+                                color = when {
+                                    state.errorMessage != null && state.latestTranslated.isBlank() -> Color(0xFFFCA5A5)
+                                    state.interimTranslated.isNotBlank() -> Color(0xFFE2E8F0)
+                                    else -> Color.White
+                                },
+                                fontSize = fontSizeSp.sp,
+                                fontWeight = FontWeight.Medium,
+                                lineHeight = (fontSizeSp + 6f).sp,
+                                softWrap = true,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
 
                     when {

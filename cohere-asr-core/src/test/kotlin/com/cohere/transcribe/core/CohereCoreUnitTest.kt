@@ -813,7 +813,7 @@ class CohereCoreUnitTest {
         val quietTel = quietSeg.autoVadTelemetry()
         assertTrue(quietTel.enabled)
         assertEquals(AutoVadNoiseLevel.QUIET, quietTel.noiseLevel)
-        assertTrue("Quiet threshold should stay low (< 0.42): ${quietTel.effectiveStartThreshold}", quietTel.effectiveStartThreshold < 0.42f)
+        assertTrue("Quiet threshold should stay low (< 0.47): ${quietTel.effectiveStartThreshold}", quietTel.effectiveStartThreshold < 0.47f)
 
         // 2. BGM / noisy stream raises threshold and rejects weak false starts
         currentProb = 0.22f
@@ -848,8 +848,8 @@ class CohereCoreUnitTest {
         assertTrue("Expected at least 2 hard splits in 9s continuous speech, got $hardSplits", hardSplits >= 2)
         val fastTel = fastSeg.autoVadTelemetry()
         assertEquals(AutoVadPace.FAST, fastTel.speechPace)
-        assertEquals(250, fastTel.effectiveHangoverMs)
-        assertEquals(3_400, fastTel.effectiveHardSplitMs)
+        assertEquals(200, fastTel.effectiveHangoverMs)
+        assertEquals(2_600, fastTel.effectiveHardSplitMs)
 
         // 4. Slow deliberate utterances with long pauses relax timings
         var slowProb = 0.02f
@@ -873,6 +873,80 @@ class CohereCoreUnitTest {
         assertEquals(AutoVadPace.DELIBERATE, slowTel.speechPace)
         assertTrue("Deliberate hangover should relax (> 350ms), got ${slowTel.effectiveHangoverMs}", slowTel.effectiveHangoverMs > 350)
         assertTrue("Deliberate hard split should relax (> 4000ms), got ${slowTel.effectiveHardSplitMs}", slowTel.effectiveHardSplitMs > 4_000)
+    }
+
+    @Test
+    fun autoVadV2_antiBgmDriftFalseAlarmNudgeAndDynamicCooldown() {
+        val frame = FloatArray(SileroVadEngine.FRAME_SAMPLES) { i -> if (i % 2 == 0) 0.06f else -0.06f }
+
+        // 1. False-alarm BGM burst rejected by active-speech filter nudges ambientProbEma up by +0.04f
+        var falseProb = 0.05f
+        val falseAlarmSeg = LiveSpeechSegmenter(
+            config = VadConfig(autoVadEnabled = true, preRollMs = 64, minSpeechStartFrames = 2, enableInterim = false),
+            speechProbProvider = { falseProb }
+        )
+        val initialAmbient = falseAlarmSeg.autoVadTelemetry().ambientProbEma
+        // 2 trigger frames (2 active) -> 6 low frames -> 1 blip (3 active, resets trailing silence) -> hangover
+        // Produces endExclusive=11 (>= minSpeechFrames=8) with activeFrames=3 (< minActiveFrames=4) -> rejected!
+        falseProb = 0.90f
+        repeat(2) { falseAlarmSeg.processSamples(frame) }
+        assertTrue(falseAlarmSeg.isSpeaking)
+        falseProb = 0.02f
+        val rejectedEvents = mutableListOf<SegmenterEvent>()
+        repeat(6) { rejectedEvents.addAll(falseAlarmSeg.processSamples(frame)) }
+        falseProb = 0.35f
+        rejectedEvents.addAll(falseAlarmSeg.processSamples(frame))
+        falseProb = 0.02f
+        repeat(10) { rejectedEvents.addAll(falseAlarmSeg.processSamples(frame)) }
+        assertFalse(falseAlarmSeg.isSpeaking)
+        assertTrue("Rejected burst should emit no FinalSegment", rejectedEvents.none { it is SegmenterEvent.FinalSegment })
+        val postFalseAmbient = falseAlarmSeg.autoVadTelemetry().ambientProbEma
+        assertTrue("Expected false-alarm nudge to raise ambient floor ($initialAmbient -> $postFalseAmbient)", postFalseAmbient > initialAmbient + 0.03f)
+
+        // 2. In-speech trailing low-prob frames gently drift ambientProbEma upward without hanging
+        var driftProb = 0.02f
+        val driftSeg = LiveSpeechSegmenter(
+            config = VadConfig(autoVadEnabled = true, minSpeechStartFrames = 2, enableInterim = false),
+            speechProbProvider = { driftProb }
+        )
+        repeat(40) { driftSeg.processSamples(frame) }
+        val beforeDrift = driftSeg.autoVadTelemetry().ambientProbEma
+        driftProb = 0.90f
+        repeat(6) { driftSeg.processSamples(frame) }
+        driftProb = 0.22f // >= 0 && < effectiveStart * 0.85 while trailingSilenceFrames >= 2
+        repeat(5) { driftSeg.processSamples(frame) }
+        val afterDrift = driftSeg.autoVadTelemetry().ambientProbEma
+        assertTrue("Expected in-speech anti-BGM drift to raise ambientProbEma ($beforeDrift -> $afterDrift)", afterDrift > beforeDrift)
+
+        // 3. dynamicInterimCooldownMs = -1 suppresses all interim snapshots
+        var p = 0.92f
+        val suppressSeg = LiveSpeechSegmenter(
+            config = VadConfig(autoVadEnabled = true, enableInterim = true, interimIntervalMs = 300, minInterimMs = 300),
+            speechProbProvider = { p }
+        )
+        suppressSeg.dynamicInterimCooldownMs = -1
+        val suppressedInterims = mutableListOf<SegmenterEvent.InterimSnapshot>()
+        repeat(70) {
+            suppressSeg.processSamples(frame).forEach { ev ->
+                if (ev is SegmenterEvent.InterimSnapshot) suppressedInterims.add(ev)
+            }
+        }
+        assertTrue("dynamicInterimCooldownMs=-1 must suppress interims, got ${suppressedInterims.size}", suppressedInterims.isEmpty())
+
+        // 4. dynamicInterimCooldownMs = 1_800 throttles interim cadence vs default 950ms
+        val throttleSeg = LiveSpeechSegmenter(
+            config = VadConfig(autoVadEnabled = true, enableInterim = true, interimIntervalMs = 650, minInterimMs = 500, softSplitMs = 5_000, hardSplitMs = 6_000),
+            speechProbProvider = { p }
+        )
+        throttleSeg.dynamicInterimCooldownMs = 1_800
+        val throttledInterims = mutableListOf<SegmenterEvent.InterimSnapshot>()
+        repeat(100) {
+            throttleSeg.processSamples(frame).forEach { ev ->
+                if (ev is SegmenterEvent.InterimSnapshot) throttledInterims.add(ev)
+            }
+        }
+        assertTrue("Expected throttled interims (<= 2 in 3.2s), got ${throttledInterims.size}", throttledInterims.size <= 2)
+        assertTrue("Expected at least 1 interim in 3.2s with 1800ms cooldown", throttledInterims.isNotEmpty())
     }
 
     private fun createPcm16Wav(sampleRate: Int, channels: Int, durationSamples: Int): ByteArray {

@@ -83,10 +83,11 @@ class DesktopV3FeaturesTest {
                 historyRepo = DesktopHistoryRepository(File(dir, "hist.json"))
             )
             try {
-                // Tightened VAD interim cadence
+                // Tuned v3.2.0 VAD defaults
                 val vad = hub.currentVadConfig()
-                assertEquals(650, vad.interimIntervalMs)
-                assertEquals(500, vad.minInterimMs)
+                assertEquals(950, vad.interimIntervalMs)
+                assertEquals(650, vad.minInterimMs)
+                assertEquals(128, vad.preRollMs)
 
                 val micMeasurement = LatencyMeasurement(
                     inputMode = InputMode.MICROPHONE,
@@ -193,6 +194,89 @@ class DesktopV3FeaturesTest {
                 assertEquals(DesktopTranslatorBackend.CTRANSLATE2, prefs.translatorBackend)
                 assertEquals("opus_mt", prefs.ct2PreferredMode)
                 assertEquals(1, prefs.overlayHistoryLines)
+            } finally {
+                hub.close()
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun v32OverlayVerticalStackAndAudioMeterDecoupling() {
+        val line3 = com.cohere.transcribe.desktop.service.LiveSubtitleLine(
+            id = "3",
+            originalText = "Third sentence",
+            translatedText = "第三句",
+            latencyMs = 120L,
+            rtf = 0.1,
+            captureSource = com.cohere.transcribe.desktop.model.LiveCaptureSource.SYSTEM_PLAYBACK,
+            reason = "pause"
+        )
+        val line2 = line3.copy(id = "2", originalText = "Second sentence", translatedText = "第二句")
+        val line1 = line3.copy(id = "1", originalText = "First sentence", translatedText = "第一句")
+
+        // 1-line committed mode
+        val committedState = com.cohere.transcribe.desktop.service.LiveOverlayState(
+            latestOriginal = line3.originalText,
+            latestTranslated = line3.translatedText,
+            recentLines = listOf(line3, line2, line1)
+        )
+        val oneLine = com.cohere.transcribe.desktop.ui.resolveOverlayStack(committedState, 0, true, "standby", "paused")
+        assertEquals("", oneLine.prev2Text)
+        assertEquals("", oneLine.prev1Text)
+        assertFalse(oneLine.showDivider)
+        assertEquals("Third sentence", oneLine.currentOrig)
+        assertEquals("第三句", oneLine.currentTrans)
+
+        // 2-line committed mode
+        val twoLine = com.cohere.transcribe.desktop.ui.resolveOverlayStack(committedState, 1, true, "standby", "paused")
+        assertEquals("", twoLine.prev2Text)
+        assertEquals("Second sentence", twoLine.prev1Orig)
+        assertEquals("第二句", twoLine.prev1Text)
+        assertTrue(twoLine.showDivider)
+        assertEquals("第三句", twoLine.currentTrans)
+
+        // 3-line committed mode (oldest top -> prev1 -> current bottom)
+        val threeLine = com.cohere.transcribe.desktop.ui.resolveOverlayStack(committedState, 2, true, "standby", "paused")
+        assertEquals("第一句", threeLine.prev2Text)
+        assertEquals("第二句", threeLine.prev1Text)
+        assertTrue(threeLine.showDivider)
+        assertEquals("第三句", threeLine.currentTrans)
+
+        // Interim non-duplication when interimTranslated is empty
+        val interimState = committedState.copy(interimOriginal = "Streaming now", interimTranslated = "")
+        val interimWithOrig = com.cohere.transcribe.desktop.ui.resolveOverlayStack(interimState, 2, true, "standby", "paused")
+        assertTrue(interimWithOrig.isStreaming)
+        assertEquals("第三句", interimWithOrig.prev1Text)
+        assertEquals("第二句", interimWithOrig.prev2Text)
+        assertEquals("Streaming now", interimWithOrig.currentOrig)
+        assertEquals("", interimWithOrig.currentTrans)
+
+        val interimNoOrig = com.cohere.transcribe.desktop.ui.resolveOverlayStack(interimState, 2, false, "standby", "paused")
+        assertEquals("", interimNoOrig.currentOrig)
+        assertEquals("Streaming now", interimNoOrig.currentTrans)
+
+        // AudioMeterState updates must not touch liveOverlayState
+        val dir = Files.createTempDirectory("cohere-v32-meter").toFile()
+        try {
+            val hub = DesktopEngineHub(
+                prefs = DesktopPreferences(File(dir, "prefs.json")),
+                historyRepo = DesktopHistoryRepository(File(dir, "hist.json"))
+            )
+            try {
+                val beforeLive = hub.liveOverlayState.value
+                hub.updateAudioMeterState(
+                    com.cohere.transcribe.desktop.service.AudioMeterState(
+                        audioLevel = 0.65f,
+                        vadSpeechProb = 0.91f,
+                        autoVadStatus = "Auto-VAD • Quiet"
+                    )
+                )
+                assertEquals(0.65f, hub.audioMeterState.value.audioLevel, 1e-4f)
+                assertEquals(0.91f, hub.audioMeterState.value.vadSpeechProb, 1e-4f)
+                assertEquals("Auto-VAD • Quiet", hub.audioMeterState.value.autoVadStatus)
+                assertEquals(beforeLive, hub.liveOverlayState.value)
             } finally {
                 hub.close()
             }

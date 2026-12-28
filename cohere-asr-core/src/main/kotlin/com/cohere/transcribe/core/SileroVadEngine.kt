@@ -6,14 +6,19 @@ import ai.onnxruntime.OrtSession
 import ai.onnxruntime.TensorInfo
 import java.io.Closeable
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.nio.LongBuffer
+import kotlin.math.abs
 
 /**
  * Neural Voice Activity Detection engine backed by official Silero VAD v5 ONNX (16 kHz, 512-sample frames).
  *
  * Strictly closes every per-frame [OnnxTensor] and [OrtSession.Result] inside `finally` to prevent
  * native memory leaks during hours of continuous YouTube/speaker live subtitling.
+ * Uses zero-spin single-threaded execution, reusable direct native buffers, and pure digital-silence
+ * bypass to minimize idle CPU consumption.
  */
 class SileroVadEngine(modelFile: File) : Closeable {
     private val env: OrtEnvironment = OrtEnvironment.getEnvironment()
@@ -27,8 +32,18 @@ class SileroVadEngine(modelFile: File) : Closeable {
     private val context = FloatArray(CONTEXT_SAMPLES)
     private val state = FloatArray(STATE_SIZE)
     private val inputBuf = FloatArray(CONTEXT_SAMPLES + FRAME_SAMPLES)
+    private val inputDirectBuf: FloatBuffer = ByteBuffer
+        .allocateDirect((CONTEXT_SAMPLES + FRAME_SAMPLES) * 4)
+        .order(ByteOrder.nativeOrder())
+        .asFloatBuffer()
+    private val stateDirectBuf: FloatBuffer = ByteBuffer
+        .allocateDirect(STATE_SIZE * 4)
+        .order(ByteOrder.nativeOrder())
+        .asFloatBuffer()
+    private val runInputs = HashMap<String, OnnxTensor>(4)
     private val inputShape = longArrayOf(1L, (CONTEXT_SAMPLES + FRAME_SAMPLES).toLong())
     private val stateShape = longArrayOf(2L, 1L, 128L)
+    private var consecutiveDigitalSilenceFrames = 0
 
     @Volatile
     private var closed = false
@@ -37,9 +52,14 @@ class SileroVadEngine(modelFile: File) : Closeable {
         require(modelFile.isFile) { "Silero VAD model not found: ${modelFile.absolutePath}" }
         val opts = OrtSession.SessionOptions()
         try {
+            opts.setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL)
             opts.setIntraOpNumThreads(1)
             opts.setInterOpNumThreads(1)
             opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+            opts.setMemoryPatternOptimization(true)
+            opts.setCPUArenaAllocator(true)
+            opts.addConfigEntry("session.intra_op.allow_spinning", "0")
+            opts.addConfigEntry("session.set_denormal_as_zero", "1")
             session = env.createSession(modelFile.absolutePath, opts)
         } finally {
             runCatching { opts.close() }
@@ -63,6 +83,7 @@ class SileroVadEngine(modelFile: File) : Closeable {
         synchronized(lock) {
             context.fill(0f)
             state.fill(0f)
+            consecutiveDigitalSilenceFrames = 0
         }
     }
 
@@ -75,22 +96,47 @@ class SileroVadEngine(modelFile: File) : Closeable {
             "Expected at least $FRAME_SAMPLES samples starting at offset $offset (array size=${frame512.size})"
         }
 
+        var maxAbs = 0f
+        val end = offset + FRAME_SAMPLES
+        for (i in offset until end) {
+            val a = abs(frame512[i])
+            if (a > maxAbs) maxAbs = a
+        }
+
+        if (maxAbs < DIGITAL_SILENCE_THRESHOLD) {
+            consecutiveDigitalSilenceFrames++
+            if (consecutiveDigitalSilenceFrames > DIGITAL_SILENCE_DRAIN_FRAMES) {
+                if (consecutiveDigitalSilenceFrames == DIGITAL_SILENCE_DRAIN_FRAMES + 1) {
+                    context.fill(0f)
+                }
+                return 0f
+            }
+        } else {
+            consecutiveDigitalSilenceFrames = 0
+        }
+
         System.arraycopy(context, 0, inputBuf, 0, CONTEXT_SAMPLES)
         System.arraycopy(frame512, offset, inputBuf, CONTEXT_SAMPLES, FRAME_SAMPLES)
+
+        inputDirectBuf.clear()
+        inputDirectBuf.put(inputBuf)
+        inputDirectBuf.flip()
+
+        stateDirectBuf.clear()
+        stateDirectBuf.put(state)
+        stateDirectBuf.flip()
 
         var inputTensor: OnnxTensor? = null
         var stateTensor: OnnxTensor? = null
         var result: OrtSession.Result? = null
         try {
-            inputTensor = OnnxTensor.createTensor(env, FloatBuffer.wrap(inputBuf), inputShape)
-            stateTensor = OnnxTensor.createTensor(env, FloatBuffer.wrap(state), stateShape)
-            result = session.run(
-                mapOf(
-                    inputName to inputTensor,
-                    stateInName to stateTensor,
-                    srName to srTensor
-                )
-            )
+            inputTensor = OnnxTensor.createTensor(env, inputDirectBuf, inputShape)
+            stateTensor = OnnxTensor.createTensor(env, stateDirectBuf, stateShape)
+            runInputs.clear()
+            runInputs[inputName] = inputTensor
+            runInputs[stateInName] = stateTensor
+            runInputs[srName] = srTensor
+            result = session.run(runInputs)
             val probTensor = result.get(0) as OnnxTensor
             val prob = probTensor.floatBuffer.get(0).coerceIn(0f, 1f)
 
@@ -102,6 +148,7 @@ class SileroVadEngine(modelFile: File) : Closeable {
             System.arraycopy(inputBuf, FRAME_SAMPLES, context, 0, CONTEXT_SAMPLES)
             return prob
         } finally {
+            runInputs.clear()
             runCatching { result?.close() }
             runCatching { stateTensor?.close() }
             runCatching { inputTensor?.close() }
@@ -121,6 +168,8 @@ class SileroVadEngine(modelFile: File) : Closeable {
         const val SAMPLE_RATE = 16_000
         const val FRAME_SAMPLES = 512
         const val CONTEXT_SAMPLES = 64
+        const val DIGITAL_SILENCE_THRESHOLD = 0.0005f
+        const val DIGITAL_SILENCE_DRAIN_FRAMES = 8
         private const val STATE_SIZE = 2 * 1 * 128
     }
 }

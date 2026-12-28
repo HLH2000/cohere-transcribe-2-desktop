@@ -106,6 +106,23 @@ public final class LiveSpeechSegmenter {
     private var recentHardSplitRatio: Float = 0
     private var framesSinceLastEmission = 0
 
+    private let cooldownLock = NSLock()
+    private var _dynamicInterimCooldownMs: Int = 0
+    /// Optional controller-driven interim cooldown override based on live ASR RTF.
+    /// `> 0`: minimum interval in ms; `< 0`: suppress interim snapshots; `0`: default.
+    public var dynamicInterimCooldownMs: Int {
+        get {
+            cooldownLock.lock()
+            defer { cooldownLock.unlock() }
+            return _dynamicInterimCooldownMs
+        }
+        set {
+            cooldownLock.lock()
+            _dynamicInterimCooldownMs = newValue
+            cooldownLock.unlock()
+        }
+    }
+
     public private(set) var lastSpeechProb: Float = 0
     public var isSpeaking: Bool { inSpeech }
 
@@ -166,11 +183,11 @@ public final class LiveSpeechSegmenter {
     }
 
     private func resolveAutoStartThreshold() -> Float {
-        min(0.68, max(0.35, 0.36 + ambientProbEma * 0.95))
+        min(0.72, max(0.40, 0.42 + ambientProbEma * 0.95))
     }
 
     private func resolveAutoEndThreshold(_ effectiveStart: Float) -> Float {
-        min(0.46, max(0.22, effectiveStart * 0.62))
+        min(0.48, max(0.24, effectiveStart * 0.64))
     }
 
     private func resolveSpeechPace() -> AutoVadPace {
@@ -185,9 +202,9 @@ public final class LiveSpeechSegmenter {
 
     private func resolveAutoTimings(_ pace: AutoVadPace) -> (Int, Int, Int) {
         switch pace {
-        case .fast: return (250, 1_900, 3_400)
-        case .deliberate: return (400, 2_600, 4_600)
-        case .normal: return (310, 2_200, 3_900)
+        case .fast: return (200, 1_450, 2_600)
+        case .deliberate: return (360, 2_300, 4_100)
+        case .normal: return (240, 1_750, 3_100)
         }
     }
 
@@ -279,7 +296,7 @@ public final class LiveSpeechSegmenter {
         let hardSplitFrames = max(softSplitFrames + 1, Int(Double(effectiveHardSplitMs) / frameMs))
         let interimIntervalFrames = max(1, Int(Double(cfg.interimIntervalMs) / frameMs))
         let minInterimFrames = max(1, Int(Double(cfg.minInterimMs) / frameMs))
-        let interimSuppressTailFrames = max(1, Int(450.0 / frameMs))
+        let interimSuppressTailFrames = max(1, Int((autoVad ? 650.0 : 450.0) / frameMs))
         let softDipFrames = max(1, Int(96.0 / frameMs))
         let tailKeepFrames = max(1, Int(64.0 / frameMs))
         let hardSearchFrames = max(1, Int(1_200.0 / frameMs))
@@ -341,6 +358,12 @@ public final class LiveSpeechSegmenter {
             trailingSilenceFrames = 0
         } else {
             trailingSilenceFrames += 1
+            if autoVad && trailingSilenceFrames >= 2 && prob < effectiveStart * 0.85 {
+                ambientProbEma += 0.008 * (prob - ambientProbEma)
+                if rms > 1e-6 {
+                    ambientRmsEma += 0.008 * (rms - ambientRmsEma)
+                }
+            }
         }
 
         let currentCount = speechFrames.count
@@ -364,6 +387,9 @@ public final class LiveSpeechSegmenter {
             if emit {
                 if autoVad { recordEmittedSegment(segmentFrames: endExclusive, frameMs: frameMs, isHardSplit: false) }
                 events.append(.finalSegment(samples: flattenFrames(from: 0, to: endExclusive), reason: "pause"))
+            } else if autoVad && endExclusive >= minSpeechFrames {
+                // False-alarm BGM burst rejected by active-speech filter: nudge ambient floor up immediately
+                ambientProbEma = min(0.35, ambientProbEma + 0.04)
             }
             inSpeech = false
             trailingSilenceFrames = 0
@@ -424,13 +450,26 @@ public final class LiveSpeechSegmenter {
             return
         }
 
-        // 4. Periodic interim preview snapshot
-        if cfg.enableInterim &&
-            currentCount >= minInterimFrames &&
-            framesSinceLastInterim >= interimIntervalFrames &&
-            (hardSplitFrames - currentCount) > interimSuppressTailFrames {
-            framesSinceLastInterim = 0
-            events.append(.interimSnapshot(samples: flattenFrames(from: 0, to: currentCount), speechProb: prob))
+        // 4. Periodic interim preview snapshot (dynamically throttled/suppressed under load)
+        let cooldownOverride = dynamicInterimCooldownMs
+        if cfg.enableInterim && cooldownOverride >= 0 {
+            let effInterimIntervalMs: Int
+            if autoVad {
+                effInterimIntervalMs = max(cfg.interimIntervalMs, cooldownOverride > 0 ? cooldownOverride : 950)
+            } else if cooldownOverride > 0 {
+                effInterimIntervalMs = max(cfg.interimIntervalMs, cooldownOverride)
+            } else {
+                effInterimIntervalMs = cfg.interimIntervalMs
+            }
+            let effInterimIntervalFrames = effInterimIntervalMs == cfg.interimIntervalMs
+                ? interimIntervalFrames
+                : max(1, Int(Double(effInterimIntervalMs) / frameMs))
+            if currentCount >= minInterimFrames &&
+                framesSinceLastInterim >= effInterimIntervalFrames &&
+                (hardSplitFrames - currentCount) > interimSuppressTailFrames {
+                framesSinceLastInterim = 0
+                events.append(.interimSnapshot(samples: flattenFrames(from: 0, to: currentCount), speechProb: prob))
+            }
         }
     }
 

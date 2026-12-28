@@ -63,16 +63,19 @@ class DesktopLiveController(
     private var activeSource: LiveCaptureSource = LiveCaptureSource.SYSTEM_PLAYBACK
     private var activeStream: PcmFrameStream? = null
     private var activeVad: SileroVadEngine? = null
+    @Volatile private var activeSegmenter: com.cohere.transcribe.core.LiveSpeechSegmenter? = null
+    @Volatile private var asrRtfEma: Double = 0.25
     private var readerJob: Job? = null
     private var workerJob: Job? = null
     private var translationJob: Job? = null
+    private var interimTranslationJob: Job? = null
 
     private val finalChannel = Channel<Pair<SegmenterEvent.FinalSegment, Long>>(
-        capacity = 2,
+        capacity = 1,
         onBufferOverflow = BufferOverflow.DROP_OLDEST
     )
     private val translationChannel = Channel<PendingTranslation>(
-        capacity = 4,
+        capacity = 2,
         onBufferOverflow = BufferOverflow.DROP_OLDEST
     )
     private val workerSignal = Channel<Unit>(capacity = Channel.CONFLATED)
@@ -100,6 +103,7 @@ class DesktopLiveController(
         hub.prefs.liveCaptureSource = source
         isPaused.set(false)
         stopFlag.set(false)
+        asrRtfEma = 0.25
 
         val deviceId = if (source == LiveCaptureSource.SYSTEM_PLAYBACK) {
             hub.prefs.preferredOutputDeviceId
@@ -108,6 +112,7 @@ class DesktopLiveController(
         }
 
         val startStrings = hub.currentStrings()
+        hub.updateAudioMeterState(AudioMeterState())
         hub.updateLiveOverlayState {
             LiveOverlayState(
                 isRunning = true,
@@ -126,19 +131,43 @@ class DesktopLiveController(
 
         workerJob = scope.launch(Dispatchers.Default) { runInferenceWorker() }
         translationJob = scope.launch(Dispatchers.IO) { runTranslationWorker() }
-        if (hub.prefs.translatorBackend == DesktopTranslatorBackend.CTRANSLATE2 && hub.ctranslate2.hasAnyInstalledPack) {
-            scope.launch(Dispatchers.IO) {
-                hub.ctranslate2.warmUp(
-                    sourceHint = hub.prefs.sourceLanguage,
-                    targetLanguage = hub.prefs.targetLanguage,
-                    preferredMode = hub.prefs.ct2PreferredMode,
-                    numThreads = hub.prefs.numThreads
-                )
+        when (hub.prefs.translatorBackend) {
+            DesktopTranslatorBackend.CTRANSLATE2 -> if (hub.ctranslate2.hasAnyInstalledPack) {
+                scope.launch(Dispatchers.IO) {
+                    hub.ctranslate2.warmUp(
+                        sourceHint = hub.prefs.sourceLanguage,
+                        targetLanguage = hub.prefs.targetLanguage,
+                        preferredMode = hub.prefs.ct2PreferredMode,
+                        numThreads = (hub.prefs.numThreads / 2).coerceIn(2, 4)
+                    )
+                }
             }
-        } else if (hub.prefs.translatorBackend == DesktopTranslatorBackend.MARIAN_MT) {
-            scope.launch(Dispatchers.IO) {
-                hub.marianTranslator.warmUp(hub.prefs.sourceLanguage, hub.prefs.targetLanguage, hub.prefs.numThreads)
+            DesktopTranslatorBackend.MARIAN_MT -> {
+                scope.launch(Dispatchers.IO) {
+                    hub.marianTranslator.warmUp(
+                        hub.prefs.sourceLanguage,
+                        hub.prefs.targetLanguage,
+                        (hub.prefs.numThreads / 2).coerceIn(2, 4)
+                    )
+                }
             }
+            DesktopTranslatorBackend.EMBEDDED_GGUF -> {
+                val variant = hub.prefs.selectedGgufModelVariant
+                val customPath = hub.prefs.customGgufModelPath
+                if (variant.isDownloaded(customPath = customPath)) {
+                    scope.launch(Dispatchers.IO) {
+                        runCatching {
+                            hub.embeddedGguf.ensureLoaded(
+                                variant = variant,
+                                useGpu = hub.prefs.ggufUseGpu,
+                                numThreads = (hub.prefs.numThreads / 2).coerceIn(2, 4),
+                                customGgufPath = customPath
+                            )
+                        }
+                    }
+                }
+            }
+            else -> Unit
         }
 
         readerJob = scope.launch(Dispatchers.IO) {
@@ -177,6 +206,7 @@ class DesktopLiveController(
                 vad = hub.openSileroVadOrNull()
                 activeVad = vad
                 val (segmenter, vadName) = hub.createSegmenter(vad)
+                activeSegmenter = segmenter
 
                 hub.updateLiveOverlayState {
                     it.copy(
@@ -189,6 +219,9 @@ class DesktopLiveController(
                 val frameBuf = FloatArray(DesktopAudioCapture.FRAME_SAMPLES)
                 var silentFrames = 0
                 var lastUiPushNs = 0L
+                var lastVadSyncNs = System.nanoTime()
+                var lastPushedSpeaking = false
+                var lastPushedDrmWarn = false
 
                 while (isActive && !stopFlag.get()) {
                     val readCount = stream.readFrames(frameBuf)
@@ -228,6 +261,8 @@ class DesktopLiveController(
                             }
                             is SegmenterEvent.FinalSegment -> {
                                 pendingInterim.set(null)
+                                interimTranslationJob?.cancel()
+                                interimTranslationJob = null
                                 finalChannel.trySend(ev to System.nanoTime())
                                 workerSignal.trySend(Unit)
                             }
@@ -235,9 +270,13 @@ class DesktopLiveController(
                     }
 
                     val nowNs = System.nanoTime()
-                    if (nowNs - lastUiPushNs >= 125_000_000L) {
-                        lastUiPushNs = nowNs
+                    if (nowNs - lastVadSyncNs >= 1_000_000_000L) {
+                        lastVadSyncNs = nowNs
                         segmenter.config = hub.currentVadConfig()
+                    }
+
+                    if (nowNs - lastUiPushNs >= 200_000_000L) {
+                        lastUiPushNs = nowNs
                         val tel = segmenter.autoVadTelemetry()
                         val lang = hub.uiLanguage.value.resolve()
                         val autoStatus = if (tel.enabled) {
@@ -252,9 +291,10 @@ class DesktopLiveController(
                                 AutoVadPace.DELIBERATE -> pickText(lang, "慢語速", "Slow", "ゆっくり", "느림", "慢语速")
                             }
                             val thText = String.format(java.util.Locale.US, "%.2f", tel.effectiveStartThreshold)
+                            val interimTag = if (segmenter.dynamicInterimCooldownMs < 0) " • 省電模式" else ""
                             pickText(
                                 lang,
-                                "自動 VAD • $noiseLabel • $paceLabel • 閾值 $thText • ${tel.effectiveHangoverMs}ms",
+                                "自動 VAD • $noiseLabel • $paceLabel • 閾值 $thText • ${tel.effectiveHangoverMs}ms$interimTag",
                                 "Auto-VAD • $noiseLabel • $paceLabel • th $thText • ${tel.effectiveHangoverMs}ms",
                                 "自動 VAD • $noiseLabel • $paceLabel • 閾値 $thText • ${tel.effectiveHangoverMs}ms",
                                 "자동 VAD • $noiseLabel • $paceLabel • 임계 $thText • ${tel.effectiveHangoverMs}ms",
@@ -263,14 +303,23 @@ class DesktopLiveController(
                         } else {
                             ""
                         }
-                        hub.updateLiveOverlayState {
-                            it.copy(
-                                vadSpeechProb = segmenter.lastSpeechProb,
-                                isVadSpeaking = segmenter.isSpeaking,
-                                autoVadStatus = autoStatus,
+                        hub.updateAudioMeterState(
+                            AudioMeterState(
                                 audioLevel = level,
-                                drmSilenceWarning = drmWarn
+                                vadSpeechProb = segmenter.lastSpeechProb,
+                                autoVadStatus = autoStatus
                             )
+                        )
+                        val speakingNow = segmenter.isSpeaking
+                        if (speakingNow != lastPushedSpeaking || drmWarn != lastPushedDrmWarn) {
+                            lastPushedSpeaking = speakingNow
+                            lastPushedDrmWarn = drmWarn
+                            hub.updateLiveOverlayState {
+                                it.copy(
+                                    isVadSpeaking = speakingNow,
+                                    drmSilenceWarning = drmWarn
+                                )
+                            }
                         }
                     }
                 }
@@ -292,6 +341,7 @@ class DesktopLiveController(
                     )
                 }
             } finally {
+                activeSegmenter = null
                 runCatching { stream?.close() }
                 if (activeStream === stream) activeStream = null
                 runCatching { vad?.close() }
@@ -318,7 +368,11 @@ class DesktopLiveController(
     fun togglePause() {
         val next = !isPaused.get()
         isPaused.set(next)
-        if (next) pendingInterim.set(null)
+        if (next) {
+            pendingInterim.set(null)
+            interimTranslationJob?.cancel()
+            interimTranslationJob = null
+        }
         val strings = hub.currentStrings()
         hub.updateLiveOverlayState {
             it.copy(
@@ -332,6 +386,7 @@ class DesktopLiveController(
 
     fun stop() {
         stopWorkersAndStream()
+        hub.updateAudioMeterState(AudioMeterState())
         val strings = hub.currentStrings()
         hub.updateLiveOverlayState {
             it.copy(
@@ -339,6 +394,7 @@ class DesktopLiveController(
                 isPaused = false,
                 isVadSpeaking = false,
                 vadSpeechProb = 0f,
+                autoVadStatus = "",
                 audioLevel = 0f,
                 drmSilenceWarning = false,
                 interimOriginal = "",
@@ -407,24 +463,61 @@ class DesktopLiveController(
                     (backend == DesktopTranslatorBackend.CTRANSLATE2 && hub.ctranslate2.hasAnyInstalledPack) ||
                     (backend == DesktopTranslatorBackend.MARIAN_MT && hub.marianTranslator.hasAnyInstalledPack)
                 )
-        val res = hub.transcribeAndTranslateDirect(
-            samples = snapshot.samples,
+
+        // Cap interim ASR window to trailing 2.2 s (35,200 samples @ 16 kHz) to prevent growing quadratic thrashing.
+        val rawSamples = snapshot.samples
+        val trimmedSamples = if (rawSamples.size > MAX_INTERIM_SAMPLES) {
+            rawSamples.copyOfRange(rawSamples.size - MAX_INTERIM_SAMPLES, rawSamples.size)
+        } else {
+            rawSamples
+        }
+
+        val asrOnly = hub.transcribeOnly(
+            samples = trimmedSamples,
             sourceLanguage = effectiveSource,
-            translationSourceLanguage = configuredSource,
-            autoTranslate = canTranslate,
-            isInterim = true,
+            maxTokensCap = 24,
+            forceRepetitionGuard = true,
             isCancelled = { stopFlag.get() || isPaused.get() || !finalChannel.isEmpty }
         ) ?: return
 
-        if (res.displayTranscript.isBlank() || stopFlag.get() || isPaused.get() || !finalChannel.isEmpty) return
+        val interimText = asrOnly.displayTranscript
+        if (interimText.isBlank() || stopFlag.get() || isPaused.get() || !finalChannel.isEmpty) return
 
-        hub.updateLiveOverlayState {
-            it.copy(
-                interimOriginal = res.displayTranscript,
-                interimTranslated = res.translatedText,
-                errorMessage = res.translationError,
+        hub.updateLiveOverlayState { cur ->
+            if (cur.interimOriginal == interimText) cur
+            else cur.copy(
+                interimOriginal = interimText,
                 statusText = hub.currentStrings().statusTranscribing
             )
+        }
+
+        if (canTranslate) {
+            interimTranslationJob?.cancel()
+            val cleanRaw = asrOnly.cleanRawText
+            interimTranslationJob = scope.launch(Dispatchers.IO) {
+                try {
+                    val out = hub.translateText(
+                        text = cleanRaw,
+                        sourceLanguage = configuredSource,
+                        targetLanguage = hub.prefs.targetLanguage,
+                        isInterim = true,
+                        lowLatencyMode = true
+                    )
+                    if (isActive && !stopFlag.get() && !isPaused.get() && finalChannel.isEmpty) {
+                        hub.updateLiveOverlayState { cur ->
+                            if (cur.interimOriginal.isBlank()) cur
+                            else cur.copy(
+                                interimTranslated = out.translatedText,
+                                errorMessage = null
+                            )
+                        }
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    // Interim translation failures are silent; finalized subtitle path reports real errors.
+                }
+            }
         }
     }
 
@@ -436,14 +529,17 @@ class DesktopLiveController(
     ) {
         val (configuredSource, effectiveSource) = resolveEffectiveSource()
         var lastPartialPushNs = 0L
+        var lastPartialText = ""
         val asrOnly = hub.transcribeOnly(
             samples = segment.samples,
             sourceLanguage = effectiveSource,
             onPartialText = { partial ->
+                val trimmed = partial.trim()
                 val nowNs = System.nanoTime()
-                if (partial.isNotBlank() && nowNs - lastPartialPushNs >= 80_000_000L) {
+                if (trimmed.isNotEmpty() && trimmed != lastPartialText && nowNs - lastPartialPushNs >= 150_000_000L) {
                     lastPartialPushNs = nowNs
-                    hub.updateLiveOverlayState { it.copy(interimOriginal = partial.trim()) }
+                    lastPartialText = trimmed
+                    hub.updateLiveOverlayState { it.copy(interimOriginal = trimmed) }
                 }
             },
             onFirstToken = { ttft ->
@@ -451,6 +547,15 @@ class DesktopLiveController(
             },
             isCancelled = { stopFlag.get() }
         ) ?: return
+
+        // Adaptive RTF-driven interim throttling keeps finalized subtitles snappy under heavy CPU/GPU load
+        val segRtf = asrOnly.asrResult.rtf.coerceIn(0.02, 3.0)
+        asrRtfEma = 0.65 * asrRtfEma + 0.35 * segRtf
+        activeSegmenter?.dynamicInterimCooldownMs = when {
+            asrRtfEma > 0.75 -> -1
+            asrRtfEma > 0.45 -> 1_800
+            else -> 950
+        }
 
         if (asrOnly.cleanRawText.isBlank()) {
             if (hub.prefs.enableStickyAutoLanguage) {
@@ -514,7 +619,8 @@ class DesktopLiveController(
                     val out = hub.translateText(
                         text = pending.cleanRawText,
                         sourceLanguage = pending.configuredSource,
-                        targetLanguage = hub.prefs.targetLanguage
+                        targetLanguage = hub.prefs.targetLanguage,
+                        lowLatencyMode = true
                     )
                     translateMs = max(1L, (System.nanoTime() - txStartNs) / 1_000_000L)
                     translated = out.translatedText
@@ -619,6 +725,9 @@ class DesktopLiveController(
     private fun stopWorkersAndStream() {
         stopFlag.set(true)
         pendingInterim.set(null)
+        interimTranslationJob?.cancel()
+        interimTranslationJob = null
+        activeSegmenter = null
         while (finalChannel.tryReceive().isSuccess) Unit
         while (translationChannel.tryReceive().isSuccess) Unit
         synchronized(stickyLock) { stickyTracker.reset() }
@@ -640,6 +749,9 @@ class DesktopLiveController(
     }
 
     companion object {
+        // Trailing 2.2 s @ 16 kHz max window for interim ASR snapshots
+        const val MAX_INTERIM_SAMPLES = 35_200
+
         // 110 frames * 32 ms (~3.5 seconds) of continuous exact zero PCM triggers guidance warning
         const val SILENCE_WARNING_FRAMES = 110
 

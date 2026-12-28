@@ -239,9 +239,9 @@ public final class IOSPreferences: ObservableObject {
             minSpeechMs: 260,
             softSplitMs: softMs,
             hardSplitMs: vadHardSplitMs,
-            preRollMs: 192,
-            interimIntervalMs: 650,
-            minInterimMs: 500,
+            preRollMs: 128,
+            interimIntervalMs: 950,
+            minInterimMs: 650,
             enableInterim: liveInterimEnabled,
             enableStrictVadFilter: enableStrictVadFilter,
             autoVadEnabled: autoVadEnabled

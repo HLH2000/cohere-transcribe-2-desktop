@@ -16,6 +16,15 @@
       "tintColor": "#38BDF8",
       "versions": [
         {
+          "version": "3.2.0",
+          "buildVersion": "7",
+          "date": "2026-12-28",
+          "localizedDescription": "全平台同步 v3.2.0：Auto-VAD v2 零自旋純靜音休眠、抗 BGM 誤鎖與 200–360ms 靈敏切句、RTF 動態節流預覽、2.2s 截尾預覽與可取消背景翻譯、500ms 設定同步與 200ms 狀態去重，大幅降低延遲與 CPU 消耗。",
+          "downloadURL": "https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/download/v3.2.0-ios/CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa",
+          "size": 15990000,
+          "minOSVersion": "18.0"
+        },
+        {
           "version": "3.1.0",
           "buildVersion": "6",
           "date": "2026-12-28",
@@ -79,6 +88,15 @@
       "iconURL": "https://raw.githubusercontent.com/HLH2000/cohere-transcribe-2-desktop/main/ios/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
       "tintColor": "#10B981",
       "versions": [
+        {
+          "version": "3.2.0",
+          "buildVersion": "7",
+          "date": "2026-12-28",
+          "localizedDescription": "全平台同步 v3.2.0：Auto-VAD v2 零自旋純靜音休眠、抗 BGM 誤鎖與 200–360ms 靈敏切句、RTF 動態節流預覽與端到端延遲全面最佳化。",
+          "downloadURL": "https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/download/v3.2.0-ios/CohereTranscribe2-iOS-iPadOS-SingleApp-NoExt-unsigned.ipa",
+          "size": 15940000,
+          "minOSVersion": "18.0"
+        },
         {
           "version": "3.1.0",
           "buildVersion": "6",

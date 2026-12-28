@@ -16,6 +16,7 @@
 #include <ks.h>
 #include <ksmedia.h>
 #include <dxgi.h>
+#include <mmsystem.h>
 #include <shellapi.h>
 #include <fcntl.h>
 #include <io.h>
@@ -419,6 +420,12 @@ int RunCaptureLoop(bool isLoopback, const std::string& requestedDeviceId) {
         return 1;
     }
 
+    struct TimerResolutionGuard {
+        bool active = false;
+        TimerResolutionGuard() { active = (timeBeginPeriod(1) == TIMERR_NOERROR); }
+        ~TimerResolutionGuard() { if (active) timeEndPeriod(1); }
+    } timerGuard;
+
     const EDataFlow dataFlow = isLoopback ? eRender : eCapture;
     const bool followDefault = requestedDeviceId.empty() || requestedDeviceId == "default";
     const std::vector<int16_t> silenceChunk(kSilenceTickSamples, 0);
@@ -501,7 +508,7 @@ int RunCaptureLoop(bool isLoopback, const std::string& requestedDeviceId) {
             }
 
             const DWORD streamFlags = isLoopback ? AUDCLNT_STREAMFLAGS_LOOPBACK : 0;
-            const REFERENCE_TIME bufferDuration = 1000000; // 100 ms
+            const REFERENCE_TIME bufferDuration = 300000; // 30 ms low-latency ring
             hr = audioClient->Initialize(
                 AUDCLNT_SHAREMODE_SHARED,
                 streamFlags,
@@ -608,7 +615,7 @@ int RunCaptureLoop(bool isLoopback, const std::string& requestedDeviceId) {
                         }
                         lastDataTime = now;
                     }
-                    Sleep(10);
+                    Sleep(4);
                 }
 
                 if (followDefault) {
@@ -820,6 +827,7 @@ void PrintUsage() {
 
 int RunApp(int argc, wchar_t* argv[]) {
     _setmode(_fileno(stdout), _O_BINARY);
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
     SetConsoleCtrlHandler(ConsoleCtrlHandler, TRUE);
 
     if (argc < 2) {

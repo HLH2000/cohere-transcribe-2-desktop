@@ -73,6 +73,20 @@ class AndroidV3FeaturesTest {
         repeat(280) { seg.processSamples(speechFrame) }
         val fastTel = seg.autoVadTelemetry()
         assertEquals(com.cohere.transcribe.core.AutoVadPace.FAST, fastTel.speechPace)
-        assertEquals(250, fastTel.effectiveHangoverMs)
+        assertEquals(200, fastTel.effectiveHangoverMs)
+
+        // Verify dynamicInterimCooldownMs = -1 suppresses interims while keeping final splits
+        var p = 0.92f
+        val suppressSeg = com.cohere.transcribe.core.LiveSpeechSegmenter(
+            config = com.cohere.transcribe.core.VadConfig(autoVadEnabled = true, enableInterim = true, interimIntervalMs = 300, minInterimMs = 300),
+            speechProbProvider = { p }
+        )
+        suppressSeg.dynamicInterimCooldownMs = -1
+        val emitted = mutableListOf<com.cohere.transcribe.core.SegmenterEvent>()
+        repeat(60) { emitted.addAll(suppressSeg.processSamples(speechFrame)) }
+        p = 0.02f
+        repeat(20) { emitted.addAll(suppressSeg.processSamples(speechFrame)) }
+        assertTrue(emitted.none { it is com.cohere.transcribe.core.SegmenterEvent.InterimSnapshot })
+        assertTrue(emitted.any { it is com.cohere.transcribe.core.SegmenterEvent.FinalSegment })
     }
 }

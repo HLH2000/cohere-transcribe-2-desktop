@@ -92,6 +92,8 @@ class LiveSubtitleService : Service() {
     private var readerJob: Job? = null
     private var workerJob: Job? = null
     private var translationJob: Job? = null
+    @Volatile private var interimTranslationJob: Job? = null
+    @Volatile private var asrRtfEma: Double = 0.25
     private var sileroVad: SileroVadEngine? = null
 
     private val isPaused = AtomicBoolean(false)
@@ -103,11 +105,11 @@ class LiveSubtitleService : Service() {
     private var activeSource = LiveCaptureSource.SYSTEM_PLAYBACK
 
     private val finalChannel = Channel<Pair<SegmenterEvent.FinalSegment, Long>>(
-        capacity = 2,
+        capacity = 1,
         onBufferOverflow = BufferOverflow.DROP_OLDEST
     )
     private val translationChannel = Channel<PendingTranslation>(
-        capacity = 4,
+        capacity = 2,
         onBufferOverflow = BufferOverflow.DROP_OLDEST
     )
     private val workerSignal = Channel<Unit>(capacity = Channel.CONFLATED)
@@ -131,6 +133,7 @@ class LiveSubtitleService : Service() {
                 isPaused.set(nowPaused)
                 if (nowPaused) {
                     pendingInterim.set(null)
+                    interimTranslationJob?.cancel()
                 }
                 val strings = hub.currentStrings()
                 hub.updateLiveOverlayState {
@@ -399,6 +402,10 @@ class LiveSubtitleService : Service() {
             var consecutiveErrors = 0
             var consecutiveZeroFrames = 0
             var lastUiPushNs = 0L
+            var lastConfigSyncNs = 0L
+            var lastPushedHistoryLines = hub.prefs.overlayHistoryLines
+            var lastPushedSpeaking = false
+            var lastPushedDrmWarn = false
 
             try {
                 recorder.startRecording()
@@ -444,8 +451,18 @@ class LiveSubtitleService : Service() {
                         false
                     }
 
-                    // Hot-reload VAD config dynamically if user adjusts sliders in Settings
-                    segmenter.config = hub.currentVadConfig()
+                    val nowNs = System.nanoTime()
+                    if (lastConfigSyncNs == 0L || nowNs - lastConfigSyncNs >= 500_000_000L) {
+                        lastConfigSyncNs = nowNs
+                        segmenter.config = hub.currentVadConfig()
+                        val rtf = asrRtfEma
+                        segmenter.dynamicInterimCooldownMs = when {
+                            rtf > 0.75 -> -1
+                            rtf > 0.45 -> 1_800
+                            else -> 950
+                        }
+                    }
+
                     val events = segmenter.processSamples(floatFrame, read)
                     for (ev in events) {
                         when (ev) {
@@ -455,14 +472,14 @@ class LiveSubtitleService : Service() {
                             }
                             is SegmenterEvent.FinalSegment -> {
                                 pendingInterim.set(null)
+                                interimTranslationJob?.cancel()
                                 finalChannel.trySend(ev to System.nanoTime())
                                 workerSignal.trySend(Unit)
                             }
                         }
                     }
 
-                    val nowNs = System.nanoTime()
-                    if (nowNs - lastUiPushNs >= 125_000_000L) {
+                    if (nowNs - lastUiPushNs >= 200_000_000L) {
                         lastUiPushNs = nowNs
                         val tel = segmenter.autoVadTelemetry()
                         val lang = hub.uiLanguage.value.resolve()
@@ -489,17 +506,27 @@ class LiveSubtitleService : Service() {
                         } else {
                             ""
                         }
+                        val speaking = segmenter.isSpeaking
                         hub.updateLiveOverlayState {
                             it.copy(
                                 vadSpeechProb = segmenter.lastSpeechProb,
-                                isVadSpeaking = segmenter.isSpeaking,
+                                isVadSpeaking = speaking,
                                 autoVadStatus = autoStatus,
                                 audioLevel = level,
                                 drmSilenceWarning = drmWarn
                             )
                         }
-                        overlay?.setHistoryLines(hub.prefs.overlayHistoryLines)
-                        overlay?.update(hub.liveOverlayState.value)
+                        val historyLines = hub.prefs.overlayHistoryLines
+                        val historyChanged = historyLines != lastPushedHistoryLines
+                        if (historyChanged) {
+                            lastPushedHistoryLines = historyLines
+                            overlay?.setHistoryLines(historyLines)
+                        }
+                        if (speaking != lastPushedSpeaking || drmWarn != lastPushedDrmWarn || historyChanged) {
+                            lastPushedSpeaking = speaking
+                            lastPushedDrmWarn = drmWarn
+                            overlay?.update(hub.liveOverlayState.value)
+                        }
                     }
                 }
 
@@ -575,30 +602,62 @@ class LiveSubtitleService : Service() {
     private suspend fun processInterimSnapshot(snapshot: SegmenterEvent.InterimSnapshot) {
         if (stopFlag.get() || isPaused.get() || !finalChannel.isEmpty) return
         val (configuredSource, effectiveSource) = resolveEffectiveSource()
-        val canTranslateInterim = hub.prefs.autoTranslate &&
-            hub.prefs.translatorBackend != TranslatorBackend.CUSTOM_API &&
-            hub.prefs.translatorBackend != TranslatorBackend.LOCAL_QWEN
-        val result = hub.transcribeAndTranslateDirect(
-            samples = snapshot.samples,
+        val clippedSamples = if (snapshot.samples.size > MAX_INTERIM_SAMPLES) {
+            snapshot.samples.copyOfRange(snapshot.samples.size - MAX_INTERIM_SAMPLES, snapshot.samples.size)
+        } else {
+            snapshot.samples
+        }
+        val asrOnly = hub.transcribeOnly(
+            samples = clippedSamples,
             sourceLanguage = effectiveSource,
-            translationSourceLanguage = configuredSource,
-            autoTranslate = canTranslateInterim,
-            allowModelDownload = false,
-            isInterim = true,
+            maxTokensCap = 24,
+            forceRepetitionGuard = true,
             isCancelled = { stopFlag.get() || isPaused.get() || !finalChannel.isEmpty }
         ) ?: return
 
-        if (result.displayTranscript.isBlank() || stopFlag.get() || isPaused.get() || !finalChannel.isEmpty) return
+        val transcript = asrOnly.displayTranscript
+        if (transcript.isBlank() || stopFlag.get() || isPaused.get() || !finalChannel.isEmpty) return
 
         hub.updateLiveOverlayState {
             it.copy(
-                interimOriginal = result.displayTranscript,
-                interimTranslated = if (result.isDownloadingModel) "" else result.translatedText,
-                errorMessage = result.translationError,
-                statusText = result.statusNotice ?: "辨識中..."
+                interimOriginal = transcript,
+                statusText = "辨識中..."
             )
         }
         overlay?.update(hub.liveOverlayState.value)
+
+        val canTranslateInterim = hub.prefs.autoTranslate &&
+            hub.prefs.translatorBackend != TranslatorBackend.CUSTOM_API &&
+            hub.prefs.translatorBackend != TranslatorBackend.LOCAL_QWEN
+        if (canTranslateInterim && !stopFlag.get() && !isPaused.get() && finalChannel.isEmpty) {
+            val cleanRaw = asrOnly.cleanRawText
+            val targetLang = hub.prefs.targetLanguage
+            interimTranslationJob?.cancel()
+            interimTranslationJob = serviceScope.launch(Dispatchers.IO) {
+                runCatching {
+                    hub.translateText(
+                        text = cleanRaw,
+                        sourceLanguage = configuredSource,
+                        targetLanguage = targetLang,
+                        allowModelDownload = false,
+                        isInterim = true
+                    )
+                }.onSuccess { out ->
+                    if (!stopFlag.get() && !isPaused.get() && finalChannel.isEmpty &&
+                        !out.isDownloadingModel && out.translatedText.isNotBlank()
+                    ) {
+                        hub.updateLiveOverlayState {
+                            it.copy(
+                                interimOriginal = transcript,
+                                interimTranslated = out.translatedText,
+                                errorMessage = null
+                            )
+                        }
+                        overlay?.update(hub.liveOverlayState.value)
+                    }
+                }
+            }
+        }
     }
 
     private suspend fun processFinalSegment(
@@ -607,6 +666,7 @@ class LiveSubtitleService : Service() {
         queueWaitMs: Long,
         inputMode: InputMode
     ) {
+        interimTranslationJob?.cancel()
         val (configuredSource, effectiveSource) = resolveEffectiveSource()
         var lastAsrPartialNs = 0L
         val asrOnly = hub.transcribeOnly(
@@ -615,7 +675,7 @@ class LiveSubtitleService : Service() {
             onPartialText = { partial ->
                 if (!stopFlag.get() && partial.isNotBlank()) {
                     val nowNs = System.nanoTime()
-                    if (lastAsrPartialNs == 0L || nowNs - lastAsrPartialNs >= 80_000_000L) {
+                    if (lastAsrPartialNs == 0L || nowNs - lastAsrPartialNs >= 150_000_000L) {
                         lastAsrPartialNs = nowNs
                         hub.updateLiveOverlayState {
                             it.copy(
@@ -632,6 +692,8 @@ class LiveSubtitleService : Service() {
             },
             isCancelled = { stopFlag.get() }
         ) ?: return
+
+        asrRtfEma = (0.65 * asrRtfEma + 0.35 * asrOnly.asrResult.rtf).coerceIn(0.05, 5.0)
 
         if (asrOnly.cleanRawText.isBlank()) {
             if (hub.prefs.enableStickyAutoLanguage) {
@@ -853,7 +915,10 @@ class LiveSubtitleService : Service() {
             onTogglePause = {
                 val next = !isPaused.get()
                 isPaused.set(next)
-                if (next) pendingInterim.set(null)
+                if (next) {
+                    pendingInterim.set(null)
+                    interimTranslationJob?.cancel()
+                }
                 val strings = hub.currentStrings()
                 hub.updateLiveOverlayState {
                     it.copy(
@@ -917,9 +982,11 @@ class LiveSubtitleService : Service() {
         readerJob?.cancel()
         workerJob?.cancel()
         translationJob?.cancel()
+        interimTranslationJob?.cancel()
         readerJob = null
         workerJob = null
         translationJob = null
+        interimTranslationJob = null
 
         val rec = audioRecord
         audioRecord = null
@@ -1051,5 +1118,6 @@ class LiveSubtitleService : Service() {
         const val EXTRA_RESULT_DATA = "extra_result_data"
 
         private const val SAMPLE_RATE = 16_000
+        private const val MAX_INTERIM_SAMPLES = 35_200 // trailing 2.2 s @ 16 kHz
     }
 }

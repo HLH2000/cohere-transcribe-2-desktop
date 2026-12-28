@@ -617,6 +617,7 @@ class DesktopTranslationRouter(
         val apiKey: String = "",
         val apiModel: String = "gpt-4o-mini",
         val isInterim: Boolean = false,
+        val lowLatencyMode: Boolean = false,
         val bypassOnlineCooldown: Boolean = false,
         val numThreads: Int = DesktopPlatform.cpuCores.coerceIn(4, 8)
     )
@@ -685,6 +686,7 @@ class DesktopTranslationRouter(
                     customModelDir = req.customCt2ModelDir,
                     convertChineseToTraditional = req.convertChineseToTraditional,
                     isInterim = req.isInterim,
+                    lowLatencyMode = req.lowLatencyMode,
                     numThreads = req.numThreads
                 )
                 postProcessZhTw(out, req)

@@ -408,8 +408,9 @@ final class CohereIOSTests: XCTestCase {
         XCTAssertFalse(prefs.noHistoryMode)
         XCTAssertFalse(prefs.onboardingDismissed)
         let vad = prefs.currentVadConfig()
-        XCTAssertEqual(vad.interimIntervalMs, 650)
-        XCTAssertEqual(vad.minInterimMs, 500)
+        XCTAssertEqual(vad.interimIntervalMs, 950)
+        XCTAssertEqual(vad.minInterimMs, 650)
+        XCTAssertEqual(vad.preRollMs, 128)
 
         let hub = IOSEngineHub()
         let priorNoHistory = hub.prefs.noHistoryMode
@@ -538,7 +539,31 @@ final class CohereIOSTests: XCTestCase {
         for _ in 0..<280 { _ = seg.processSamples(speechFrame) }
         let fastTel = seg.autoVadTelemetry()
         XCTAssertEqual(fastTel.speechPace, .fast)
-        XCTAssertEqual(fastTel.effectiveHangoverMs, 250)
+        XCTAssertEqual(fastTel.effectiveHangoverMs, 200)
+
+        // Verify Silero digital-silence bypass constants and dynamic interim suppression
+        XCTAssertEqual(SileroVadEngine.digitalSilenceThreshold, 0.0005, accuracy: 1e-6)
+        XCTAssertEqual(SileroVadEngine.digitalSilenceDrainFrames, 8)
+        var p: Float = 0.92
+        let suppressSeg = LiveSpeechSegmenter(
+            config: VadConfig(autoVadEnabled: true, enableInterim: true, interimIntervalMs: 300, minInterimMs: 300),
+            speechProbProvider: { _ in p }
+        )
+        suppressSeg.dynamicInterimCooldownMs = -1
+        var suppressedEvents: [SegmenterEvent] = []
+        for _ in 0..<60 { suppressedEvents.append(contentsOf: suppressSeg.processSamples(speechFrame)) }
+        p = 0.02
+        for _ in 0..<20 { suppressedEvents.append(contentsOf: suppressSeg.processSamples(speechFrame)) }
+        let hasInterim = suppressedEvents.contains {
+            if case .interimSnapshot = $0 { return true }
+            return false
+        }
+        let hasFinal = suppressedEvents.contains {
+            if case .finalSegment = $0 { return true }
+            return false
+        }
+        XCTAssertFalse(hasInterim, "dynamicInterimCooldownMs = -1 must suppress interims")
+        XCTAssertTrue(hasFinal, "Final segments must still emit when interims are suppressed")
 
         for preset in PiPSubtitleAspectPreset.allCases {
             let pb = PiPSubtitleRenderer.renderPixelBuffer(
