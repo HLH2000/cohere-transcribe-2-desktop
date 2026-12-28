@@ -52,4 +52,27 @@ class AndroidV3FeaturesTest {
         assertEquals(1, afterClearMic.size)
         assertEquals(InputMode.SYSTEM_AUDIO.id, afterClearMic.first().inputModeId)
     }
+
+    @Test
+    fun v31AutoVadAdaptsNoiseFloorAndPace() {
+        var fakeProb = 0.25f
+        val seg = com.cohere.transcribe.core.LiveSpeechSegmenter(
+            config = com.cohere.transcribe.core.VadConfig(autoVadEnabled = true),
+            speechProbProvider = { fakeProb }
+        )
+        val noisyFrame = FloatArray(512) { 0.04f }
+        repeat(80) { seg.processSamples(noisyFrame) }
+        val noisyTel = seg.autoVadTelemetry()
+        assertTrue(noisyTel.enabled)
+        assertTrue(noisyTel.effectiveStartThreshold > 0.45f)
+        assertEquals(com.cohere.transcribe.core.AutoVadNoiseLevel.BGM_NOISY, noisyTel.noiseLevel)
+
+        // Feed fast sustained speech (two hard-splits) so pace transitions to FAST
+        fakeProb = 0.9f
+        val speechFrame = FloatArray(512) { 0.12f }
+        repeat(280) { seg.processSamples(speechFrame) }
+        val fastTel = seg.autoVadTelemetry()
+        assertEquals(com.cohere.transcribe.core.AutoVadPace.FAST, fastTel.speechPace)
+        assertEquals(250, fastTel.effectiveHangoverMs)
+    }
 }

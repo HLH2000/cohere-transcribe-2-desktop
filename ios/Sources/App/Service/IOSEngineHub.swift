@@ -37,6 +37,7 @@ public struct LiveSubtitleState: Equatable, Sendable {
     public var vadBackendName: String = ""
     public var vadSpeechProb: Float = 0
     public var isVadSpeaking: Bool = false
+    public var autoVadStatus: String = ""
     public var audioLevel: Float = 0
     public var interimOriginal: String = ""
     public var interimTranslated: String = ""
@@ -299,7 +300,9 @@ public final class IOSEngineHub: ObservableObject {
             status: prefs.strings.pipDefaultStatus,
             showOriginal: prefs.pipShowOriginal,
             fontSize: prefs.pipFontSize,
-            aspectPreset: prefs.pipAspectPreset
+            aspectPreset: prefs.pipAspectPreset,
+            previousLines: [],
+            historyLineCount: prefs.overlayHistoryLines
         )
     }
 
@@ -431,6 +434,34 @@ public final class IOSEngineHub: ObservableObject {
     public func applyBenchmarkRecommendation() {
         guard let rec = benchmarkReport?.recommendedBackend else { return }
         prefs.translatorBackend = rec
+    }
+
+    @discardableResult
+    public func applySmartAutoConfig() -> String {
+        let pickVariant: IOSModelVariant = IOSModelVariant.isFullModelMemoryRecommended ? .fullInt8 : .nanoInt8
+        prefs.selectedModelVariant = pickVariant
+        prefs.translatorBackend = .marianMt
+        prefs.autoTranslate = true
+        prefs.autoVadEnabled = true
+        prefs.liveInterimEnabled = true
+        prefs.overlayHistoryLines = 1
+        prefs.pipAspectPreset = .slimWide
+        pipManager.applyAppearance(
+            showOriginal: prefs.pipShowOriginal,
+            fontSize: prefs.pipFontSize,
+            aspectPreset: prefs.pipAspectPreset,
+            historyLineCount: prefs.overlayHistoryLines
+        )
+        let lang = prefs.resolvedUiLanguage
+        let varName = pickVariant == .fullInt8 ? "Full INT8" : "Nano INT8"
+        return iosPickText(
+            lang,
+            zhTW: "已套用自動最佳配置：\(varName) • MarianMT • 自動 VAD • 雙行字幕",
+            en: "Smart Auto-Config applied: \(varName) • MarianMT • Auto-VAD • 2-line captions",
+            ja: "自動最適構成を適用: \(varName) • MarianMT • 自動 VAD • 2行字幕",
+            ko: "자동 최적 구성 적용: \(varName) • MarianMT • 자동 VAD • 2줄 자막",
+            zhCN: "已应用自动最佳配置：\(varName) • MarianMT • 自动 VAD • 双行字幕"
+        )
     }
 
     public func transcribeMediaFile(url: URL, displayName: String) {

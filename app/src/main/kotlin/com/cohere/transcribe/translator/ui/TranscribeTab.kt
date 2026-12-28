@@ -143,6 +143,7 @@ fun TranscribeTab(
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -159,11 +160,11 @@ fun TranscribeTab(
                     Text(
                         text = pickText(
                             lang,
-                            "① 前往「設定」下載 Cohere 語音模型，並點擊 MarianMT「一鍵全裝」覆蓋主流離線語言。\n② 回到此頁選擇來源（全系統音訊／麥克風／影音檔）與語言；可開啟「無紀錄翻譯」避免寫入歷史。\n③ 點擊開始即可顯示透明無灰框的即時雙語字幕，並可隨時在設定執行翻譯實測推薦。",
-                            "① Open Settings to download Cohere ASR & 1-click install all MarianMT packs.\n② Pick audio source & languages here; toggle No-History mode for private sessions.\n③ Start to see sleek frameless live subtitles. Run the built-in benchmark anytime.",
-                            "① 設定で Cohere モデルと MarianMT を一括導入。\n② ソースと言語を選択（履歴に残さないモードも可）。\n③ 開始で枠なしのリアルタイム字幕を表示します。",
-                            "① 설정에서 Cohere 모델과 MarianMT 팩을 일괄 설치하세요.\n② 소스 및 언어를 선택하고 필요 시 기록 안 함 모드를 켜세요.\n③ 시작으로 투명 실시간 자막을 확인하세요.",
-                            "① 前往「设置」下载 Cohere 语音模型，并一键全装 MarianMT 离线语言包。\n② 选择来源与语言，可开启「无记录翻译」。\n③ 点击开始即可显示透明无灰框实时双语字幕。"
+                            "① 前往「設定」先下載 1 語音（Cohere），再到 2 翻譯點 MarianMT「一鍵全裝」。\n② 回到此頁選擇來源（全系統音訊／麥克風／影音檔）與語言；可開啟「無紀錄翻譯」避免寫入歷史。\n③ 點擊開始即可顯示多行換句動畫字幕，並可在設定開啟「自動 VAD」與一鍵最佳化。",
+                            "① Open Settings → 1 Speech (Cohere) then 2 Translation (1-click install MarianMT).\n② Pick audio source & languages here; toggle No-History mode for private sessions.\n③ Start to see animated multi-line live subtitles with Auto-VAD.",
+                            "① 設定で 1 音声 (Cohere) と 2 翻訳 (MarianMT) を一括導入。\n② ソースと言語を選択（履歴オフも可）。\n③ 開始でアニメーション付き複数行字幕と自動 VAD を利用できます。",
+                            "① 설정에서 1 음성(Cohere)과 2 번역(MarianMT)을 일괄 설치하세요.\n② 소스 및 언어를 선택하고 필요 시 기록 안 함을 켜세요.\n③ 시작으로 애니메이션 다중 행 자막과 자동 VAD를 이용하세요.",
+                            "① 前往「设置」先下载 1 语音（Cohere），再到 2 翻译点 MarianMT「一键全装」。\n② 选择来源与语言，可开启「无记录翻译」。\n③ 点击开始即可显示多行换句动画字幕与自动 VAD。"
                         ),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSecondaryContainer
@@ -187,6 +188,7 @@ fun TranscribeTab(
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.errorContainer,
+                contentColor = MaterialTheme.colorScheme.onErrorContainer,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
@@ -220,7 +222,8 @@ fun TranscribeTab(
         // 2. Compact 1-Row Language Bar
         Surface(
             shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            contentColor = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(
@@ -586,12 +589,28 @@ private fun LiveSubtitleWorkspace(
                 probability = live.vadSpeechProb,
                 isSpeaking = live.isVadSpeaking && !live.isPaused
             )
+            if (live.autoVadStatus.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = live.autoVadStatus,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
         }
 
         // Clean Bilingual Subtitle Feed
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.onSurface,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
             modifier = Modifier
                 .fillMaxWidth()
@@ -709,7 +728,12 @@ private fun LiveSourcePill(
         color = if (selected) {
             MaterialTheme.colorScheme.primaryContainer
         } else {
-            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        },
+        contentColor = if (selected) {
+            MaterialTheme.colorScheme.onPrimaryContainer
+        } else {
+            MaterialTheme.colorScheme.onSurface
         },
         border = if (selected) {
             BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
@@ -1053,7 +1077,8 @@ private fun ExpandableLatencyStrip(
 
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column {

@@ -27,11 +27,14 @@ import android.os.Process
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import com.cohere.transcribe.core.AutoVadNoiseLevel
+import com.cohere.transcribe.core.AutoVadPace
 import com.cohere.transcribe.core.CohereLanguage
 import com.cohere.transcribe.core.SegmenterEvent
 import com.cohere.transcribe.core.SileroVadEngine
 import com.cohere.transcribe.core.StickyLanguageTracker
 import com.cohere.transcribe.core.TranscriptionResult
+import com.cohere.transcribe.core.pickText
 import com.cohere.transcribe.translator.CohereTranslateApp
 import com.cohere.transcribe.translator.MainActivity
 import com.cohere.transcribe.translator.data.HistoryItem
@@ -461,14 +464,41 @@ class LiveSubtitleService : Service() {
                     val nowNs = System.nanoTime()
                     if (nowNs - lastUiPushNs >= 125_000_000L) {
                         lastUiPushNs = nowNs
+                        val tel = segmenter.autoVadTelemetry()
+                        val lang = hub.uiLanguage.value.resolve()
+                        val autoStatus = if (tel.enabled) {
+                            val noiseLabel = when (tel.noiseLevel) {
+                                AutoVadNoiseLevel.QUIET -> pickText(lang, "安靜", "Quiet", "静か", "조용함", "安静")
+                                AutoVadNoiseLevel.MODERATE -> pickText(lang, "中等", "Moderate", "標準", "보통", "中等")
+                                AutoVadNoiseLevel.BGM_NOISY -> pickText(lang, "BGM/吵雜", "BGM/Noisy", "BGM/騒音", "BGM/소음", "BGM/嘈杂")
+                            }
+                            val paceLabel = when (tel.speechPace) {
+                                AutoVadPace.FAST -> pickText(lang, "快語速", "Fast", "早口", "빠름", "快语速")
+                                AutoVadPace.NORMAL -> pickText(lang, "一般語速", "Normal", "標準速度", "보통 속도", "一般语速")
+                                AutoVadPace.DELIBERATE -> pickText(lang, "慢語速", "Slow", "ゆっくり", "느림", "慢语速")
+                            }
+                            val thText = String.format(java.util.Locale.US, "%.2f", tel.effectiveStartThreshold)
+                            pickText(
+                                lang,
+                                "自動 VAD • $noiseLabel • $paceLabel • 閾值 $thText • ${tel.effectiveHangoverMs}ms",
+                                "Auto-VAD • $noiseLabel • $paceLabel • th $thText • ${tel.effectiveHangoverMs}ms",
+                                "自動 VAD • $noiseLabel • $paceLabel • 閾値 $thText • ${tel.effectiveHangoverMs}ms",
+                                "자동 VAD • $noiseLabel • $paceLabel • 임계 $thText • ${tel.effectiveHangoverMs}ms",
+                                "自动 VAD • $noiseLabel • $paceLabel • 阈值 $thText • ${tel.effectiveHangoverMs}ms"
+                            )
+                        } else {
+                            ""
+                        }
                         hub.updateLiveOverlayState {
                             it.copy(
                                 vadSpeechProb = segmenter.lastSpeechProb,
                                 isVadSpeaking = segmenter.isSpeaking,
+                                autoVadStatus = autoStatus,
                                 audioLevel = level,
                                 drmSilenceWarning = drmWarn
                             )
                         }
+                        overlay?.setHistoryLines(hub.prefs.overlayHistoryLines)
                         overlay?.update(hub.liveOverlayState.value)
                     }
                 }
@@ -819,6 +849,7 @@ class LiveSubtitleService : Service() {
             context = this,
             initialShowOriginal = hub.prefs.overlayShowOriginal,
             initialFontSizeSp = hub.prefs.overlayFontSizeSp,
+            initialHistoryLines = hub.prefs.overlayHistoryLines,
             onTogglePause = {
                 val next = !isPaused.get()
                 isPaused.set(next)
@@ -838,6 +869,7 @@ class LiveSubtitleService : Service() {
             onClose = { stopCaptureAndSelf() },
             onShowOriginalChanged = { hub.prefs.overlayShowOriginal = it },
             onFontSizeChanged = { hub.prefs.overlayFontSizeSp = it },
+            onHistoryLinesChanged = { hub.prefs.overlayHistoryLines = it },
             onToggleCaptureSource = {
                 if (activeSource == LiveCaptureSource.SYSTEM_PLAYBACK) {
                     switchToMicrophoneInPlace()

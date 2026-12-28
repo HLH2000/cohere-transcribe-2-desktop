@@ -16,6 +16,15 @@
       "tintColor": "#38BDF8",
       "versions": [
         {
+          "version": "3.1.0",
+          "buildVersion": "6",
+          "date": "2026-12-28",
+          "localizedDescription": "全平台同步 v3.1.0：修正暗色對比度與 Benchmark 裁切、改為引導式 1→2→3→4 步驟分頁（Cohere 步驟 1、翻譯步驟 2）、新增一鍵智慧最佳配置、下拉選單與可收合細節、多行換句動畫 PiP 字幕（1/2/3 句）與自適應自動 VAD（底噪與語速追蹤）。",
+          "downloadURL": "https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/download/v3.1.0-ios/CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa",
+          "size": 15980000,
+          "minOSVersion": "18.0"
+        },
+        {
           "version": "3.0.0",
           "buildVersion": "5",
           "date": "2026-12-28",
@@ -70,6 +79,15 @@
       "iconURL": "https://raw.githubusercontent.com/HLH2000/cohere-transcribe-2-desktop/main/ios/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
       "tintColor": "#10B981",
       "versions": [
+        {
+          "version": "3.1.0",
+          "buildVersion": "6",
+          "date": "2026-12-28",
+          "localizedDescription": "全平台同步 v3.1.0：引導式 1→2→3→4 設定流程、一鍵智慧最佳配置、下拉式模型選單、多行換句動畫 PiP 字幕（1/2/3 句）與自適應自動 VAD。",
+          "downloadURL": "https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/download/v3.1.0-ios/CohereTranscribe2-iOS-iPadOS-SingleApp-NoExt-unsigned.ipa",
+          "size": 15930000,
+          "minOSVersion": "18.0"
+        },
         {
           "version": "3.0.0",
           "buildVersion": "5",

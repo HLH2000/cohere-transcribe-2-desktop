@@ -128,18 +128,17 @@ jobs:
               SHA256SUMS.txt \
               --repo "${{ github.repository }}" \
               --latest=false \
-              --title "Cohere Transcribe 2.0 Android ${RELEASE_TAG} (Unified v3.0.0 / 全平台大更新)" \
+              --title "Cohere Transcribe 2.0 Android ${RELEASE_TAG} (Unified v3.1.0 / 引導式流程 + 自動 VAD + 多行動畫字幕)" \
               --notes "Ready-to-install signed **Android arm64-v8a** Release APK (16 KB page aligned, \`minSdk 28\`, \`targetSdk 35\`).
 
           - **Direct install**: Download \`${APK_NAME}\` directly on your Android phone/tablet and install (allow *Install unknown apps* if prompted).
           - **In-place upgrade compatible**: Signed with the project release keystore.
-          - **v3.0.0 Highlights**:
-            - **1-Click Full MarianMT / Bergamot Bundle Install**: Install all 28 curated offline pairs in one tap (collapsible individual pair list).
-            - **Model Info Cards & On-Device Translation Benchmark**: Mainstream supported languages shown for ASR and every translator; real latency (\`ms\`, \`chars/s\`) benchmark with 1-click recommended engine switch.
-            - **3-Step Beginner Onboarding Wizard & No-History Incognito Mode (\`無紀錄翻譯\`)**.
-            - **Refined History Clearing Semantics**: Category Clear (\`依類別清除\`), local screen-only Clear (\`清空畫面\`), and unified All Clear covering both Live and History screens.
-            - **Frameless Floating Subtitle Overlay**: Eliminated grey elevation shadow halo, dynamic width adaptation on rotation/split-screen, and \`無紀錄\` badge.
-            - **Speed Optimization**: Tighter Silero VAD v5 interim cadence (\`650ms / 500ms\`) with stale interim skip.
+          - **v3.1.0 Highlights**:
+            - **Guided 1 → 2 → 3 → 4 Settings Flow**: Strict separation placing **1 Speech (Cohere)** first, **2 Translation** second, **3 Subtitles & Auto-VAD** third, and **4 Advanced** fourth, with completion \`✓\` badges.
+            - **1-Click Smart Auto-Configure**: Sets optimal CPU threads, Nano INT8, MarianMT, Auto-VAD, live interim preview, and 2-line animated overlay in one tap.
+            - **WCAG-AAA High-Contrast Theme & Dropdown Pickers**: Completed Material 3 dark/light color roles + explicit \`LocalContentColor\`, dropdown pickers replacing cluttered chip grids, collapsible packs/guides/benchmark, and non-clipping benchmark status badges.
+            - **Multi-Line Animated Floating Subtitles**: Cycle \`1 / 2 / 3\` visible lines (current + previous + two-back) with smooth 220 ms slide-up & alpha transition.
+            - **Adaptive Auto-VAD**: Online EMA ambient probability & RMS floor tracking, BGM false-start guard, speaking-pace-adaptive timings, and forced 3-frame smoothed valley splitting.
           - **Integrity check**: Verify against attached \`SHA256SUMS.txt\`."
           fi
 

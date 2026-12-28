@@ -69,6 +69,7 @@ data class LiveOverlayState(
     val vadBackendName: String = "Silero VAD v5",
     val vadSpeechProb: Float = 0f,
     val isVadSpeaking: Boolean = false,
+    val autoVadStatus: String = "",
     val audioLevel: Float = 0f,
     val drmSilenceWarning: Boolean = false,
     val stickyAutoLangCode: String = "",
@@ -501,6 +502,32 @@ class AppEngineHub(context: Context) {
         return rec
     }
 
+    /**
+     * One-click smart auto-configuration for Android: selects optimal CPU thread count,
+     * fast Cohere Nano INT8 ASR, offline MarianMT / Bergamot translator, adaptive Auto-VAD,
+     * live interim preview, and 2-line animated floating subtitles (current + previous).
+     */
+    fun applySmartAutoConfig(): String {
+        val cores = Runtime.getRuntime().availableProcessors()
+        val optimalThreads = (cores / 2).coerceIn(4, 6)
+        prefs.selectedModelVariant = CohereModelVariant.COHERE_2_NANO_INT8
+        prefs.numThreads = optimalThreads
+        prefs.translatorBackend = TranslatorBackend.BERGAMOT_MARIAN
+        prefs.autoTranslate = true
+        prefs.autoVadEnabled = true
+        prefs.liveInterimEnabled = true
+        prefs.overlayHistoryLines = 1
+        val lang = uiLanguage.value.resolve()
+        return com.cohere.transcribe.core.pickText(
+            lang,
+            "已套用自動最佳配置：Nano INT8 ($optimalThreads 執行緒) • MarianMT • 自動 VAD • 雙行字幕",
+            "Smart Auto-Config applied: Nano INT8 (${optimalThreads}T) • MarianMT • Auto-VAD • 2-line overlay",
+            "自動最適構成を適用: Nano INT8 (${optimalThreads}T) • MarianMT • 自動 VAD • 2行字幕",
+            "자동 최적 구성 적용: Nano INT8 (${optimalThreads}T) • MarianMT • 자동 VAD • 2줄 자막",
+            "已应用自动最佳配置：Nano INT8 ($optimalThreads 线程) • MarianMT • 自动 VAD • 双行字幕"
+        )
+    }
+
     fun resetLatencyStats() {
         _systemAudioStats.update { it.reset() }
         _micStats.update { it.reset() }
@@ -528,7 +555,8 @@ class AppEngineHub(context: Context) {
             interimIntervalMs = 650,
             minInterimMs = 500,
             enableInterim = prefs.liveInterimEnabled,
-            enableStrictVadFilter = prefs.enableStrictVadFilter
+            enableStrictVadFilter = prefs.enableStrictVadFilter,
+            autoVadEnabled = prefs.autoVadEnabled
         )
     }
 

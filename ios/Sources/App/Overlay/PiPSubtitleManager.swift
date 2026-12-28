@@ -19,7 +19,10 @@ public enum PiPSubtitleRenderer {
         showOriginal: Bool,
         fontSize: CGFloat,
         aspectPreset: PiPSubtitleAspectPreset = .slimWide,
-        emptyPlaceholder: String = "等待語音輸入中..."
+        emptyPlaceholder: String = "等待語音輸入中...",
+        previousLines: [String] = [],
+        historyLineCount: Int = 1,
+        slideOffset: CGFloat = 0
     ) -> CVPixelBuffer? {
         let width = aspectPreset.pixelWidth
         let height = aspectPreset.pixelHeight
@@ -78,12 +81,21 @@ public enum PiPSubtitleRenderer {
         let transTrimmed = translated.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasOrigLine = showOriginal && !origTrimmed.isEmpty
 
+        let visibleHistoryCount = max(0, min(2, historyLineCount))
+        let historyTexts = Array(
+            previousLines
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .prefix(visibleHistoryCount)
+        )
+        // Render oldest first (top -> bottom)
+        let orderedHistory = Array(historyTexts.reversed())
+
         let statusText = status.isEmpty ? "Cohere 2.0" : status
         let statusPara = NSMutableParagraphStyle()
         statusPara.alignment = .right
         statusPara.lineBreakMode = .byTruncatingTail
 
-        // Compact corner status tag so vertical space goes almost entirely to subtitles
         if aspectPreset != .ultraSlim {
             let statusAttrs: [NSAttributedString.Key: Any] = [
                 .font: UIFont.systemFont(ofSize: 12, weight: .semibold),
@@ -100,59 +112,75 @@ public enum PiPSubtitleRenderer {
         para.lineBreakMode = .byTruncatingHead
         para.alignment = .left
 
-        let origFontSize: CGFloat
-        let mainFontSize: CGFloat
-        let origRect: CGRect
-        let mainRect: CGRect
+        let historyPara = NSMutableParagraphStyle()
+        historyPara.lineBreakMode = .byTruncatingTail
+        historyPara.alignment = .left
 
-        switch aspectPreset {
-        case .ultraSlim:
-            if hasOrigLine {
-                origFontSize = min(22, max(15, fontSize * 0.88))
-                mainFontSize = min(38, max(24, fontSize * 1.45))
-                origRect = CGRect(x: padX, y: 8, width: contentW, height: 28)
-                mainRect = CGRect(x: padX, y: 38, width: contentW, height: 58)
+        // Clip text rendering strictly beneath the accent bar so slideOffset never bleeds over chrome
+        ctx.saveGState()
+        ctx.clip(to: CGRect(x: 0, y: accentH + 2, width: CGFloat(width), height: CGFloat(height) - accentH - 4))
+
+        let topPad: CGFloat = aspectPreset == .ultraSlim ? 6 : 20
+        let bottomPad: CGFloat = 6
+        let usableH = CGFloat(height) - topPad - bottomPad
+        var cursorY = topPad + slideOffset
+
+        if !orderedHistory.isEmpty {
+            let perHistH: CGFloat
+            let maxHistFont: CGFloat
+            if aspectPreset == .ultraSlim {
+                perHistH = orderedHistory.count == 2 ? 17 : 21
+                maxHistFont = orderedHistory.count == 2 ? 13 : 16
+            } else if aspectPreset == .slimWide {
+                perHistH = orderedHistory.count == 2 ? 20 : 25
+                maxHistFont = orderedHistory.count == 2 ? 15 : 19
             } else {
-                origFontSize = 0
-                mainFontSize = min(44, max(28, fontSize * 1.65))
-                origRect = .zero
-                mainRect = CGRect(x: padX, y: 20, width: contentW, height: 68)
+                perHistH = orderedHistory.count == 2 ? 24 : 30
+                maxHistFont = orderedHistory.count == 2 ? 18 : 22
             }
-        case .slimWide:
-            if hasOrigLine {
-                origFontSize = min(26, max(17, fontSize * 0.96))
-                mainFontSize = min(44, max(26, fontSize * 1.55))
-                origRect = CGRect(x: padX, y: 22, width: contentW, height: 34)
-                mainRect = CGRect(x: padX, y: 58, width: contentW, height: 70)
-            } else {
-                origFontSize = 0
-                mainFontSize = min(48, max(30, fontSize * 1.75))
-                origRect = .zero
-                mainRect = CGRect(x: padX, y: 32, width: contentW, height: 84)
-            }
-        case .standard:
-            if hasOrigLine {
-                origFontSize = min(26, max(17, fontSize * 0.95))
-                mainFontSize = min(40, max(24, fontSize * 1.45))
-                origRect = CGRect(x: padX, y: 26, width: contentW, height: 42)
-                mainRect = CGRect(x: padX, y: 72, width: contentW, height: 86)
-            } else {
-                origFontSize = 0
-                mainFontSize = min(44, max(28, fontSize * 1.65))
-                origRect = .zero
-                mainRect = CGRect(x: padX, y: 42, width: contentW, height: 102)
+
+            for (idx, line) in orderedHistory.enumerated() {
+                let isOlder = orderedHistory.count == 2 && idx == 0
+                let alpha: CGFloat = isOlder ? 0.50 : 0.72
+                let histFont = min(maxHistFont, max(12, fontSize * (isOlder ? 0.68 : 0.78)))
+                let histAttrs: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.systemFont(ofSize: histFont, weight: .regular),
+                    .foregroundColor: UIColor(red: 203/255, green: 213/255, blue: 225/255, alpha: alpha),
+                    .paragraphStyle: historyPara
+                ]
+                (line as NSString).draw(
+                    in: CGRect(x: padX, y: cursorY, width: contentW, height: perHistH),
+                    withAttributes: histAttrs
+                )
+                cursorY += perHistH + 2
             }
         }
+
+        let remainingH = max(32, usableH - (cursorY - (topPad + slideOffset)))
 
         if hasOrigLine {
+            let origH = min(remainingH * 0.36, aspectPreset == .ultraSlim ? 24 : 32)
+            let origFontSize = min(origH - 4, max(13, fontSize * (orderedHistory.isEmpty ? 0.94 : 0.78)))
             let origAttrs: [NSAttributedString.Key: Any] = [
                 .font: UIFont.systemFont(ofSize: origFontSize, weight: .regular),
-                .foregroundColor: UIColor(red: 203/255, green: 213/255, blue: 225/255, alpha: 0.92),
+                .foregroundColor: UIColor(red: 203/255, green: 213/255, blue: 225/255, alpha: 0.90),
                 .paragraphStyle: para
             ]
-            (origTrimmed as NSString).draw(in: origRect, withAttributes: origAttrs)
+            (origTrimmed as NSString).draw(
+                in: CGRect(x: padX, y: cursorY, width: contentW, height: origH),
+                withAttributes: origAttrs
+            )
+            cursorY += origH + 2
         }
 
+        let mainH = max(28, CGFloat(height) - bottomPad - (cursorY - slideOffset))
+        let mainFontCap: CGFloat
+        switch aspectPreset {
+        case .ultraSlim: mainFontCap = orderedHistory.isEmpty ? 40 : 28
+        case .slimWide: mainFontCap = orderedHistory.isEmpty ? 46 : 34
+        case .standard: mainFontCap = orderedHistory.isEmpty ? 44 : 36
+        }
+        let mainFontSize = min(mainFontCap, min(mainH - 6, max(18, fontSize * (orderedHistory.isEmpty ? 1.55 : 1.25))))
         let mainText = !transTrimmed.isEmpty ? transTrimmed : (!origTrimmed.isEmpty ? origTrimmed : emptyPlaceholder)
         let mainColor: UIColor = (!transTrimmed.isEmpty || !origTrimmed.isEmpty)
             ? .white
@@ -163,8 +191,12 @@ public enum PiPSubtitleRenderer {
             .foregroundColor: mainColor,
             .paragraphStyle: para
         ]
-        (mainText as NSString).draw(in: mainRect, withAttributes: transAttrs)
+        (mainText as NSString).draw(
+            in: CGRect(x: padX, y: cursorY, width: contentW, height: mainH),
+            withAttributes: transAttrs
+        )
 
+        ctx.restoreGState()
         return pb
     }
 
@@ -206,9 +238,12 @@ public final class PiPSubtitleManager: NSObject, ObservableObject {
     public let displayLayer = AVSampleBufferDisplayLayer()
     private var pipController: AVPictureInPictureController?
     private var keepAliveTimer: Timer?
+    private var animTask: Task<Void, Never>?
     private var lastOriginal: String = ""
     private var lastTranslated: String = ""
     private var lastStatus: String = "Cohere 2.0 即時字幕"
+    private var lastPreviousLines: [String] = []
+    private var historyLineCount: Int = 1
     private var emptyPlaceholder: String = "等待語音輸入中..."
     private var showOriginal: Bool = true
     private var fontSize: CGFloat = 20
@@ -247,11 +282,19 @@ public final class PiPSubtitleManager: NSObject, ObservableObject {
         pushCurrentFrame()
     }
 
-    public func applyAppearance(showOriginal: Bool, fontSize: Float, aspectPreset: PiPSubtitleAspectPreset) {
+    public func applyAppearance(
+        showOriginal: Bool,
+        fontSize: Float,
+        aspectPreset: PiPSubtitleAspectPreset,
+        historyLineCount: Int? = nil
+    ) {
         let aspectChanged = (self.aspectPreset != aspectPreset)
         self.showOriginal = showOriginal
         self.fontSize = CGFloat(fontSize)
         self.aspectPreset = aspectPreset
+        if let hc = historyLineCount {
+            self.historyLineCount = max(0, min(2, hc))
+        }
         if aspectChanged {
             displayLayer.flush()
             pipController?.invalidatePlaybackState()
@@ -265,20 +308,43 @@ public final class PiPSubtitleManager: NSObject, ObservableObject {
         status: String,
         showOriginal: Bool,
         fontSize: Float,
-        aspectPreset: PiPSubtitleAspectPreset = .slimWide
+        aspectPreset: PiPSubtitleAspectPreset = .slimWide,
+        previousLines: [String] = [],
+        historyLineCount: Int = 1
     ) {
         let aspectChanged = (self.aspectPreset != aspectPreset)
+        let advanced = !previousLines.isEmpty && previousLines != self.lastPreviousLines
         self.lastOriginal = original
         self.lastTranslated = translated
         self.lastStatus = status
         self.showOriginal = showOriginal
         self.fontSize = CGFloat(fontSize)
         self.aspectPreset = aspectPreset
+        self.lastPreviousLines = previousLines
+        self.historyLineCount = max(0, min(2, historyLineCount))
         if aspectChanged {
             displayLayer.flush()
             pipController?.invalidatePlaybackState()
         }
-        pushCurrentFrame()
+        if advanced && !original.isEmpty {
+            runSlideUpAnimation()
+        } else {
+            pushCurrentFrame(slideOffset: 0)
+        }
+    }
+
+    private func runSlideUpAnimation() {
+        animTask?.cancel()
+        let offsets: [CGFloat] = [16, 11, 7, 4, 1.5, 0]
+        animTask = Task { @MainActor [weak self] in
+            for offset in offsets {
+                guard let self, !Task.isCancelled else { return }
+                self.pushCurrentFrame(slideOffset: offset)
+                if offset > 0 {
+                    try? await Task.sleep(nanoseconds: 34_000_000)
+                }
+            }
+        }
     }
 
     public func startPiP() {
@@ -295,6 +361,8 @@ public final class PiPSubtitleManager: NSObject, ObservableObject {
     }
 
     public func stopPiP() {
+        animTask?.cancel()
+        animTask = nil
         keepAliveTimer?.invalidate()
         keepAliveTimer = nil
         if let pipController, pipController.isPictureInPictureActive {
@@ -312,7 +380,7 @@ public final class PiPSubtitleManager: NSObject, ObservableObject {
         }
     }
 
-    private func pushCurrentFrame() {
+    private func pushCurrentFrame(slideOffset: CGFloat = 0) {
         guard let pb = PiPSubtitleRenderer.renderPixelBuffer(
             original: lastOriginal,
             translated: lastTranslated,
@@ -320,7 +388,10 @@ public final class PiPSubtitleManager: NSObject, ObservableObject {
             showOriginal: showOriginal,
             fontSize: fontSize,
             aspectPreset: aspectPreset,
-            emptyPlaceholder: emptyPlaceholder
+            emptyPlaceholder: emptyPlaceholder,
+            previousLines: lastPreviousLines,
+            historyLineCount: historyLineCount,
+            slideOffset: slideOffset
         ) else { return }
 
         let now = CMClockGetTime(CMClockGetHostTimeClock())

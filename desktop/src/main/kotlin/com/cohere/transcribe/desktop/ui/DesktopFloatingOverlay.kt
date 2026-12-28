@@ -1,6 +1,15 @@
 package com.cohere.transcribe.desktop.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -61,7 +70,7 @@ import kotlin.math.roundToInt
 
 /**
  * Undecorated, fully transparent, always-on-top floating bilingual subtitle window.
- * Dynamically resizes to wrapped subtitle/chrome height with zero native grey frame or drop-shadow box.
+ * Supports 1–3 visible sentences (current + previous 1 or 2) with smooth upward line-shift animations.
  */
 @Composable
 fun DesktopFloatingOverlayWindow(
@@ -70,6 +79,7 @@ fun DesktopFloatingOverlayWindow(
     fontSizeSp: Float,
     clickThrough: Boolean,
     widthPreset: String,
+    historyLines: Int = 1,
     savedPosX: Int,
     savedPosY: Int,
     onPositionSaved: (Int, Int) -> Unit,
@@ -78,6 +88,7 @@ fun DesktopFloatingOverlayWindow(
     onToggleOriginal: () -> Unit,
     onFontSizeChanged: (Float) -> Unit,
     onCycleWidthPreset: () -> Unit,
+    onCycleHistoryLines: () -> Unit = {},
     onToggleCaptureSource: () -> Unit,
     onSwitchToMicrophone: () -> Unit,
     onToggleClickThrough: () -> Unit
@@ -86,12 +97,13 @@ fun DesktopFloatingOverlayWindow(
     val strings = LocalStrings.current
     val density = LocalDensity.current
     val screen = remember { Toolkit.getDefaultToolkit().screenSize }
+    val clampedHistory = historyLines.coerceIn(0, 2)
     val targetWidth = when (widthPreset) {
         "compact" -> (screen.width * 0.44f).coerceIn(440f, 660f)
         "ultra_wide" -> (screen.width * 0.80f).coerceIn(820f, 1320f)
         else -> (screen.width * 0.60f).coerceIn(620f, 980f)
     }
-    var measuredHeightDp by remember { mutableFloatStateOf(92f) }
+    var measuredHeightDp by remember { mutableFloatStateOf(110f) }
     val defaultX = ((screen.width - targetWidth) / 2f).coerceAtLeast(16f)
     val defaultY = (screen.height - measuredHeightDp - 88f).coerceAtLeast(40f)
     val clampedX = if (savedPosX >= 0) savedPosX.toFloat().coerceIn(0f, (screen.width - targetWidth).coerceAtLeast(0f)) else defaultX
@@ -127,7 +139,7 @@ fun DesktopFloatingOverlayWindow(
         // Resize smoothly whenever layout width, font size, showOriginal, or wrapped text height changes,
         // anchoring the bottom edge when the overlay sits in the lower half of the screen.
         LaunchedEffect(targetWidth, measuredHeightDp, savedPosX, savedPosY) {
-            val nextH = measuredHeightDp.coerceIn(58f, 340f)
+            val nextH = measuredHeightDp.coerceIn(58f, 480f)
             val prevW = window.width.toFloat()
             val prevH = window.height.toFloat()
             val sizeChanged = abs(prevW - targetWidth) >= 2f || abs(prevH - nextH) >= 2f
@@ -163,13 +175,24 @@ fun DesktopFloatingOverlayWindow(
         val hoverSource = remember { MutableInteractionSource() }
         val isHovered by hoverSource.collectIsHoveredAsState()
         val headerAlpha by animateFloatAsState(
-            targetValue = if (isHovered || state.isPaused || state.errorMessage != null || state.drmSilenceWarning) 1.0f else 0.52f
+            targetValue = if (isHovered || state.isPaused || state.errorMessage != null || state.drmSilenceWarning) 1.0f else 0.58f
         )
 
         var dragOffsetX by remember { mutableStateOf(0) }
         var dragOffsetY by remember { mutableStateOf(0) }
 
         val hasInterim = state.interimOriginal.isNotBlank() || state.interimTranslated.isNotBlank()
+        val latestLineId = state.recentLines.firstOrNull()?.id ?: ""
+        val prevLines = remember(state.recentLines, clampedHistory, hasInterim) {
+            if (clampedHistory <= 0) {
+                emptyList()
+            } else if (hasInterim) {
+                state.recentLines.take(clampedHistory).reversed()
+            } else {
+                state.recentLines.drop(1).take(clampedHistory).reversed()
+            }
+        }
+
         val displayOrig = when {
             state.interimOriginal.isNotBlank() -> state.interimOriginal
             state.latestOriginal.isNotBlank() -> state.latestOriginal
@@ -196,7 +219,7 @@ fun DesktopFloatingOverlayWindow(
                     .fillMaxWidth()
                     .wrapContentHeight()
                     .onGloballyPositioned { coords ->
-                        val hDp = (coords.size.height / density.density).coerceIn(58f, 340f)
+                        val hDp = (coords.size.height / density.density).coerceIn(58f, 480f)
                         if (abs(hDp - measuredHeightDp) >= 2f) {
                             measuredHeightDp = hDp
                         }
@@ -229,169 +252,249 @@ fun DesktopFloatingOverlayWindow(
                         )
                     },
                 shape = RoundedCornerShape(14.dp),
-                color = Color(0xD80B1120),
-                border = BorderStroke(1.dp, Color(0x2EFFFFFF)),
+                color = Color(0xDC0A1120),
+                contentColor = Color.White,
+                border = BorderStroke(1.dp, Color(0x36FFFFFF)),
                 shadowElevation = 0.dp
             ) {
                 Column(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .animateContentSize(animationSpec = tween(220, easing = FastOutSlowInEasing))
+                        .padding(horizontal = 16.dp, vertical = 9.dp),
                     verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                // Ultra-minimal auto-dimming micro-header
-                Row(
-                    modifier = Modifier.fillMaxWidth().alpha(headerAlpha),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val dotColor = when {
-                        state.isPaused -> Color(0xFFF59E0B)
-                        state.isVadSpeaking -> Color(0xFF10B981)
-                        else -> Color(0xFF64748B)
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(dotColor)
-                    )
-                    Spacer(Modifier.width(7.dp))
-                    Text(
-                        text = when {
-                            state.isPaused -> strings.statusPaused
-                            state.latestLatencyMs > 0L -> LatencyFormatter.formatMs(state.latestLatencyMs)
-                            else -> strings.statusListening
-                        },
-                        color = Color(0xFFCBD5E1),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-
-                    if (state.stickyAutoLangCode.isNotBlank()) {
-                        Spacer(Modifier.width(6.dp))
-                        OverlayPill(
-                            text = state.stickyAutoLangCode.uppercase(),
-                            bgColor = Color(0x333B82F6),
-                            textColor = Color(0xFF93C5FD),
-                            onClick = null
+                    // Ultra-minimal auto-dimming micro-header
+                    Row(
+                        modifier = Modifier.fillMaxWidth().alpha(headerAlpha),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val dotColor = when {
+                            state.isPaused -> Color(0xFFF59E0B)
+                            state.isVadSpeaking -> Color(0xFF10B981)
+                            else -> Color(0xFF64748B)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(dotColor)
                         )
-                    }
-
-                    Spacer(Modifier.width(6.dp))
-                    OverlayPill(
-                        text = if (state.captureSource == LiveCaptureSource.SYSTEM_PLAYBACK) {
-                            strings.overlaySourceSystem
-                        } else {
-                            strings.overlaySourceMic
-                        },
-                        bgColor = Color(0x285EEAD4),
-                        textColor = Color(0xFF5EEAD4),
-                        onClick = onToggleCaptureSource
-                    )
-
-                    if (state.noHistoryMode) {
-                        Spacer(Modifier.width(6.dp))
-                        OverlayPill(
-                            text = pickText(lang, "無紀錄", "Incognito", "履歴オフ", "기록안함", "无记录"),
-                            bgColor = Color(0x33F59E0B),
-                            textColor = Color(0xFFFCD34D),
-                            onClick = null
-                        )
-                    }
-
-                    Spacer(Modifier.weight(1f))
-
-                    OverlayPill(
-                        text = when (widthPreset) {
-                            "compact" -> pickText(lang, "窄", "S", "狭", "좁", "窄")
-                            "ultra_wide" -> pickText(lang, "超寬", "L", "広", "넓", "超宽")
-                            else -> pickText(lang, "寬", "M", "標", "중", "宽")
-                        },
-                        bgColor = Color(0x24FFFFFF),
-                        textColor = Color(0xFFCBD5E1),
-                        onClick = onCycleWidthPreset
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    if (DesktopPlatform.currentOs == DesktopOs.WINDOWS || DesktopPlatform.currentOs == DesktopOs.MACOS) {
-                        OverlayIconButton(
-                            text = if (clickThrough) strings.overlayLock else strings.overlayPass,
-                            tint = if (clickThrough) Color(0xFFFDE68A) else Color(0xFF94A3B8),
-                            onClick = onToggleClickThrough
-                        )
-                    }
-                    OverlayIconButton(
-                        text = strings.overlayOrig,
-                        tint = if (showOriginal) Color(0xFF8AB4FF) else Color(0xFF64748B),
-                        onClick = onToggleOriginal
-                    )
-                    OverlayIconButton(
-                        text = "−",
-                        tint = Color(0xFFCBD5E1),
-                        onClick = { onFontSizeChanged((fontSizeSp - 2f).coerceIn(14f, 34f)) }
-                    )
-                    OverlayIconButton(
-                        text = "+",
-                        tint = Color(0xFFCBD5E1),
-                        onClick = { onFontSizeChanged((fontSizeSp + 2f).coerceIn(14f, 34f)) }
-                    )
-                    OverlayIconButton(
-                        text = if (state.isPaused) "▸" else "❚❚",
-                        tint = Color(0xFFE2E8F0),
-                        onClick = onTogglePause
-                    )
-                    OverlayIconButton(
-                        text = "✕",
-                        tint = Color(0xFFFCA5A5),
-                        onClick = onClose
-                    )
-                }
-
-                if (showOriginal && displayOrig.isNotBlank() && displayOrig != displayTrans) {
-                    Text(
-                        text = displayOrig,
-                        color = Color(0xFFCBD5E1),
-                        fontSize = (fontSizeSp - 5f).coerceAtLeast(12f).sp,
-                        fontStyle = if (hasInterim && state.interimOriginal.isNotBlank()) FontStyle.Italic else FontStyle.Normal,
-                        softWrap = true,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                Text(
-                    text = displayTrans,
-                    color = when {
-                        state.errorMessage != null && state.latestTranslated.isBlank() -> Color(0xFFFCA5A5)
-                        hasInterim && state.interimTranslated.isNotBlank() -> Color(0xFFE2E8F0)
-                        else -> Color.White
-                    },
-                    fontSize = fontSizeSp.sp,
-                    fontWeight = FontWeight.Medium,
-                    lineHeight = (fontSizeSp + 6f).sp,
-                    softWrap = true,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                when {
-                    state.errorMessage != null -> {
+                        Spacer(Modifier.width(7.dp))
                         Text(
-                            text = "⚠ ${state.errorMessage}",
-                            color = Color(0xFFFCA5A5),
+                            text = when {
+                                state.isPaused -> strings.statusPaused
+                                state.latestLatencyMs > 0L -> LatencyFormatter.formatMs(state.latestLatencyMs)
+                                else -> strings.statusListening
+                            },
+                            color = Color(0xFFE2E8F0),
                             fontSize = 11.sp,
-                            maxLines = 2,
+                            fontWeight = FontWeight.Medium
+                        )
+
+                        if (state.stickyAutoLangCode.isNotBlank()) {
+                            Spacer(Modifier.width(6.dp))
+                            OverlayPill(
+                                text = state.stickyAutoLangCode.uppercase(),
+                                bgColor = Color(0x383B82F6),
+                                textColor = Color(0xFFBFDBFE),
+                                onClick = null
+                            )
+                        }
+
+                        Spacer(Modifier.width(6.dp))
+                        OverlayPill(
+                            text = if (state.captureSource == LiveCaptureSource.SYSTEM_PLAYBACK) {
+                                strings.overlaySourceSystem
+                            } else {
+                                strings.overlaySourceMic
+                            },
+                            bgColor = Color(0x2D5EEAD4),
+                            textColor = Color(0xFF5EEAD4),
+                            onClick = onToggleCaptureSource
+                        )
+
+                        if (state.noHistoryMode) {
+                            Spacer(Modifier.width(6.dp))
+                            OverlayPill(
+                                text = pickText(lang, "無紀錄", "Incognito", "履歴オフ", "기록안함", "无记录"),
+                                bgColor = Color(0x38F59E0B),
+                                textColor = Color(0xFFFDE68A),
+                                onClick = null
+                            )
+                        }
+
+                        Spacer(Modifier.weight(1f))
+
+                        OverlayPill(
+                            text = when (clampedHistory) {
+                                0 -> pickText(lang, "1句", "1L", "1行", "1줄", "1句")
+                                1 -> pickText(lang, "2句", "2L", "2行", "2줄", "2句")
+                                else -> pickText(lang, "3句", "3L", "3行", "3줄", "3句")
+                            },
+                            bgColor = Color(0x2B93C5FD),
+                            textColor = Color(0xFFBFDBFE),
+                            onClick = onCycleHistoryLines
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        OverlayPill(
+                            text = when (widthPreset) {
+                                "compact" -> pickText(lang, "窄", "S", "狭", "좁", "窄")
+                                "ultra_wide" -> pickText(lang, "超寬", "L", "広", "넓", "超宽")
+                                else -> pickText(lang, "寬", "M", "標", "중", "宽")
+                            },
+                            bgColor = Color(0x28FFFFFF),
+                            textColor = Color(0xFFE2E8F0),
+                            onClick = onCycleWidthPreset
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        if (DesktopPlatform.currentOs == DesktopOs.WINDOWS || DesktopPlatform.currentOs == DesktopOs.MACOS) {
+                            OverlayIconButton(
+                                text = if (clickThrough) strings.overlayLock else strings.overlayPass,
+                                tint = if (clickThrough) Color(0xFFFDE68A) else Color(0xFFCBD5E1),
+                                onClick = onToggleClickThrough
+                            )
+                        }
+                        OverlayIconButton(
+                            text = strings.overlayOrig,
+                            tint = if (showOriginal) Color(0xFF93C5FD) else Color(0xFF94A3B8),
+                            onClick = onToggleOriginal
+                        )
+                        OverlayIconButton(
+                            text = "−",
+                            tint = Color(0xFFE2E8F0),
+                            onClick = { onFontSizeChanged((fontSizeSp - 2f).coerceIn(14f, 34f)) }
+                        )
+                        OverlayIconButton(
+                            text = "+",
+                            tint = Color(0xFFE2E8F0),
+                            onClick = { onFontSizeChanged((fontSizeSp + 2f).coerceIn(14f, 34f)) }
+                        )
+                        OverlayIconButton(
+                            text = if (state.isPaused) "▸" else "❚❚",
+                            tint = Color(0xFFF1F5F9),
+                            onClick = onTogglePause
+                        )
+                        OverlayIconButton(
+                            text = "✕",
+                            tint = Color(0xFFFCA5A5),
+                            onClick = onClose
+                        )
+                    }
+
+                    // Animated sentence history stack: shifts smoothly upward on every new finalized sentence
+                    AnimatedContent(
+                        targetState = latestLineId,
+                        transitionSpec = {
+                            (slideInVertically(tween(240, easing = FastOutSlowInEasing)) { it / 2 } + fadeIn(tween(200))) togetherWith
+                                (slideOutVertically(tween(180)) { -it / 2 } + fadeOut(tween(150)))
+                        },
+                        label = "overlayLineShift"
+                    ) { _ ->
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            prevLines.forEachIndexed { idx, line ->
+                                val isOldestOfTwo = prevLines.size == 2 && idx == 0
+                                val lineText = line.translatedText.ifBlank { line.originalText }
+                                if (showOriginal && !isOldestOfTwo && line.originalText.isNotBlank() && line.originalText != lineText) {
+                                    Text(
+                                        text = line.originalText,
+                                        color = Color(0x8A94A3B8),
+                                        fontSize = (fontSizeSp * 0.62f).coerceAtLeast(10.5f).sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Text(
+                                    text = lineText,
+                                    color = if (isOldestOfTwo) Color(0x94CBD5E1) else Color(0xCCE2E8F0),
+                                    fontSize = if (isOldestOfTwo) {
+                                        (fontSizeSp * 0.72f).coerceAtLeast(12f).sp
+                                    } else {
+                                        (fontSizeSp * 0.84f).coerceAtLeast(13f).sp
+                                    },
+                                    maxLines = if (isOldestOfTwo) 1 else 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            if (!hasInterim) {
+                                if (showOriginal && displayOrig.isNotBlank() && displayOrig != displayTrans) {
+                                    Text(
+                                        text = displayOrig,
+                                        color = Color(0xFFCBD5E1),
+                                        fontSize = (fontSizeSp - 5f).coerceAtLeast(12f).sp,
+                                        softWrap = true,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Text(
+                                    text = displayTrans,
+                                    color = if (state.errorMessage != null && state.latestTranslated.isBlank()) {
+                                        Color(0xFFFCA5A5)
+                                    } else {
+                                        Color.White
+                                    },
+                                    fontSize = fontSizeSp.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    lineHeight = (fontSizeSp + 6f).sp,
+                                    softWrap = true,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    // Streaming interim text stays anchored smoothly below animated finalized lines
+                    if (hasInterim) {
+                        if (showOriginal && displayOrig.isNotBlank() && displayOrig != displayTrans) {
+                            Text(
+                                text = displayOrig,
+                                color = Color(0xFFCBD5E1),
+                                fontSize = (fontSizeSp - 5f).coerceAtLeast(12f).sp,
+                                fontStyle = if (state.interimOriginal.isNotBlank()) FontStyle.Italic else FontStyle.Normal,
+                                softWrap = true,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(
+                            text = displayTrans,
+                            color = if (state.interimTranslated.isNotBlank()) Color(0xFFE2E8F0) else Color.White,
+                            fontSize = fontSizeSp.sp,
+                            fontWeight = FontWeight.Medium,
+                            lineHeight = (fontSizeSp + 6f).sp,
+                            softWrap = true,
+                            maxLines = 3,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    state.drmSilenceWarning -> {
-                        Text(
-                            text = DesktopPlatform.silenceWarningText(strings),
-                            color = Color(0xFFFDE68A),
-                            fontSize = 11.sp,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.clickable { onSwitchToMicrophone() }
-                        )
+
+                    when {
+                        state.errorMessage != null -> {
+                            Text(
+                                text = "⚠ ${state.errorMessage}",
+                                color = Color(0xFFFCA5A5),
+                                fontSize = 11.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        state.drmSilenceWarning -> {
+                            Text(
+                                text = DesktopPlatform.silenceWarningText(strings),
+                                color = Color(0xFFFDE68A),
+                                fontSize = 11.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.clickable { onSwitchToMicrophone() }
+                            )
+                        }
                     }
-                }
                 }
             }
         }

@@ -177,6 +177,18 @@ public final class IOSPreferences: ObservableObject {
         didSet { defaults.set(onboardingDismissed, forKey: "onboarding_dismissed") }
     }
 
+    // v3.1.0 Auto-VAD & multi-line animated captions
+    @Published public var autoVadEnabled: Bool {
+        didSet { defaults.set(autoVadEnabled, forKey: "auto_vad_enabled") }
+    }
+    @Published public var overlayHistoryLines: Int {
+        didSet {
+            let clamped = min(2, max(0, overlayHistoryLines))
+            if clamped != overlayHistoryLines { overlayHistoryLines = clamped; return }
+            defaults.set(clamped, forKey: "overlay_history_lines")
+        }
+    }
+
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         let defaultThreads = min(6, max(2, ProcessInfo.processInfo.activeProcessorCount))
@@ -211,6 +223,9 @@ public final class IOSPreferences: ObservableObject {
         self.pipAspectPreset = PiPSubtitleAspectPreset.fromId(defaults.string(forKey: "pip_aspect_preset") ?? "slim_wide")
         self.noHistoryMode = defaults.object(forKey: "no_history_mode") as? Bool ?? false
         self.onboardingDismissed = defaults.object(forKey: "onboarding_dismissed") as? Bool ?? false
+        self.autoVadEnabled = defaults.object(forKey: "auto_vad_enabled") as? Bool ?? true
+        let storedLines = defaults.object(forKey: "overlay_history_lines") as? Int ?? 1
+        self.overlayHistoryLines = min(2, max(0, storedLines))
     }
 
     public func currentVadConfig() -> VadConfig {
@@ -228,7 +243,8 @@ public final class IOSPreferences: ObservableObject {
             interimIntervalMs: 650,
             minInterimMs: 500,
             enableInterim: liveInterimEnabled,
-            enableStrictVadFilter: enableStrictVadFilter
+            enableStrictVadFilter: enableStrictVadFilter,
+            autoVadEnabled: autoVadEnabled
         )
     }
 }

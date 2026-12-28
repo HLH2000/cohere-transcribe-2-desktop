@@ -35,10 +35,12 @@ class FloatingSubtitleOverlay(
     private val context: Context,
     initialShowOriginal: Boolean,
     initialFontSizeSp: Float,
+    initialHistoryLines: Int = 1,
     private val onTogglePause: () -> Unit,
     private val onClose: () -> Unit,
     private val onShowOriginalChanged: (Boolean) -> Unit,
     private val onFontSizeChanged: (Float) -> Unit,
+    private val onHistoryLinesChanged: (Int) -> Unit = {},
     private val onToggleCaptureSource: () -> Unit,
     private val onSwitchToMicrophone: () -> Unit,
     private val stringsProvider: () -> AppStrings = { AppStrings.forLanguage(ResolvedUiLanguage.ZH_TW) }
@@ -55,15 +57,20 @@ class FloatingSubtitleOverlay(
     private var noHistoryTagView: TextView? = null
     private var langTagView: TextView? = null
     private var sourceTagView: TextView? = null
+    private var historyLinesButton: TextView? = null
     private var fontSizeButton: TextView? = null
     private var pauseButton: TextView? = null
     private var origToggleButton: TextView? = null
+    private var prev2TextView: TextView? = null
+    private var prev1TextView: TextView? = null
     private var originalTextView: TextView? = null
     private var translatedTextView: TextView? = null
     private var drmWarningView: TextView? = null
 
     private var showOriginal = initialShowOriginal
     private var fontSizeSp = initialFontSizeSp.coerceIn(15f, 21f)
+    private var historyLines = initialHistoryLines.coerceIn(0, 2)
+    private var lastAnimatedLineId: String? = null
     private var attached = false
     private var lastWidthPx = 0
 
@@ -104,6 +111,15 @@ class FloatingSubtitleOverlay(
                 attached = true
                 scheduleHeaderDim()
             }
+        }
+    }
+
+    fun setHistoryLines(count: Int) {
+        runOnMain {
+            historyLines = count.coerceIn(0, 2)
+            historyLinesButton?.text = "${historyLines + 1}句"
+            if (historyLines < 2) prev2TextView?.visibility = View.GONE
+            if (historyLines < 1) prev1TextView?.visibility = View.GONE
         }
     }
 
@@ -162,6 +178,7 @@ class FloatingSubtitleOverlay(
                 visibility = View.VISIBLE
             }
 
+            historyLinesButton?.text = "${historyLines + 1}句"
             origToggleButton?.text = if (showOriginal) strings.overlayOrigOn else strings.overlayOrig
             fontSizeButton?.text = strings.overlayFontSize
             pauseButton?.text = if (state.isPaused) "▸" else "❚❚"
@@ -189,6 +206,65 @@ class FloatingSubtitleOverlay(
                 else -> state.statusText
             }
 
+            // History lines: when showing interim below, recentLines[0] is prev1 & recentLines[1] is prev2;
+            // when showing finalized latest line, recentLines[1] is prev1 & recentLines[2] is prev2.
+            val prevOffset = if (hasInterim && state.interimOriginal.isNotBlank()) 0 else 1
+            val prevCandidates = if (state.recentLines.size > prevOffset) {
+                state.recentLines.drop(prevOffset).take(historyLines)
+            } else {
+                emptyList()
+            }
+            val prev1Text = prevCandidates.getOrNull(0)?.let { it.translatedText.ifBlank { it.originalText } }.orEmpty()
+            val prev2Text = prevCandidates.getOrNull(1)?.let { it.translatedText.ifBlank { it.originalText } }.orEmpty()
+
+            val newestId = state.recentLines.firstOrNull()?.id
+            val isNewFinalizedLine = newestId != null && newestId != lastAnimatedLineId
+            if (isNewFinalizedLine) {
+                lastAnimatedLineId = newestId
+            }
+
+            prev2TextView?.apply {
+                if (historyLines >= 2 && prev2Text.isNotBlank()) {
+                    text = prev2Text
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, (fontSizeSp * 0.72f).coerceAtLeast(10.5f))
+                    visibility = View.VISIBLE
+                    if (isNewFinalizedLine) {
+                        animate().cancel()
+                        alpha = 0.25f
+                        translationY = dp(18).toFloat()
+                        animate()
+                            .alpha(0.55f)
+                            .translationY(0f)
+                            .setDuration(220L)
+                            .setInterpolator(android.view.animation.DecelerateInterpolator())
+                            .start()
+                    }
+                } else {
+                    visibility = View.GONE
+                }
+            }
+
+            prev1TextView?.apply {
+                if (historyLines >= 1 && prev1Text.isNotBlank()) {
+                    text = prev1Text
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, (fontSizeSp * 0.80f).coerceAtLeast(11.5f))
+                    visibility = View.VISIBLE
+                    if (isNewFinalizedLine) {
+                        animate().cancel()
+                        alpha = 0.35f
+                        translationY = dp(18).toFloat()
+                        animate()
+                            .alpha(0.75f)
+                            .translationY(0f)
+                            .setDuration(220L)
+                            .setInterpolator(android.view.animation.DecelerateInterpolator())
+                            .start()
+                    }
+                } else {
+                    visibility = View.GONE
+                }
+            }
+
             originalTextView?.apply {
                 val shouldShowOrig = showOriginal && displayOrig.isNotBlank() && displayOrig != displayTrans
                 visibility = if (shouldShowOrig) View.VISIBLE else View.GONE
@@ -206,6 +282,17 @@ class FloatingSubtitleOverlay(
                         else -> Color.WHITE
                     }
                 )
+                if (isNewFinalizedLine && !hasInterim) {
+                    animate().cancel()
+                    alpha = 0.2f
+                    translationY = dp(18).toFloat()
+                    animate()
+                        .alpha(1f)
+                        .translationY(0f)
+                        .setDuration(220L)
+                        .setInterpolator(android.view.animation.DecelerateInterpolator())
+                        .start()
+                }
             }
 
             drmWarningView?.apply {
@@ -247,6 +334,10 @@ class FloatingSubtitleOverlay(
             rootView = null
             headerView = null
             layoutParams = null
+            historyLinesButton = null
+            prev1TextView = null
+            prev2TextView = null
+            lastAnimatedLineId = null
             attached = false
         }
     }
@@ -369,6 +460,19 @@ class FloatingSubtitleOverlay(
 
         header.addView(View(context), LinearLayout.LayoutParams(0, dp(1), 1f))
 
+        val histBtn = makeControlButton("${historyLines + 1}句") {
+            wakeHeader()
+            historyLines = (historyLines + 1) % 3
+            historyLinesButton?.text = "${historyLines + 1}句"
+            if (historyLines < 2) prev2TextView?.visibility = View.GONE
+            if (historyLines < 1) prev1TextView?.visibility = View.GONE
+            onHistoryLinesChanged(historyLines)
+        }.apply {
+            setTextColor(Color.parseColor("#7DD3FC"))
+        }
+        historyLinesButton = histBtn
+        header.addView(histBtn)
+
         val origBtn = makeControlButton(if (showOriginal) strings.overlayOrigOn else strings.overlayOrig) {
             wakeHeader()
             showOriginal = !showOriginal
@@ -412,6 +516,36 @@ class FloatingSubtitleOverlay(
         header.addView(closeBtn)
 
         container.addView(header, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+        // Previous sentence -2 (dimmed, animated on sentence advance)
+        val prev2Tv = TextView(context).apply {
+            setTextColor(Color.parseColor("#94A3B8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, (fontSizeSp * 0.72f).coerceAtLeast(10.5f))
+            setLineSpacing(0f, 1.08f)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setShadowLayer(2f, 0f, 1f, Color.BLACK)
+            alpha = 0.55f
+            visibility = View.GONE
+            setPadding(0, dp(1), 0, dp(1))
+        }
+        prev2TextView = prev2Tv
+        container.addView(prev2Tv, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+        // Previous sentence -1 (dimmed, animated on sentence advance)
+        val prev1Tv = TextView(context).apply {
+            setTextColor(Color.parseColor("#CBD5E1"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, (fontSizeSp * 0.80f).coerceAtLeast(11.5f))
+            setLineSpacing(0f, 1.10f)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setShadowLayer(2f, 0f, 1f, Color.BLACK)
+            alpha = 0.75f
+            visibility = View.GONE
+            setPadding(0, dp(1), 0, dp(2))
+        }
+        prev1TextView = prev1Tv
+        container.addView(prev1Tv, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
         // Optional original line
         val origTv = TextView(context).apply {

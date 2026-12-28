@@ -113,6 +113,8 @@ import com.cohere.transcribe.desktop.model.shortLabel
 import com.cohere.transcribe.desktop.model.subtitle
 import com.cohere.transcribe.desktop.platform.DesktopOs
 import com.cohere.transcribe.desktop.platform.DesktopPlatform
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.ExpandLess
@@ -120,6 +122,7 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VisibilityOff
 import com.cohere.transcribe.desktop.service.DesktopBenchmarkEntry
 import com.cohere.transcribe.desktop.service.DesktopBenchmarkReport
@@ -175,9 +178,10 @@ private enum class DesktopTab {
 }
 
 private enum class SettingsSubTab {
-    MODELS,
-    AUDIO_OVERLAY,
-    ADVANCED
+    STEP1_COHERE_ASR,
+    STEP2_TRANSLATION,
+    STEP3_SUBTITLE_VAD,
+    STEP4_ADVANCED
 }
 
 @Composable
@@ -188,9 +192,11 @@ fun DesktopMainScreen(
     overlayFontSizeSp: Float,
     overlayClickThrough: Boolean,
     overlayWidthPreset: String,
+    overlayHistoryLines: Int,
     onOverlayShowOriginalChanged: (Boolean) -> Unit,
     onOverlayClickThroughChanged: (Boolean) -> Unit,
     onOverlayWidthPresetChanged: (String) -> Unit,
+    onOverlayHistoryLinesChanged: (Int) -> Unit,
     onResetOverlayPosition: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -257,6 +263,7 @@ fun DesktopMainScreen(
     var customModelDir by remember { mutableStateOf(hub.prefs.customModelDir) }
     var customMtModelDir by remember { mutableStateOf(hub.prefs.customTranslationModelDir) }
 
+    var autoVadEnabled by remember { mutableStateOf(hub.prefs.autoVadEnabled) }
     var vadThreshold by remember { mutableStateOf(hub.prefs.vadThreshold) }
     var vadHangoverMs by remember { mutableStateOf(hub.prefs.vadHangoverMs) }
     var vadHardSplitMs by remember { mutableStateOf(hub.prefs.vadHardSplitMs) }
@@ -345,6 +352,7 @@ fun DesktopMainScreen(
         Surface(
             modifier = Modifier.width(220.dp).fillMaxHeight(),
             color = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.onSurface,
             tonalElevation = 2.dp
         ) {
             Column(
@@ -368,6 +376,7 @@ fun DesktopMainScreen(
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = if (engineSnap.activeVariant != null) Color(0x2210B981) else Color(0x22F59E0B),
+                    contentColor = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.fillMaxWidth().clickable { selectedTab = DesktopTab.SETTINGS }
                 ) {
                     Column(modifier = Modifier.padding(10.dp)) {
@@ -403,6 +412,7 @@ fun DesktopMainScreen(
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = if (txReady) Color(0x2238BDF8) else Color(0x2294A3B8),
+                    contentColor = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.fillMaxWidth().clickable { selectedTab = DesktopTab.SETTINGS }
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
@@ -479,7 +489,8 @@ fun DesktopMainScreen(
                 val hasLoadedAny = memorySnap.asrLoadedLabel.isNotBlank() || memorySnap.translatorLoadedLabel.isNotBlank()
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -547,6 +558,7 @@ fun DesktopMainScreen(
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.fillMaxWidth().clickable { langMenuExpanded = true }
                     ) {
                         Row(
@@ -600,6 +612,7 @@ fun DesktopMainScreen(
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)
                 ) {
                     Row(
@@ -917,6 +930,22 @@ fun DesktopMainScreen(
                             bannerMessage = pickText(lang, "已立即釋放未使用的記憶體與顯存", "Released unused RAM & VRAM", "未使用のメモリと VRAM を解放しました", "미사용 메모리 및 VRAM을 해제했습니다", "已立即释放未使用的内存与显存")
                         }
                     },
+                    onApplySmartAutoConfig = {
+                        val msg = hub.applySmartAutoConfig()
+                        epMode = hub.prefs.executionProvider
+                        ggufUseGpu = hub.prefs.ggufUseGpu
+                        numThreads = hub.prefs.numThreads
+                        translatorBackend = hub.prefs.translatorBackend
+                        ct2PreferredMode = hub.prefs.ct2PreferredMode
+                        autoVadEnabled = hub.prefs.autoVadEnabled
+                        liveInterim = hub.prefs.liveInterimEnabled
+                        autoUnloadIdleMinutes = hub.prefs.autoUnloadIdleMinutes
+                        onOverlayHistoryLinesChanged(hub.prefs.overlayHistoryLines)
+                        bannerMessage = msg
+                    },
+                    onStartLiveNow = { selectedTab = DesktopTab.LIVE },
+                    liveAutoVadStatus = liveState.autoVadStatus,
+                    isLiveRunning = liveState.isRunning,
                     ggufVariant = ggufVariant,
                     customGgufPath = customGgufPath,
                     ggufUseGpu = ggufUseGpu,
@@ -1357,6 +1386,11 @@ fun DesktopMainScreen(
                         apiModel = it
                         hub.prefs.apiModel = it
                     },
+                    autoVadEnabled = autoVadEnabled,
+                    onAutoVadEnabledChanged = {
+                        autoVadEnabled = it
+                        hub.prefs.autoVadEnabled = it
+                    },
                     vadThreshold = vadThreshold,
                     onVadThresholdChanged = {
                         vadThreshold = it
@@ -1404,6 +1438,8 @@ fun DesktopMainScreen(
                     overlayFontSizeSp = overlayFontSizeSp,
                     overlayWidthPreset = overlayWidthPreset,
                     onOverlayWidthPresetChanged = onOverlayWidthPresetChanged,
+                    overlayHistoryLines = overlayHistoryLines,
+                    onOverlayHistoryLinesChanged = onOverlayHistoryLinesChanged,
                     onResetOverlayPosition = {
                         onResetOverlayPosition()
                         bannerMessage = strings.overlayPositionResetNotice
@@ -1425,6 +1461,7 @@ private fun NavItem(
     Surface(
         shape = RoundedCornerShape(10.dp),
         color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+        contentColor = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.fillMaxWidth().clickable { onClick() }
     ) {
         Row(
@@ -1616,6 +1653,7 @@ private fun LiveAndTranscribePane(
         // Step 1: Source & Language Bar
         Surface(
             color = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.onSurface,
             shape = RoundedCornerShape(14.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
@@ -1720,7 +1758,8 @@ private fun LiveAndTranscribePane(
                         // Active Engine quick pill
                         Surface(
                             shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.clickable { onGoToModels() }
                         ) {
                             Text(
@@ -1773,8 +1812,28 @@ private fun LiveAndTranscribePane(
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        if (liveState.isRunning && liveState.autoVadStatus.isNotBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                            ) {
+                                Text(
+                                    text = liveState.autoVadStatus,
+                                    fontSize = 10.5.sp,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
                         if (noHistoryMode) {
-                            Surface(shape = RoundedCornerShape(6.dp), color = Color(0x33F59E0B)) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = Color(0x33F59E0B),
+                                contentColor = Color(0xFFFCD34D)
+                            ) {
                                 Text(
                                     pickText(lang, "無紀錄模式：不會寫入紀錄與匯出", "No-History ON: won't save to history", "履歴オフ中", "기록 안 함 켜짐", "无记录模式：不保存至记录"),
                                     fontSize = 10.5.sp,
@@ -1793,6 +1852,7 @@ private fun LiveAndTranscribePane(
                     if (liveState.drmSilenceWarning) {
                         Surface(
                             color = Color(0x28F59E0B),
+                            contentColor = Color(0xFFFDE68A),
                             shape = RoundedCornerShape(8.dp),
                             modifier = Modifier.fillMaxWidth().clickable { onSwitchToMic() }
                         ) {
@@ -1930,6 +1990,7 @@ private fun LiveAndTranscribePane(
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
                                     color = Color(0x228AB4FF),
+                                    contentColor = Color(0xFFF1F5F9),
                                     border = BorderStroke(1.dp, Color(0x448AB4FF)),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
@@ -1957,7 +2018,8 @@ private fun LiveAndTranscribePane(
                         items(liveState.recentLines, key = { it.id }) { line ->
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -2000,6 +2062,7 @@ private fun LiveAndTranscribePane(
         // Compact 3-mode latency bar
         Surface(
             color = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.onSurface,
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
@@ -2043,7 +2106,8 @@ private fun LatencyBadge(title: String, stats: ModeLatencyStats, modifier: Modif
 private fun StepBadge(num: String) {
     Surface(
         shape = CircleShape,
-        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
+        contentColor = MaterialTheme.colorScheme.primary
     ) {
         Text(
             text = num,
@@ -2067,8 +2131,9 @@ private fun OnboardingStepCard(
 ) {
     Surface(
         shape = RoundedCornerShape(10.dp),
-        color = if (done) Color(0x1E10B981) else MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
-        border = BorderStroke(1.dp, if (done) Color(0x5510B981) else MaterialTheme.colorScheme.surfaceVariant),
+        color = if (done) Color(0x1E10B981) else MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(1.dp, if (done) Color(0x5510B981) else MaterialTheme.colorScheme.outlineVariant),
         modifier = modifier
     ) {
         Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -2079,9 +2144,9 @@ private fun OnboardingStepCard(
                     fontWeight = FontWeight.Bold,
                     color = if (done) Color(0xFF34D399) else Color(0xFF7DD3FC)
                 )
-                Text(title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Text(detail, fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(detail, fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (actionLabel != null) {
                 OutlinedButton(
                     onClick = onAction,
@@ -2095,76 +2160,99 @@ private fun OnboardingStepCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ModelGuideInfoCard(spec: ModelGuideSpec) {
     val lang = LocalUiLanguage.current
     Surface(
         shape = RoundedCornerShape(10.dp),
-        color = Color(0x1A38BDF8),
-        border = BorderStroke(1.dp, Color(0x3D38BDF8)),
+        color = Color(0x1F38BDF8),
+        contentColor = Color(0xFFF1F5F9),
+        border = BorderStroke(1.dp, Color(0x4D38BDF8)),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Icon(Icons.Rounded.Info, contentDescription = null, tint = Color(0xFF7DD3FC), modifier = Modifier.size(15.dp))
-                Text(spec.title, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFE0F2FE))
-                Surface(shape = RoundedCornerShape(6.dp), color = Color(0x3338BDF8)) {
-                    Text(spec.badge, fontSize = 10.sp, color = Color(0xFF7DD3FC), modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp))
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(Icons.Rounded.Info, contentDescription = null, tint = Color(0xFF7DD3FC), modifier = Modifier.size(15.dp))
+                    Text(spec.title, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFF0F9FF))
                 }
-                Spacer(Modifier.weight(1f))
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = Color(0x3838BDF8),
+                    contentColor = Color(0xFFBAE6FD)
+                ) {
+                    Text(spec.badge, fontSize = 10.sp, fontWeight = FontWeight.Medium, color = Color(0xFFBAE6FD), modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp))
+                }
                 Text(
                     "${pickText(lang, "速度", "Speed", "速度", "속도", "速度")} ${spec.speedRating}  •  ${pickText(lang, "品質", "Quality", "品質", "품질", "质量")} ${spec.qualityRating}",
                     fontSize = 10.5.sp,
-                    color = Color(0xFFCBD5E1)
+                    color = Color(0xFFCBD5E1),
+                    modifier = Modifier.align(Alignment.CenterVertically)
                 )
             }
             Text(
                 "${pickText(lang, "主流支援語言", "Mainstream languages", "対応主要言語", "주요 지원 언어", "主流支持语言")}：${spec.supportedMainstreamLanguages}",
                 fontSize = 11.sp,
-                color = Color(0xFFE2E8F0)
+                color = Color(0xFFE2E8F0),
+                lineHeight = 16.sp
             )
             Text(
                 "${spec.hardwarePath}  •  ${spec.memoryFootprint}  •  ${pickText(lang, "適合", "Best for", "推奨", "추천", "适合")}：${spec.recommendedFor}",
                 fontSize = 10.5.sp,
-                color = Color(0xFF94A3B8)
+                color = Color(0xFFCBD5E1),
+                lineHeight = 15.sp
             )
-            Text(spec.expertNote, fontSize = 10.5.sp, color = Color(0xFF7DD3FC))
+            Text(spec.expertNote, fontSize = 10.5.sp, color = Color(0xFF7DD3FC), lineHeight = 15.sp)
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BenchmarkPanelCard(
     report: DesktopBenchmarkReport?,
     isRunning: Boolean,
     onRunBenchmark: () -> Unit,
-    onApplyRecommendation: (DesktopGuideEngineId) -> Unit
+    onApplyRecommendation: (DesktopGuideEngineId) -> Unit,
+    embeddedInCard: Boolean = false
 ) {
     val lang = LocalUiLanguage.current
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    val content: @Composable () -> Unit = {
+        Column(
+            modifier = if (embeddedInCard) Modifier.fillMaxWidth() else Modifier.fillMaxWidth().padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Icon(Icons.Rounded.Speed, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
                         pickText(lang, "本機翻譯效能實測（Benchmark）與推薦指引", "On-Device Translation Benchmark & Recommendation", "ローカル翻訳ベンチマーク・推奨ガイド", "로컬 번역 벤치마크 및 추천 가이드", "本机翻译效能实测（Benchmark）与推荐指引"),
                         fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
                         DesktopModelGuideCatalog.selectionTip(lang),
                         fontSize = 10.5.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        lineHeight = 15.sp
                     )
                 }
                 Button(enabled = !isRunning, onClick = onRunBenchmark) {
                     if (isRunning) {
-                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
                         Spacer(Modifier.width(6.dp))
                         Text(pickText(lang, "實測中…", "Testing…", "計測中…", "측정 중…", "实测中…"), fontSize = 11.5.sp)
                     } else {
@@ -2173,9 +2261,15 @@ private fun BenchmarkPanelCard(
                 }
             }
             if (report != null) {
-                Surface(shape = RoundedCornerShape(8.dp), color = Color(0x2210B981), modifier = Modifier.fillMaxWidth()) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = Color(0x2610B981),
+                    contentColor = Color(0xFFECFDF5),
+                    border = BorderStroke(1.dp, Color(0x4D10B981)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     Row(
-                        modifier = Modifier.padding(10.dp),
+                        modifier = Modifier.fillMaxWidth().padding(10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -2184,6 +2278,7 @@ private fun BenchmarkPanelCard(
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.Medium,
                             color = Color(0xFF6EE7B7),
+                            lineHeight = 16.sp,
                             modifier = Modifier.weight(1f)
                         )
                         val recId = report.recommendedEngineId
@@ -2195,43 +2290,99 @@ private fun BenchmarkPanelCard(
                     }
                 }
                 report.entries.forEach { entry ->
-                    Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f)) {
-                        Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(entry.engineName, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                                when (entry.status) {
-                                    DesktopBenchmarkStatus.MEASURED -> Text(
-                                        "${entry.avgLatencyMs} ms  •  ${"%.1f".format(entry.charsPerSec)} chars/s  •  ${entry.note}",
-                                        fontSize = 11.sp,
-                                        color = if (entry.avgLatencyMs < 150L) Color(0xFF34D399) else Color(0xFFFCD34D)
-                                    )
-                                    DesktopBenchmarkStatus.NOT_INSTALLED -> Text(
-                                        pickText(lang, "未安裝", "Not Installed", "未導入", "미설치", "未安装"),
+                    val (statusBg, statusFg, statusLabel) = when (entry.status) {
+                        DesktopBenchmarkStatus.MEASURED -> {
+                            when {
+                                entry.avgLatencyMs < 150L -> Triple(Color(0x2E10B981), Color(0xFF6EE7B7), pickText(lang, "極速", "Ultra Fast", "超高速", "초고속", "极速"))
+                                entry.avgLatencyMs < 450L -> Triple(Color(0x2E38BDF8), Color(0xFF7DD3FC), pickText(lang, "流暢", "Smooth", "快適", "쾌적", "流畅"))
+                                entry.avgLatencyMs < 900L -> Triple(Color(0x2EF59E0B), Color(0xFFFCD34D), pickText(lang, "中等", "Moderate", "普通", "보통", "中等"))
+                                else -> Triple(Color(0x2EEF4444), Color(0xFFFCA5A5), pickText(lang, "偏慢", "Heavy", "やや遅い", "느림", "偏慢"))
+                            }
+                        }
+                        DesktopBenchmarkStatus.NOT_INSTALLED -> Triple(Color(0xFF273449), Color(0xFFCBD5E1), pickText(lang, "未安裝", "Not Installed", "未導入", "미설치", "未安装"))
+                        DesktopBenchmarkStatus.FAILED -> Triple(Color(0x2EEF4444), Color(0xFFFCA5A5), pickText(lang, "測試失敗", "Failed", "失敗", "실패", "测试失败"))
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = Color(0xFFF1F5F9),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = entry.engineName,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color(0xFFF1F5F9),
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = statusBg,
+                                    contentColor = statusFg
+                                ) {
+                                    Text(
+                                        text = statusLabel,
                                         fontSize = 10.5.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    DesktopBenchmarkStatus.FAILED -> Text(
-                                        pickText(lang, "測試失敗", "Failed", "失敗", "실패", "测试失败"),
-                                        fontSize = 10.5.sp,
-                                        color = MaterialTheme.colorScheme.error
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = statusFg,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                     )
                                 }
                             }
-                            if (entry.sampleTranslation.isNotBlank()) {
+                            if (entry.status == DesktopBenchmarkStatus.MEASURED) {
                                 Text(
-                                    "↳ ${entry.sampleTranslation}",
-                                    fontSize = 10.5.sp,
-                                    color = Color(0xFFCBD5E1),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    text = "${entry.avgLatencyMs} ms  •  ${"%.1f".format(entry.charsPerSec)} chars/s  •  ${entry.note}",
+                                    fontSize = 11.sp,
+                                    color = Color(0xFFE2E8F0),
+                                    lineHeight = 15.sp
                                 )
                             } else if (entry.note.isNotBlank()) {
-                                Text(entry.note, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    text = entry.note,
+                                    fontSize = 10.5.sp,
+                                    color = Color(0xFFCBD5E1),
+                                    lineHeight = 15.sp
+                                )
+                            }
+                            if (entry.sampleTranslation.isNotBlank()) {
+                                Text(
+                                    text = "↳ ${entry.sampleTranslation}",
+                                    fontSize = 10.5.sp,
+                                    color = Color(0xFF94A3B8),
+                                    lineHeight = 15.sp
+                                )
                             }
                         }
                     }
                 }
             }
+        }
+    }
+    if (embeddedInCard) {
+        content()
+    } else {
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            content()
         }
     }
 }
@@ -2421,6 +2572,7 @@ private fun HistoryAndExportPane(
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = MaterialTheme.colorScheme.surface,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -2459,6 +2611,10 @@ private fun ModelsAndSettingsPane(
     autoUnloadIdleMinutes: Int,
     onAutoUnloadIdleMinutesChanged: (Int) -> Unit,
     onReleaseAllMemory: () -> Unit,
+    onApplySmartAutoConfig: () -> Unit,
+    onStartLiveNow: () -> Unit,
+    liveAutoVadStatus: String,
+    isLiveRunning: Boolean,
     ggufVariant: EmbeddedGgufModelVariant,
     customGgufPath: String,
     ggufUseGpu: Boolean,
@@ -2565,6 +2721,8 @@ private fun ModelsAndSettingsPane(
     onApiKeyChanged: (String) -> Unit,
     apiModel: String,
     onApiModelChanged: (String) -> Unit,
+    autoVadEnabled: Boolean,
+    onAutoVadEnabledChanged: (Boolean) -> Unit,
     vadThreshold: Float,
     onVadThresholdChanged: (Float) -> Unit,
     vadHangoverMs: Int,
@@ -2588,6 +2746,8 @@ private fun ModelsAndSettingsPane(
     overlayFontSizeSp: Float,
     overlayWidthPreset: String,
     onOverlayWidthPresetChanged: (String) -> Unit,
+    overlayHistoryLines: Int,
+    onOverlayHistoryLinesChanged: (Int) -> Unit,
     onResetOverlayPosition: () -> Unit
 ) {
     val lang = LocalUiLanguage.current
@@ -2596,63 +2756,97 @@ private fun ModelsAndSettingsPane(
     val isMac = DesktopPlatform.currentOs == DesktopOs.MACOS
     val physicalGpus = remember(detectedGpus) { detectedGpus.filter { !it.isSoftware } }
 
-    var selectedSubTab by remember { mutableStateOf(SettingsSubTab.MODELS) }
+    var selectedSubTab by remember { mutableStateOf(SettingsSubTab.STEP1_COHERE_ASR) }
     var inspectedAsrVariant by remember(engineActive) {
         mutableStateOf(engineActive ?: DesktopModelVariant.COHERE_2_NANO_INT8)
     }
+    var showAsrGuide by remember { mutableStateOf(false) }
+    var showTxGuide by remember { mutableStateOf(false) }
     var showOpusPacks by remember { mutableStateOf(false) }
     var showMarianPacks by remember { mutableStateOf(false) }
-    var showAdvancedVad by remember { mutableStateOf(false) }
+    var showBenchmark by remember(benchmarkReport) { mutableStateOf(benchmarkReport != null) }
+    var showManualVad by remember { mutableStateOf(false) }
+
+    val step1Done = engineActive != null || DesktopModelVariant.entries.any { it.isDownloaded(customDirOverride = customModelDir) }
+    val step2Done = !autoTranslate || when (translatorBackend) {
+        DesktopTranslatorBackend.CTRANSLATE2 -> installedCt2Packs.isNotEmpty()
+        DesktopTranslatorBackend.MARIAN_MT -> installedMarianPacks.isNotEmpty()
+        DesktopTranslatorBackend.LOCAL_ONNX -> LocalTranslationModelVariant.entries.any { it.isDownloaded(customDirOverride = customMtModelDir) }
+        DesktopTranslatorBackend.EMBEDDED_GGUF -> ggufVariant.isDownloaded(customPath = customGgufPath)
+        else -> true
+    }
 
     Column(
         modifier = Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Top 3-step workflow tab selector
-        Row(
+        // Guided 1 → 2 → 3 → 4 Stepper Bar (Cohere FIRST, Translation SECOND)
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            FilterChip(
-                selected = selectedSubTab == SettingsSubTab.MODELS,
-                onClick = { selectedSubTab = SettingsSubTab.MODELS },
-                label = {
-                    Text(
-                        pickText(lang, "① 語音與翻譯引擎", "① Speech & Translation", "① 音声と翻訳エンジン", "① 음성 및 번역 엔진", "① 语音与翻译引擎"),
-                        fontSize = 13.sp
-                    )
-                },
-                leadingIcon = {
-                    Icon(Icons.Rounded.Memory, contentDescription = null, modifier = Modifier.size(16.dp))
-                }
+            GuidedStepTabPill(
+                label = pickText(lang, "1 語音 (Cohere)", "1 Speech (Cohere)", "1 音声 (Cohere)", "1 음성 (Cohere)", "1 语音 (Cohere)"),
+                selected = selectedSubTab == SettingsSubTab.STEP1_COHERE_ASR,
+                completed = step1Done,
+                onClick = { selectedSubTab = SettingsSubTab.STEP1_COHERE_ASR }
             )
-            FilterChip(
-                selected = selectedSubTab == SettingsSubTab.AUDIO_OVERLAY,
-                onClick = { selectedSubTab = SettingsSubTab.AUDIO_OVERLAY },
-                label = {
-                    Text(
-                        pickText(lang, "② 字幕與語音切句", "② Subtitles & VAD", "② 字幕と音声区切り", "② 자막 및 음성 분할", "② 字幕与语音切句"),
-                        fontSize = 13.sp
-                    )
-                },
-                leadingIcon = {
-                    Icon(Icons.Rounded.Subtitles, contentDescription = null, modifier = Modifier.size(16.dp))
-                }
+            GuidedStepTabPill(
+                label = pickText(lang, "2 翻譯引擎", "2 Translation", "2 翻訳エンジン", "2 번역 엔진", "2 翻译引擎"),
+                selected = selectedSubTab == SettingsSubTab.STEP2_TRANSLATION,
+                completed = step2Done,
+                onClick = { selectedSubTab = SettingsSubTab.STEP2_TRANSLATION }
             )
-            FilterChip(
-                selected = selectedSubTab == SettingsSubTab.ADVANCED,
-                onClick = { selectedSubTab = SettingsSubTab.ADVANCED },
-                label = {
-                    Text(
-                        pickText(lang, "③ 進階與外接", "③ Advanced & External", "③ 詳細と外部連携", "③ 고급 및 외부 연결", "③ 进阶与外接"),
-                        fontSize = 13.sp
-                    )
-                },
-                leadingIcon = {
-                    Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
-                }
+            GuidedStepTabPill(
+                label = pickText(lang, "3 字幕與自動 VAD", "3 Subtitles & Auto-VAD", "3 字幕と自動 VAD", "3 자막 및 자동 VAD", "3 字幕与自动 VAD"),
+                selected = selectedSubTab == SettingsSubTab.STEP3_SUBTITLE_VAD,
+                completed = autoVadEnabled,
+                onClick = { selectedSubTab = SettingsSubTab.STEP3_SUBTITLE_VAD }
             )
+            GuidedStepTabPill(
+                label = pickText(lang, "4 進階與外接", "4 Advanced", "4 詳細・外部", "4 고급 및 외부", "4 进阶与外接"),
+                selected = selectedSubTab == SettingsSubTab.STEP4_ADVANCED,
+                completed = false,
+                onClick = { selectedSubTab = SettingsSubTab.STEP4_ADVANCED }
+            )
+        }
+
+        // One-Click Smart Auto-Configure Bar
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        pickText(
+                            lang,
+                            "懶人一鍵智慧配置（自動偵測 GPU / CPU、執行緒、OPUS-MT、自動 VAD 與雙句字幕）",
+                            "One-Click Smart Auto-Configure (GPU/CPU, threads, OPUS-MT, Auto-VAD & 2-line captions)",
+                            "ワンクリック自動最適化（GPU/CPU・スレッド・OPUS-MT・自動 VAD・2行字幕）",
+                            "원클릭 스마트 자동 설정 (GPU/CPU, 스레드, OPUS-MT, 자동 VAD, 2줄 자막)",
+                            "一键智能自动配置（自动检测 GPU/CPU、线程、OPUS-MT、自动 VAD 与双句字幕）"
+                        ),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
+                Button(onClick = {
+                    onApplySmartAutoConfig()
+                }) {
+                    Text(pickText(lang, "✨ 一鍵自動配置", "✨ Auto-Configure", "✨ 自動設定", "✨ 자동 설정", "✨ 一键自动配置"), fontSize = 12.sp)
+                }
+            }
         }
 
         Column(
@@ -2660,8 +2854,162 @@ private fun ModelsAndSettingsPane(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             when (selectedSubTab) {
-                SettingsSubTab.MODELS -> {
-                    // 1. Compact Hardware & Memory Card
+                // ─────────────────────────────────────────────────────────────
+                // STEP 1: COHERE TRANSCRIBE 2.0 (FIRST!)
+                // ─────────────────────────────────────────────────────────────
+                SettingsSubTab.STEP1_COHERE_ASR -> {
+                    SectionCard(
+                        pickText(
+                            lang,
+                            "步驟 1：選擇並下載 Cohere Transcribe 2.0 語音辨識模型",
+                            "Step 1: Choose & Download Cohere Transcribe 2.0 Speech Model",
+                            "ステップ 1：Cohere Transcribe 2.0 音声認識モデル",
+                            "단계 1: Cohere Transcribe 2.0 음성 인식 모델 선택",
+                            "步骤 1：选择并下载 Cohere Transcribe 2.0 语音识别模型"
+                        )
+                    ) {
+                        if (engineLoadError != null) {
+                            Text("⚠ $engineLoadError", fontSize = 12.sp, color = Color(0xFFFDE68A))
+                        }
+
+                        val variant = inspectedAsrVariant
+                        val downloaded = remember(modelRevision, customModelDir, variant) {
+                            variant.isDownloaded(customDirOverride = customModelDir)
+                        }
+                        val dp = downloads[variant]
+                        val isLoaded = engineActive == variant
+
+                        val asrPickerItems = DesktopModelVariant.entries.map { v ->
+                            val vDl = remember(modelRevision, customModelDir, v) { v.isDownloaded(customDirOverride = customModelDir) }
+                            val vLoaded = engineActive == v
+                            val badge = when {
+                                vLoaded -> pickText(lang, "● 使用中", "● Loaded", "● 使用中", "● 사용 중", "● 使用中")
+                                vDl -> pickText(lang, "✓ 已下載", "✓ Ready", "✓ 導入済", "✓ 준비됨", "✓ 已下载")
+                                else -> if (v.totalApproxBytes > 0L) LatencyFormatter.formatBytes(v.totalApproxBytes) else pickText(lang, "本機", "Local", "ローカル", "로컬", "本地")
+                            }
+                            PickerOption(
+                                value = v,
+                                title = v.displayName(lang),
+                                subtitle = v.subtitle(lang),
+                                badge = badge,
+                                badgeHighlight = vLoaded || vDl
+                            )
+                        }
+
+                        val selectedAsrOption = asrPickerItems.firstOrNull { it.value == variant } ?: asrPickerItems.first()
+                        ModelDropdownPicker(
+                            headerLabel = pickText(lang, "目前選擇模型", "Selected Model", "選択中のモデル", "선택된 모델", "当前选择模型"),
+                            selected = selectedAsrOption,
+                            options = asrPickerItems,
+                            onSelected = { inspectedAsrVariant = it }
+                        )
+
+                        // Clean action surface for selected ASR model
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = if (isLoaded) {
+                                        "${variant.subtitle(lang)} • ${strings.inUse}: $engineProviderLabel"
+                                    } else {
+                                        variant.subtitle(lang)
+                                    },
+                                    fontSize = 12.sp,
+                                    color = if (isLoaded) Color(0xFF6EE7B7) else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (!variant.isBuiltInDownload && customModelDir.isNotBlank()) {
+                                    Text(customModelDir, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                                }
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    if (!variant.isBuiltInDownload) {
+                                        OutlinedButton(onClick = onPickCustomModelDir) { Text(strings.chooseFolder, fontSize = 12.sp) }
+                                    } else if (!downloaded && dp?.isDownloading != true) {
+                                        Button(onClick = { onDownloadModel(variant) }) {
+                                            Text("${strings.download} (${LatencyFormatter.formatBytes(variant.totalApproxBytes)})", fontSize = 12.sp)
+                                        }
+                                    }
+                                    if (dp?.isDownloading == true) {
+                                        OutlinedButton(onClick = { onCancelDownload(variant) }) { Text(strings.cancel, fontSize = 12.sp) }
+                                    }
+                                    if (downloaded) {
+                                        if (isLoaded) {
+                                            OutlinedButton(onClick = onUnloadModel) { Text(strings.unload, fontSize = 12.sp) }
+                                        } else {
+                                            Button(enabled = !isLoadingEngine, onClick = { onLoadModel(variant) }) {
+                                                Text(if (isLoadingEngine) strings.loading else strings.load, fontSize = 12.sp)
+                                            }
+                                        }
+                                        if (variant.isBuiltInDownload) {
+                                            TextButton(onClick = { onDeleteModel(variant) }) {
+                                                Text(strings.delete, fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                                            }
+                                        }
+                                    }
+                                }
+                                if (dp?.isDownloading == true) {
+                                    LinearProgressIndicator(progress = { dp.progressFraction }, modifier = Modifier.fillMaxWidth())
+                                    Text(
+                                        "${dp.currentFileName} • ${(dp.progressFraction * 100).roundToInt()}% • ${LatencyFormatter.formatBytes(dp.speedBytesPerSec)}/s",
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                } else if (dp?.error != null) {
+                                    Text(dp.error, fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                        }
+
+                        // Collapsible guide card (主流支援語言)
+                        val asrGuideSpec = DesktopModelGuideCatalog.asrGuide(variant, lang)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { showAsrGuide = !showAsrGuide }
+                                .padding(vertical = 4.dp, horizontal = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.Info, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                pickText(
+                                    lang,
+                                    "說明與主流支援語言（${asrGuideSpec.supportedMainstreamLanguages.take(28)}…）",
+                                    "Guide & Mainstream Languages",
+                                    "説明と主要対応言語",
+                                    "설명 및 주요 지원 언어",
+                                    "说明与主流支持语言"
+                                ),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(
+                                if (showAsrGuide) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        AnimatedVisibility(visible = showAsrGuide) {
+                            ModelGuideInfoCard(spec = asrGuideSpec)
+                        }
+                    }
+
+                    // Compact Hardware & Memory Card
                     SectionCard(
                         pickText(
                             lang,
@@ -2709,38 +3057,19 @@ private fun ModelsAndSettingsPane(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             FilterChip(
-                                modifier = Modifier.align(Alignment.CenterVertically),
                                 selected = ggufUseGpu,
                                 onClick = { onToggleAutoGpu(true) },
-                                label = {
-                                    Text(
-                                        pickText(lang, "自動 GPU 加速", "Auto GPU", "自動 GPU", "자동 GPU", "自动 GPU 加速"),
-                                        fontSize = 12.sp
-                                    )
-                                }
+                                label = { Text(pickText(lang, "自動 GPU 加速", "Auto GPU", "自動 GPU", "자동 GPU", "自动 GPU 加速"), fontSize = 12.sp) }
                             )
                             FilterChip(
-                                modifier = Modifier.align(Alignment.CenterVertically),
                                 selected = !ggufUseGpu,
                                 onClick = { onToggleAutoGpu(false) },
-                                label = {
-                                    Text(
-                                        pickText(lang, "僅 CPU", "CPU Only", "CPU のみ", "CPU 전용", "仅 CPU"),
-                                        fontSize = 12.sp
-                                    )
-                                }
+                                label = { Text(pickText(lang, "僅 CPU", "CPU Only", "CPU のみ", "CPU 전용", "仅 CPU"), fontSize = 12.sp) }
                             )
-                            Spacer(Modifier.width(4.dp))
-                            OutlinedButton(
-                                modifier = Modifier.align(Alignment.CenterVertically),
-                                onClick = onReleaseAllMemory
-                            ) {
+                            OutlinedButton(onClick = onReleaseAllMemory) {
                                 Icon(Icons.Rounded.CleaningServices, contentDescription = null, modifier = Modifier.size(15.dp))
                                 Spacer(Modifier.width(5.dp))
-                                Text(
-                                    pickText(lang, "立即釋放記憶體", "Release Memory", "メモリ即時解放", "메모리 즉시 해제", "立即释放内存"),
-                                    fontSize = 12.sp
-                                )
+                                Text(pickText(lang, "立即釋放記憶體", "Release Memory", "メモリ即時解放", "메모리 즉시 해제", "立即释放内存"), fontSize = 12.sp)
                             }
                         }
 
@@ -2765,9 +3094,7 @@ private fun ModelsAndSettingsPane(
                                 )
                             },
                             checked = autoUnloadIdleMinutes > 0,
-                            onCheckedChange = { enabled ->
-                                onAutoUnloadIdleMinutesChanged(if (enabled) 3 else 0)
-                            }
+                            onCheckedChange = { enabled -> onAutoUnloadIdleMinutesChanged(if (enabled) 3 else 0) }
                         )
 
                         val noneLabel = pickText(lang, "未載入", "Idle", "未読込", "대기", "未加载")
@@ -2786,53 +3113,24 @@ private fun ModelsAndSettingsPane(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         if (memorySnap.lastAutoUnloadNotice != null) {
-                            Text(
-                                "● ${memorySnap.lastAutoUnloadNotice}",
-                                fontSize = 11.5.sp,
-                                color = Color(0xFF34D399)
-                            )
+                            Text("● ${memorySnap.lastAutoUnloadNotice}", fontSize = 11.5.sp, color = Color(0xFF6EE7B7))
                         }
                     }
 
-                    // 2. Clean Primary Translation Engine Card
-                    SectionCard(strings.sectionTranslationEngine) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(strings.autoTranslateLabel, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Switch(checked = autoTranslate, onCheckedChange = onAutoTranslateChanged)
-                            }
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(strings.convertTraditionalDesktop, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Switch(checked = convertTw, onCheckedChange = onConvertTwChanged)
-                            }
-                            OutlinedButton(enabled = !isTestingTranslation, onClick = onTestTranslation) {
-                                Text(
-                                    if (isTestingTranslation) strings.testingTranslation else strings.testTranslation,
-                                    fontSize = 12.sp
-                                )
-                            }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        Button(onClick = { selectedSubTab = SettingsSubTab.STEP2_TRANSLATION }) {
+                            Text(pickText(lang, "下一步：2 翻譯引擎 →", "Next: 2 Translation →", "次へ：2 翻訳エンジン →", "다음: 2 번역 엔진 →", "下一步：2 翻译引擎 →"), fontSize = 12.5.sp)
                         }
+                    }
+                }
 
-                        if (translationTestStatus != null) {
-                            val isErr = translationTestStatus.startsWith("✗")
-                            Text(
-                                text = translationTestStatus,
-                                fontSize = 12.sp,
-                                color = if (isErr) MaterialTheme.colorScheme.error else Color(0xFF34D399)
-                            )
-                        }
+                // ─────────────────────────────────────────────────────────────
+                // STEP 2: TRANSLATION ENGINE (SECOND!)
+                // ─────────────────────────────────────────────────────────────
+                SettingsSubTab.STEP2_TRANSLATION -> {
+                    SectionCard(strings.sectionTranslationEngine) {
+                        SettingSwitch(strings.autoTranslateLabel, autoTranslate, onAutoTranslateChanged)
+                        SettingSwitch(strings.convertTraditionalDesktop, convertTw, onConvertTwChanged)
 
                         val isOpusSelected = translatorBackend == DesktopTranslatorBackend.CTRANSLATE2 &&
                             !ct2PreferredMode.equals("m2m100", ignoreCase = true)
@@ -2856,106 +3154,92 @@ private fun ModelsAndSettingsPane(
                             customGgufPath = customGgufPath
                         )
 
+                        val opusInstalled = Ct2ModelPack.opusQuickPacks.count { it in installedCt2Packs }
+                        val marianInstalled = MarianModelPack.entries.count { it in installedMarianPacks }
+                        val onnxReady = LocalTranslationModelVariant.entries.any { it.isDownloaded(customDirOverride = customMtModelDir) }
+                        val hyReady = EmbeddedGgufModelVariant.hyMt3BuiltIn.any { it.isDownloaded() }
+                        val gemmaReady = EmbeddedGgufModelVariant.TRANSLATEGEMMA_4B_Q4_K_M.isDownloaded()
+
+                        val engineOptions = buildList {
+                            add(PickerOption(DesktopGuideEngineId.OPUS_MT_CT2, "OPUS-MT / tc-big (CTranslate2)", pickText(lang, "預設極速 • 0 MB 顯存 • 16 組雙語包", "Default Fast • 0 MB VRAM • 16 pairs", "標準高速・VRAM 0 MB・16パック", "기본 고속 • 0 MB VRAM • 16팩", "默认极速 • 0 MB 显存 • 16 组双语包"), "$opusInstalled/16", opusInstalled > 0))
+                            add(PickerOption(DesktopGuideEngineId.M2M100_CT2, "M2M100-418M (CTranslate2 INT8)", pickText(lang, "單包 15 語直譯 • 0 MB 顯存", "15-lang single pack • 0 MB VRAM", "15言語単一パック・VRAM 0 MB", "15개 언어 단일 팩 • 0 MB VRAM", "单包 15 语直译 • 0 MB 显存"), if (Ct2ModelPack.M2M100_418M in installedCt2Packs) "✓" else "CT2", Ct2ModelPack.M2M100_418M in installedCt2Packs))
+                            add(PickerOption(DesktopGuideEngineId.MARIAN_ONNX, "MarianMT (INT8 ONNX)", pickText(lang, "輕量 6 層神經翻譯 • 6 組語言包", "Lightweight 6-layer ONNX • 6 packs", "軽量 6層 ONNX・6パック", "경량 6계층 ONNX • 6팩", "轻量 6 层神经翻译 • 6 组语言包"), "$marianInstalled/6", marianInstalled > 0))
+                            add(PickerOption(DesktopGuideEngineId.NLLB_M2M_ONNX, "NLLB-200 / M2M100 (ONNX)", pickText(lang, "200 語廣覆蓋（適合冷門語對）", "200-language coverage", "200言語対応", "200개 언어 지원", "200 语广覆盖"), if (onnxReady) "✓" else "ONNX", onnxReady))
+                            add(PickerOption(DesktopGuideEngineId.HY_MT3_GGUF, "Hy-MT3 1.8B (GPU GGUF)", pickText(lang, "內建 Vulkan/Metal • 102 語高語意品質", "Built-in Vulkan/Metal • 102 langs", "内蔵 Vulkan/Metal・102言語", "내장 Vulkan/Metal • 102개 언어", "内置 Vulkan/Metal • 102 语高语义质量"), if (hyReady) "✓" else "GGUF", hyReady))
+                            add(PickerOption(DesktopGuideEngineId.TRANSLATEGEMMA_GGUF, "TranslateGemma 4B (GPU GGUF)", pickText(lang, "Google 55 語專精（建議 6–10GB+ VRAM）", "Google 55-lang specialist (6–10GB+ VRAM)", "Google 55言語特化", "Google 55개 언어 특화", "Google 55 语专精"), if (gemmaReady) "✓" else "4B", gemmaReady))
+                            add(PickerOption(DesktopGuideEngineId.GOOGLE_DIRECT, pickText(lang, "Google 線上直譯", "Google Direct", "Google 直訳", "Google 직역", "Google 在线直译"), pickText(lang, "0 MB • 需網路，斷線自動回退", "0 MB • Online with offline fallback", "0 MB・オンライン", "0 MB • 온라인", "0 MB • 需网络"), pickText(lang, "線上", "Online", "Web", "온라인", "在线"), true))
+                            if (isMac) {
+                                add(PickerOption(DesktopGuideEngineId.APPLE_OFFLINE, pickText(lang, "Apple 離線翻譯", "Apple Offline", "Apple オフライン", "Apple 오프라인", "Apple 离线翻译"), pickText(lang, "macOS 內建系統翻譯", "Built-in macOS Translation", "macOS 内蔵翻訳", "macOS 내장 번역", "macOS 内置系统翻译"), "macOS", true))
+                            }
+                        }
+
+                        val selectedEngineOption = engineOptions.firstOrNull { it.value == activeGuideId } ?: engineOptions.first()
+                        ModelDropdownPicker(
+                            headerLabel = pickText(lang, "翻譯引擎（下拉切換）", "Translation Engine", "翻訳エンジン", "번역 엔진", "翻译引擎（下拉切换）"),
+                            selected = selectedEngineOption,
+                            options = engineOptions,
+                            onSelected = { engineId ->
+                                when (engineId) {
+                                    DesktopGuideEngineId.OPUS_MT_CT2 -> {
+                                        onCt2PreferredModeChanged("opus_mt")
+                                        onTranslatorBackendChanged(DesktopTranslatorBackend.CTRANSLATE2)
+                                    }
+                                    DesktopGuideEngineId.M2M100_CT2 -> {
+                                        onCt2PreferredModeChanged("m2m100")
+                                        onTranslatorBackendChanged(DesktopTranslatorBackend.CTRANSLATE2)
+                                    }
+                                    DesktopGuideEngineId.MARIAN_ONNX -> onTranslatorBackendChanged(DesktopTranslatorBackend.MARIAN_MT)
+                                    DesktopGuideEngineId.NLLB_M2M_ONNX -> onTranslatorBackendChanged(DesktopTranslatorBackend.LOCAL_ONNX)
+                                    DesktopGuideEngineId.HY_MT3_GGUF -> {
+                                        val next = if (ggufVariant == EmbeddedGgufModelVariant.HY_MT3_1_8B_Q8_0) {
+                                            EmbeddedGgufModelVariant.HY_MT3_1_8B_Q8_0
+                                        } else {
+                                            EmbeddedGgufModelVariant.HY_MT3_1_8B_Q4_K_M
+                                        }
+                                        onSelectGgufVariant(next)
+                                    }
+                                    DesktopGuideEngineId.TRANSLATEGEMMA_GGUF -> onSelectGgufVariant(EmbeddedGgufModelVariant.TRANSLATEGEMMA_4B_Q4_K_M)
+                                    DesktopGuideEngineId.GOOGLE_DIRECT -> onTranslatorBackendChanged(DesktopTranslatorBackend.GOOGLE_DIRECT)
+                                    DesktopGuideEngineId.APPLE_OFFLINE -> onTranslatorBackendChanged(DesktopTranslatorBackend.APPLE_OFFLINE)
+                                    DesktopGuideEngineId.EXTERNAL_QWEN_LLM -> onTranslatorBackendChanged(DesktopTranslatorBackend.LOCAL_LLM)
+                                }
+                            }
+                        )
+
+                        // Non-overlapping action row for Test Translation + Guide toggle
                         FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            FilterChip(
-                                modifier = Modifier.align(Alignment.CenterVertically),
-                                selected = isOpusSelected,
-                                onClick = {
-                                    onCt2PreferredModeChanged("opus_mt")
-                                    onTranslatorBackendChanged(DesktopTranslatorBackend.CTRANSLATE2)
-                                },
-                                label = {
-                                    Text(
-                                        pickText(lang, "OPUS-MT / tc-big (預設極速 • CT2)", "OPUS-MT / tc-big (Default Fast • CT2)", "OPUS-MT (標準高速・CT2)", "OPUS-MT (기본 고속 • CT2)", "OPUS-MT / tc-big (默认极速 • CT2)"),
-                                        fontSize = 12.sp
-                                    )
-                                }
-                            )
-                            FilterChip(
-                                modifier = Modifier.align(Alignment.CenterVertically),
-                                selected = isM2mCt2Selected,
-                                onClick = {
-                                    onCt2PreferredModeChanged("m2m100")
-                                    onTranslatorBackendChanged(DesktopTranslatorBackend.CTRANSLATE2)
-                                },
-                                label = {
-                                    Text(
-                                        pickText(lang, "M2M100-418M (15 語單包 • CT2)", "M2M100-418M (15-Lang • CT2)", "M2M100-418M (15言語・CT2)", "M2M100-418M (15개 언어 • CT2)", "M2M100-418M (15 语单包 • CT2)"),
-                                        fontSize = 12.sp
-                                    )
-                                }
-                            )
-                            FilterChip(
-                                modifier = Modifier.align(Alignment.CenterVertically),
-                                selected = isMarianSelected,
-                                onClick = { onTranslatorBackendChanged(DesktopTranslatorBackend.MARIAN_MT) },
-                                label = {
-                                    Text("MarianMT (INT8 ONNX)", fontSize = 12.sp)
-                                }
-                            )
-                            FilterChip(
-                                modifier = Modifier.align(Alignment.CenterVertically),
-                                selected = isOnnxMtSelected,
-                                onClick = { onTranslatorBackendChanged(DesktopTranslatorBackend.LOCAL_ONNX) },
-                                label = {
-                                    Text("NLLB-200 / M2M100 (ONNX)", fontSize = 12.sp)
-                                }
-                            )
-                            FilterChip(
-                                modifier = Modifier.align(Alignment.CenterVertically),
-                                selected = isHyMt3Selected,
-                                onClick = {
-                                    val next = if (ggufVariant == EmbeddedGgufModelVariant.HY_MT3_1_8B_Q8_0) {
-                                        EmbeddedGgufModelVariant.HY_MT3_1_8B_Q8_0
-                                    } else {
-                                        EmbeddedGgufModelVariant.HY_MT3_1_8B_Q4_K_M
-                                    }
-                                    onSelectGgufVariant(next)
-                                },
-                                label = {
-                                    Text("Hy-MT3 1.8B (GPU GGUF)", fontSize = 12.sp)
-                                }
-                            )
-                            FilterChip(
-                                modifier = Modifier.align(Alignment.CenterVertically),
-                                selected = isGemmaSelected,
-                                onClick = { onSelectGgufVariant(EmbeddedGgufModelVariant.TRANSLATEGEMMA_4B_Q4_K_M) },
-                                label = {
-                                    Text("TranslateGemma 4B (GPU GGUF)", fontSize = 12.sp)
-                                }
-                            )
-                            FilterChip(
-                                modifier = Modifier.align(Alignment.CenterVertically),
-                                selected = isGoogleSelected,
-                                onClick = { onTranslatorBackendChanged(DesktopTranslatorBackend.GOOGLE_DIRECT) },
-                                label = {
-                                    Text(
-                                        pickText(lang, "Google 線上直譯", "Google Direct", "Google 直訳", "Google 직역", "Google 在线直译"),
-                                        fontSize = 12.sp
-                                    )
-                                }
-                            )
-                            if (isMac) {
-                                FilterChip(
-                                    modifier = Modifier.align(Alignment.CenterVertically),
-                                    selected = isAppleSelected,
-                                    onClick = { onTranslatorBackendChanged(DesktopTranslatorBackend.APPLE_OFFLINE) },
-                                    label = {
-                                        Text(
-                                            pickText(lang, "Apple 離線翻譯", "Apple Offline", "Apple オフライン", "Apple 오프라인", "Apple 离线翻译"),
-                                            fontSize = 12.sp
-                                        )
-                                    }
+                            OutlinedButton(enabled = !isTestingTranslation, onClick = onTestTranslation) {
+                                Text(if (isTestingTranslation) strings.testingTranslation else strings.testTranslation, fontSize = 12.sp)
+                            }
+                            TextButton(onClick = { showTxGuide = !showTxGuide }) {
+                                Icon(Icons.Rounded.Info, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    if (showTxGuide) pickText(lang, "隱藏支援語言說明", "Hide Language Guide", "言語説明を閉じる", "언어 설명 닫기", "隐藏支持语言说明")
+                                    else pickText(lang, "檢視支援語言與說明", "Show Language Guide", "対応言語と説明", "지원 언어 및 설명", "查看支持语言与说明"),
+                                    fontSize = 12.sp
                                 )
                             }
                         }
 
-                        ModelGuideInfoCard(spec = DesktopModelGuideCatalog.engineGuide(activeGuideId, lang))
+                        if (translationTestStatus != null) {
+                            val isErr = translationTestStatus.startsWith("✗")
+                            Text(
+                                text = translationTestStatus,
+                                fontSize = 12.sp,
+                                color = if (isErr) MaterialTheme.colorScheme.error else Color(0xFF6EE7B7)
+                            )
+                        }
 
-                        HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+                        AnimatedVisibility(visible = showTxGuide) {
+                            ModelGuideInfoCard(spec = DesktopModelGuideCatalog.engineGuide(activeGuideId, lang))
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
                         when {
                             isOpusSelected -> {
@@ -2966,13 +3250,9 @@ private fun ModelsAndSettingsPane(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         Text(
-                                            text = if (ct2Snap.lastError != null) {
-                                                "⚠ ${ct2Snap.lastError}"
-                                            } else {
-                                                "● ${ct2Snap.loadedPack?.shortBadgeZh ?: "OPUS-MT CT2"} (0 MB VRAM)"
-                                            },
+                                            text = if (ct2Snap.lastError != null) "⚠ ${ct2Snap.lastError}" else "● ${ct2Snap.loadedPack?.shortBadgeZh ?: "OPUS-MT CT2"} (0 MB VRAM)",
                                             fontSize = 12.sp,
-                                            color = if (ct2Snap.lastError != null) Color(0xFFFDE68A) else Color(0xFF34D399),
+                                            color = if (ct2Snap.lastError != null) Color(0xFFFDE68A) else Color(0xFF6EE7B7),
                                             modifier = Modifier.weight(1f)
                                         )
                                         if (ct2Snap.isRunning) {
@@ -2982,68 +3262,57 @@ private fun ModelsAndSettingsPane(
                                 }
 
                                 val totalOpus = Ct2ModelPack.opusQuickPacks.size
-                                val installedOpusCount = Ct2ModelPack.opusQuickPacks.count { it in installedCt2Packs }
-                                val allOpusInstalled = installedOpusCount == totalOpus
+                                val allOpusInstalled = opusInstalled == totalOpus
                                 val opusBundleApproxBytes = remember { Ct2ModelPack.opusQuickPacks.sumOf { it.totalApproxBytes } }
 
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
-                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        FlowRow(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                                 Text(
                                                     pickText(
                                                         lang,
-                                                        "一鍵全裝全部 $totalOpus 組 OPUS-MT 語言包（強制全裝 • $installedOpusCount / $totalOpus 已安裝）",
-                                                        "One-Click Full Bundle: All $totalOpus OPUS-MT Packs ($installedOpusCount / $totalOpus installed)",
-                                                        "全 $totalOpus 件 OPUS-MT パック一括導入（$installedOpusCount / $totalOpus 導入済み）",
-                                                        "OPUS-MT 전체 $totalOpus 개 팩 일괄 설치 ($installedOpusCount / $totalOpus 설치됨)",
-                                                        "一键全装全部 $totalOpus 组 OPUS-MT 语言包（强制全装 • $installedOpusCount / $totalOpus 已安装）"
+                                                        "一鍵全裝全部 $totalOpus 組 OPUS-MT 語言包（$opusInstalled / $totalOpus 已安裝）",
+                                                        "One-Click Full Bundle: All $totalOpus OPUS-MT Packs ($opusInstalled / $totalOpus)",
+                                                        "全 $totalOpus 件 OPUS-MT 一括導入（$opusInstalled / $totalOpus）",
+                                                        "OPUS-MT 전체 $totalOpus 개 일괄 설치 ($opusInstalled / $totalOpus)",
+                                                        "一键全装全部 $totalOpus 组 OPUS-MT 语言包（$opusInstalled / $totalOpus 已安装）"
                                                     ),
                                                     fontSize = 12.5.sp,
-                                                    fontWeight = FontWeight.SemiBold
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer
                                                 )
                                                 Text(
                                                     pickText(
                                                         lang,
-                                                        "合計約 ${LatencyFormatter.formatBytes(opusBundleApproxBytes)} • 涵蓋中/英/日/韓/歐/越/阿主流雙語，2 槽 LRU 快取極速切換、0 MB 顯存",
-                                                        "Total ~${LatencyFormatter.formatBytes(opusBundleApproxBytes)} • Covers ZH/EN/JA/KO/EU/VI/AR pairs with 2-slot LRU cache & 0 MB VRAM",
-                                                        "合計約 ${LatencyFormatter.formatBytes(opusBundleApproxBytes)} • 主要語系を一括カバー（2スロットLRU・VRAM 0 MB）",
-                                                        "합계 약 ${LatencyFormatter.formatBytes(opusBundleApproxBytes)} • 주요 언어 일괄 지원 (2슬롯 LRU • 0 MB VRAM)",
-                                                        "合计约 ${LatencyFormatter.formatBytes(opusBundleApproxBytes)} • 覆盖中/英/日/韩/欧/越/阿主流双语，2 槽 LRU 极速切换"
+                                                        "合計約 ${LatencyFormatter.formatBytes(opusBundleApproxBytes)} • 中/英/日/韓/歐/越/阿主流雙語，2 槽 LRU 快取",
+                                                        "Total ~${LatencyFormatter.formatBytes(opusBundleApproxBytes)} • ZH/EN/JA/KO/EU/VI/AR pairs, 2-slot LRU cache",
+                                                        "合計約 ${LatencyFormatter.formatBytes(opusBundleApproxBytes)} • 主要語系を一括カバー",
+                                                        "합계 약 ${LatencyFormatter.formatBytes(opusBundleApproxBytes)} • 주요 언어 일괄 지원",
+                                                        "合计约 ${LatencyFormatter.formatBytes(opusBundleApproxBytes)} • 中/英/日/韩/欧/越/阿主流双语"
                                                     ),
                                                     fontSize = 11.sp,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
                                             }
                                             when {
-                                                ct2BatchDownload.isDownloading -> OutlinedButton(onClick = onCancelAllOpusDownloads) {
-                                                    Text(strings.cancel, fontSize = 11.5.sp)
-                                                }
-                                                !allOpusInstalled -> Button(onClick = onDownloadAllOpusPacks) {
-                                                    Text(
-                                                        pickText(lang, "一鍵全裝", "Install All", "一括導入", "일괄 설치", "一键全装"),
-                                                        fontSize = 11.5.sp
-                                                    )
-                                                }
-                                                else -> Text(
-                                                    pickText(lang, "✓ 全部已就緒", "✓ All Ready", "✓ 全件完了", "✓ 모두 준비됨", "✓ 全部已就绪"),
-                                                    fontSize = 11.5.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = Color(0xFF34D399)
-                                                )
+                                                ct2BatchDownload.isDownloading -> OutlinedButton(onClick = onCancelAllOpusDownloads) { Text(strings.cancel, fontSize = 11.5.sp) }
+                                                !allOpusInstalled -> Button(onClick = onDownloadAllOpusPacks) { Text(pickText(lang, "一鍵全裝", "Install All", "一括導入", "일괄 설치", "一键全装"), fontSize = 11.5.sp) }
+                                                else -> Text(pickText(lang, "✓ 全部已就緒", "✓ All Ready", "✓ 全件完了", "✓ 모두 준비됨", "✓ 全部已就绪"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF6EE7B7))
                                             }
-                                            if (installedOpusCount > 0 && !ct2BatchDownload.isDownloading) {
+                                            if (opusInstalled > 0 && !ct2BatchDownload.isDownloading) {
                                                 TextButton(onClick = onDeleteAllOpusPacks) {
-                                                    Text(
-                                                        pickText(lang, "移除全部", "Delete All", "全削除", "모두 삭제", "移除全部"),
-                                                        fontSize = 11.sp,
-                                                        color = MaterialTheme.colorScheme.error
-                                                    )
+                                                    Text(pickText(lang, "移除全部", "Delete All", "全削除", "모두 삭제", "移除全部"), fontSize = 11.5.sp, color = MaterialTheme.colorScheme.error)
                                                 }
                                             }
                                         }
@@ -3070,26 +3339,14 @@ private fun ModelsAndSettingsPane(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        pickText(
-                                            lang,
-                                            "檢視 $totalOpus 組語言包明細",
-                                            "Inspect $totalOpus Individual Packs",
-                                            "$totalOpus パックの詳細を表示",
-                                            "$totalOpus 개 팩 상세 보기",
-                                            "查看 $totalOpus 组语言包明细"
-                                        ),
+                                        pickText(lang, "檢視 $totalOpus 組語言包明細", "Inspect $totalOpus Individual Packs", "$totalOpus パックの詳細", "$totalOpus 개 팩 상세", "查看 $totalOpus 组语言包明细"),
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    Icon(
-                                        if (showOpusPacks) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
+                                    Icon(if (showOpusPacks) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                 }
-
                                 AnimatedVisibility(visible = showOpusPacks) {
                                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Ct2ModelPack.opusQuickPacks.forEach { pack ->
@@ -3104,21 +3361,9 @@ private fun ModelsAndSettingsPane(
                                         }
                                     }
                                 }
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
+                                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text(
-                                        if (customCt2ModelDir.isNotBlank()) customCt2ModelDir else pickText(
-                                            lang,
-                                            "免裝 Python • 原生 C++ cohere-ct2-worker v2.0.0（2 槽 LRU 快取）",
-                                            "Zero Python • Native C++ cohere-ct2-worker v2.0.0 (2-slot LRU cache)",
-                                            "Python 不要 • ネイティブ C++ cohere-ct2-worker v2.0.0",
-                                            "Python 불필요 • 네이티브 C++ cohere-ct2-worker v2.0.0",
-                                            "免装 Python • 原生 C++ cohere-ct2-worker v2.0.0（2 槽 LRU 缓存）"
-                                        ),
+                                        if (customCt2ModelDir.isNotBlank()) customCt2ModelDir else pickText(lang, "免裝 Python • 原生 C++ cohere-ct2-worker v2.0.0", "Zero Python • Native C++ cohere-ct2-worker v2.0.0", "Python 不要・ネイティブ C++ v2.0.0", "Python 불필요 • 네이티브 C++ v2.0.0", "免装 Python • 原生 C++ v2.0.0"),
                                         fontSize = 11.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
@@ -3126,34 +3371,21 @@ private fun ModelsAndSettingsPane(
                                         modifier = Modifier.weight(1f)
                                     )
                                     TextButton(onClick = onPickCustomCt2Dir) {
-                                        Text(
-                                            pickText(lang, "自訂 CT2 資料夾…", "Custom CT2 Folder…", "CT2 フォルダ指定…", "CT2 폴더 선택…", "自定义 CT2 文件夹…"),
-                                            fontSize = 11.5.sp
-                                        )
+                                        Text(pickText(lang, "自訂 CT2 資料夾…", "Custom CT2 Folder…", "CT2 フォルダ…", "CT2 폴더…", "自定义 CT2 文件夹…"), fontSize = 11.5.sp)
                                     }
                                 }
                             }
 
                             isM2mCt2Selected -> {
                                 if (ct2Snap.isRunning || ct2Snap.lastError != null) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
+                                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Text(
-                                            text = if (ct2Snap.lastError != null) {
-                                                "⚠ ${ct2Snap.lastError}"
-                                            } else {
-                                                "● ${ct2Snap.loadedPack?.shortBadgeZh ?: "M2M100 CT2"} (0 MB VRAM)"
-                                            },
+                                            text = if (ct2Snap.lastError != null) "⚠ ${ct2Snap.lastError}" else "● ${ct2Snap.loadedPack?.shortBadgeZh ?: "M2M100 CT2"} (0 MB VRAM)",
                                             fontSize = 12.sp,
-                                            color = if (ct2Snap.lastError != null) Color(0xFFFDE68A) else Color(0xFF34D399),
+                                            color = if (ct2Snap.lastError != null) Color(0xFFFDE68A) else Color(0xFF6EE7B7),
                                             modifier = Modifier.weight(1f)
                                         )
-                                        if (ct2Snap.isRunning) {
-                                            OutlinedButton(onClick = onUnloadCt2) { Text(strings.unload, fontSize = 11.sp) }
-                                        }
+                                        if (ct2Snap.isRunning) OutlinedButton(onClick = onUnloadCt2) { Text(strings.unload, fontSize = 11.sp) }
                                     }
                                 }
                                 Ct2PackRow(
@@ -3164,92 +3396,54 @@ private fun ModelsAndSettingsPane(
                                     onCancel = { onCancelCt2Download(Ct2ModelPack.M2M100_418M) },
                                     onDelete = { onDeleteCt2Pack(Ct2ModelPack.M2M100_418M) }
                                 )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
+                                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text(
-                                        if (customCt2ModelDir.isNotBlank()) customCt2ModelDir else pickText(
-                                            lang,
-                                            "單包支援 15 語直譯（無需英文樞紐）• 免裝 Python",
-                                            "15-language direct single pack (no English pivot) • Zero Python",
-                                            "15言語単一パック（英語ピボット不要）",
-                                            "15개 언어 단일 팩 (영어 피벗 불필요)",
-                                            "单包支持 15 语直译（无需英文枢纽）• 免装 Python"
-                                        ),
+                                        if (customCt2ModelDir.isNotBlank()) customCt2ModelDir else pickText(lang, "單包支援 15 語直譯 • 免裝 Python", "15-language direct single pack • Zero Python", "15言語単一パック", "15개 언어 단일 팩", "单包支持 15 语直译"),
                                         fontSize = 11.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
                                     )
                                     TextButton(onClick = onPickCustomCt2Dir) {
-                                        Text(
-                                            pickText(lang, "自訂 CT2 資料夾…", "Custom CT2 Folder…", "CT2 フォルダ指定…", "CT2 폴더 선택…", "自定义 CT2 文件夹…"),
-                                            fontSize = 11.5.sp
-                                        )
+                                        Text(pickText(lang, "自訂 CT2 資料夾…", "Custom CT2 Folder…", "CT2 フォルダ…", "CT2 폴더…", "自定义 CT2 文件夹…"), fontSize = 11.5.sp)
                                     }
                                 }
                             }
 
                             isMarianSelected -> {
                                 val totalMarian = MarianModelPack.entries.size
-                                val installedMarianCount = MarianModelPack.entries.count { it in installedMarianPacks }
-                                val allMarianInstalled = installedMarianCount == totalMarian
+                                val allMarianInstalled = marianInstalled == totalMarian
                                 val marianApproxBytes = remember { MarianModelPack.entries.sumOf { it.totalApproxBytes } }
 
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
-                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                                 Text(
-                                                    pickText(
-                                                        lang,
-                                                        "一鍵全裝全部 $totalMarian 組 MarianMT INT8 語言包（$installedMarianCount / $totalMarian 已安裝）",
-                                                        "One-Click Full Bundle: All $totalMarian MarianMT Packs ($installedMarianCount / $totalMarian installed)",
-                                                        "全 $totalMarian 件 MarianMT パック一括導入（$installedMarianCount / $totalMarian）",
-                                                        "MarianMT 전체 $totalMarian 개 팩 일괄 설치 ($installedMarianCount / $totalMarian)",
-                                                        "一键全装全部 $totalMarian 组 MarianMT INT8 语言包（$installedMarianCount / $totalMarian 已安装）"
-                                                    ),
+                                                    pickText(lang, "一鍵全裝全部 $totalMarian 組 MarianMT 語言包（$marianInstalled / $totalMarian）", "One-Click Bundle: All $totalMarian MarianMT Packs ($marianInstalled / $totalMarian)", "全 $totalMarian 件 MarianMT 一括導入", "MarianMT 전체 $totalMarian 개 일괄 설치", "一键全装全部 $totalMarian 组 MarianMT 语言包"),
                                                     fontSize = 12.5.sp,
-                                                    fontWeight = FontWeight.SemiBold
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer
                                                 )
                                                 Text(
-                                                    pickText(
-                                                        lang,
-                                                        "合計約 ${LatencyFormatter.formatBytes(marianApproxBytes)} • 6 層輕量 INT8 ONNX，相容性極佳、0 MB 顯存",
-                                                        "Total ~${LatencyFormatter.formatBytes(marianApproxBytes)} • Lightweight 6-layer INT8 ONNX, 0 MB VRAM",
-                                                        "合計約 ${LatencyFormatter.formatBytes(marianApproxBytes)} • 軽量 6 層 INT8 ONNX",
-                                                        "합계 약 ${LatencyFormatter.formatBytes(marianApproxBytes)} • 경량 6계층 INT8 ONNX",
-                                                        "合计约 ${LatencyFormatter.formatBytes(marianApproxBytes)} • 轻量 6 层 INT8 ONNX，0 MB 显存"
-                                                    ),
+                                                    pickText(lang, "合計約 ${LatencyFormatter.formatBytes(marianApproxBytes)} • 輕量 6 層 INT8 ONNX、0 MB 顯存", "Total ~${LatencyFormatter.formatBytes(marianApproxBytes)} • 6-layer INT8 ONNX", "合計約 ${LatencyFormatter.formatBytes(marianApproxBytes)}", "합계 약 ${LatencyFormatter.formatBytes(marianApproxBytes)}", "合计约 ${LatencyFormatter.formatBytes(marianApproxBytes)}"),
                                                     fontSize = 11.sp,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
                                             }
                                             when {
-                                                marianBatchDownload.isDownloading -> OutlinedButton(onClick = onCancelAllMarianDownloads) {
-                                                    Text(strings.cancel, fontSize = 11.5.sp)
-                                                }
-                                                !allMarianInstalled -> Button(onClick = onDownloadAllMarianPacks) {
-                                                    Text(pickText(lang, "一鍵全裝", "Install All", "一括導入", "일괄 설치", "一键全装"), fontSize = 11.5.sp)
-                                                }
-                                                else -> Text(
-                                                    pickText(lang, "✓ 全部已就緒", "✓ All Ready", "✓ 全件完了", "✓ 모두 준비됨", "✓ 全部已就绪"),
-                                                    fontSize = 11.5.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = Color(0xFF34D399)
-                                                )
+                                                marianBatchDownload.isDownloading -> OutlinedButton(onClick = onCancelAllMarianDownloads) { Text(strings.cancel, fontSize = 11.5.sp) }
+                                                !allMarianInstalled -> Button(onClick = onDownloadAllMarianPacks) { Text(pickText(lang, "一鍵全裝", "Install All", "一括導入", "일괄 설치", "一键全装"), fontSize = 11.5.sp) }
+                                                else -> Text(pickText(lang, "✓ 全部已就緒", "✓ All Ready", "✓ 全件完了", "✓ 모두 준비됨", "✓ 全部已就绪"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF6EE7B7))
                                             }
-                                            if (installedMarianCount > 0 && !marianBatchDownload.isDownloading) {
+                                            if (marianInstalled > 0 && !marianBatchDownload.isDownloading) {
                                                 TextButton(onClick = onDeleteAllMarianPacks) {
-                                                    Text(pickText(lang, "移除全部", "Delete All", "全削除", "모두 삭제", "移除全部"), fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
+                                                    Text(pickText(lang, "移除全部", "Delete All", "全削除", "모두 삭제", "移除全部"), fontSize = 11.5.sp, color = MaterialTheme.colorScheme.error)
                                                 }
                                             }
                                         }
@@ -3268,41 +3462,36 @@ private fun ModelsAndSettingsPane(
                                 }
 
                                 Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable { showMarianPacks = !showMarianPacks }
-                                        .padding(vertical = 4.dp, horizontal = 2.dp),
+                                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { showMarianPacks = !showMarianPacks }.padding(vertical = 4.dp, horizontal = 2.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        pickText(lang, "檢視 $totalMarian 組 MarianMT 語言包明細", "Inspect $totalMarian MarianMT Packs", "$totalMarian パックの詳細", "$totalMarian 개 팩 상세 보기", "查看 $totalMarian 组 MarianMT 语言包明细"),
+                                        pickText(lang, "檢視 $totalMarian 組 MarianMT 語言包明細", "Inspect $totalMarian MarianMT Packs", "$totalMarian パックの詳細", "$totalMarian 개 팩 상세", "查看 $totalMarian 组语言包明细"),
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    Icon(
-                                        if (showMarianPacks) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
+                                    Icon(if (showMarianPacks) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                 }
-
                                 AnimatedVisibility(visible = showMarianPacks) {
                                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         MarianModelPack.entries.forEach { pack ->
                                             val installed = pack in installedMarianPacks
                                             val dp = marianDownloads[pack]
-                                            Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)) {
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                contentColor = MaterialTheme.colorScheme.onSurface
+                                            ) {
                                                 Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                                        Column(Modifier.weight(1f)) {
-                                                            Text(pack.displayName(lang), fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
+                                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                        Column(Modifier.fillMaxWidth(0.7f)) {
+                                                            Text(pack.displayName(lang), fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurface)
                                                             Text(
                                                                 if (installed) "${pack.subtitle(lang)} • ${strings.marianInstalledReady}" else pack.subtitle(lang),
                                                                 fontSize = 11.sp,
-                                                                color = if (installed) Color(0xFF34D399) else MaterialTheme.colorScheme.onSurfaceVariant
+                                                                color = if (installed) Color(0xFF6EE7B7) else MaterialTheme.colorScheme.onSurfaceVariant
                                                             )
                                                         }
                                                         when {
@@ -3324,43 +3513,34 @@ private fun ModelsAndSettingsPane(
                             }
 
                             isOnnxMtSelected -> {
-                                if (mtLoadError != null) {
-                                    Text("⚠ $mtLoadError", fontSize = 11.5.sp, color = Color(0xFFFDE68A))
-                                }
+                                if (mtLoadError != null) Text("⚠ $mtLoadError", fontSize = 11.5.sp, color = Color(0xFFFDE68A))
                                 LocalTranslationModelVariant.entries.forEach { variant ->
-                                    val downloaded = remember(mtModelRevision, customMtModelDir, variant) {
-                                        variant.isDownloaded(customDirOverride = customMtModelDir)
-                                    }
+                                    val downloaded = remember(mtModelRevision, customMtModelDir, variant) { variant.isDownloaded(customDirOverride = customMtModelDir) }
                                     val dp = mtDownloads[variant]
                                     val isLoaded = mtActive == variant
-                                    Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)) {
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        contentColor = MaterialTheme.colorScheme.onSurface
+                                    ) {
                                         Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                Column(Modifier.weight(1f)) {
-                                                    Text(variant.displayName(lang), fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
-                                                    Text(
-                                                        if (isLoaded) "${variant.subtitle(lang)} • $mtProviderLabel" else variant.subtitle(lang),
-                                                        fontSize = 11.sp,
-                                                        color = if (isLoaded) Color(0xFF34D399) else MaterialTheme.colorScheme.onSurfaceVariant
-                                                    )
-                                                }
+                                            Text(variant.displayName(lang), fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurface)
+                                            Text(
+                                                if (isLoaded) "${variant.subtitle(lang)} • $mtProviderLabel" else variant.subtitle(lang),
+                                                fontSize = 11.sp,
+                                                color = if (isLoaded) Color(0xFF6EE7B7) else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                                 if (!variant.isBuiltInDownload) {
                                                     OutlinedButton(onClick = onPickCustomMtModelDir) { Text(strings.chooseFolder, fontSize = 11.sp) }
                                                 } else if (!downloaded && dp?.isDownloading != true) {
                                                     Button(onClick = { onDownloadMtModel(variant) }) { Text("${strings.download} (${LatencyFormatter.formatBytes(variant.totalApproxBytes)})", fontSize = 11.sp) }
                                                 }
-                                                if (dp?.isDownloading == true) {
-                                                    OutlinedButton(onClick = { onCancelMtDownload(variant) }) { Text(strings.cancel, fontSize = 11.sp) }
-                                                }
+                                                if (dp?.isDownloading == true) OutlinedButton(onClick = { onCancelMtDownload(variant) }) { Text(strings.cancel, fontSize = 11.sp) }
                                                 if (downloaded) {
-                                                    if (isLoaded) {
-                                                        OutlinedButton(onClick = onUnloadMtModel) { Text(strings.unload, fontSize = 11.sp) }
-                                                    } else {
-                                                        Button(enabled = !isLoadingMt, onClick = { onLoadMtModel(variant) }) { Text(if (isLoadingMt) strings.loading else strings.load, fontSize = 11.sp) }
-                                                    }
-                                                    if (variant.isBuiltInDownload) {
-                                                        TextButton(onClick = { onDeleteMtModel(variant) }) { Text(strings.delete, fontSize = 11.sp, color = MaterialTheme.colorScheme.error) }
-                                                    }
+                                                    if (isLoaded) OutlinedButton(onClick = onUnloadMtModel) { Text(strings.unload, fontSize = 11.sp) }
+                                                    else Button(enabled = !isLoadingMt, onClick = { onLoadMtModel(variant) }) { Text(if (isLoadingMt) strings.loading else strings.load, fontSize = 11.sp) }
+                                                    if (variant.isBuiltInDownload) TextButton(onClick = { onDeleteMtModel(variant) }) { Text(strings.delete, fontSize = 11.sp, color = MaterialTheme.colorScheme.error) }
                                                 }
                                             }
                                             if (dp?.isDownloading == true) {
@@ -3380,20 +3560,9 @@ private fun ModelsAndSettingsPane(
                                         ggufSnap.isStarting -> pickText(lang, "正在啟動內建引擎（llama-server）…", "Starting built-in engine (llama-server)…", "内蔵エンジン起動中…", "내장 엔진 시작 중…", "正在启动内置引擎…")
                                         else -> "● ${ggufSnap.activeBackendLabel}"
                                     }
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Text(
-                                            statusText,
-                                            fontSize = 12.sp,
-                                            color = if (ggufSnap.lastError != null) Color(0xFFFDE68A) else Color(0xFF34D399),
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        if (ggufSnap.isRunning) {
-                                            OutlinedButton(onClick = onUnloadGguf) { Text(strings.unload, fontSize = 11.sp) }
-                                        }
+                                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(statusText, fontSize = 12.sp, color = if (ggufSnap.lastError != null) Color(0xFFFDE68A) else Color(0xFF6EE7B7), modifier = Modifier.weight(1f))
+                                        if (ggufSnap.isRunning) OutlinedButton(onClick = onUnloadGguf) { Text(strings.unload, fontSize = 11.sp) }
                                     }
                                 }
                                 EmbeddedGgufModelVariant.hyMt3BuiltIn.forEach { variant ->
@@ -3411,17 +3580,10 @@ private fun ModelsAndSettingsPane(
                                         onUnload = onUnloadGguf
                                     )
                                 }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
+                                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text(
-                                        if (ggufVariant == EmbeddedGgufModelVariant.CUSTOM_GGUF && customGgufPath.isNotBlank()) {
-                                            customGgufPath
-                                        } else {
-                                            pickText(lang, "免裝 Ollama • 自動使用 Vulkan / Metal GPU", "No Ollama required • Auto Vulkan / Metal GPU", "Ollama 不要 • Vulkan / Metal 自動", "Ollama 불필요 • Vulkan / Metal 자동", "免装 Ollama • 自动使用 Vulkan / Metal GPU")
-                                        },
+                                        if (ggufVariant == EmbeddedGgufModelVariant.CUSTOM_GGUF && customGgufPath.isNotBlank()) customGgufPath
+                                        else pickText(lang, "免裝 Ollama • 自動使用 Vulkan / Metal GPU", "No Ollama required • Auto Vulkan / Metal GPU", "Ollama 不要・Vulkan / Metal 自動", "Ollama 불필요 • Vulkan / Metal 자동", "免装 Ollama • 自动使用 Vulkan / Metal GPU"),
                                         fontSize = 11.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
@@ -3429,10 +3591,7 @@ private fun ModelsAndSettingsPane(
                                         modifier = Modifier.weight(1f)
                                     )
                                     TextButton(onClick = onPickCustomGgufFile) {
-                                        Text(
-                                            pickText(lang, "匯入本機 .gguf…", "Import .gguf…", ".gguf 読込…", ".gguf 불러오기…", "导入本地 .gguf…"),
-                                            fontSize = 11.5.sp
-                                        )
+                                        Text(pickText(lang, "匯入本機 .gguf…", "Import .gguf…", ".gguf 読込…", ".gguf 불러오기…", "导入本地 .gguf…"), fontSize = 11.5.sp)
                                     }
                                 }
                             }
@@ -3444,20 +3603,9 @@ private fun ModelsAndSettingsPane(
                                         ggufSnap.isStarting -> pickText(lang, "正在啟動內建引擎（llama-server）…", "Starting built-in engine (llama-server)…", "内蔵エンジン起動中…", "내장 엔진 시작 중…", "正在启动内置引擎…")
                                         else -> "● ${ggufSnap.activeBackendLabel}"
                                     }
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Text(
-                                            statusText,
-                                            fontSize = 12.sp,
-                                            color = if (ggufSnap.lastError != null) Color(0xFFFDE68A) else Color(0xFF34D399),
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        if (ggufSnap.isRunning) {
-                                            OutlinedButton(onClick = onUnloadGguf) { Text(strings.unload, fontSize = 11.sp) }
-                                        }
+                                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(statusText, fontSize = 12.sp, color = if (ggufSnap.lastError != null) Color(0xFFFDE68A) else Color(0xFF6EE7B7), modifier = Modifier.weight(1f))
+                                        if (ggufSnap.isRunning) OutlinedButton(onClick = onUnloadGguf) { Text(strings.unload, fontSize = 11.sp) }
                                     }
                                 }
                                 val gemma = EmbeddedGgufModelVariant.TRANSLATEGEMMA_4B_Q4_K_M
@@ -3474,44 +3622,25 @@ private fun ModelsAndSettingsPane(
                                     onDelete = { onDeleteGguf(gemma) },
                                     onUnload = onUnloadGguf
                                 )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
+                                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text(
-                                        if (ggufVariant == EmbeddedGgufModelVariant.CUSTOM_GGUF && customGgufPath.isNotBlank()) {
-                                            customGgufPath
-                                        } else {
-                                            pickText(lang, "採用原生 Gemma 3 翻譯模板 • 適合 6–10 GB+ 顯存 GPU", "Uses native Gemma 3 translation prompt • Best on 6–10 GB+ VRAM GPUs", "Gemma 3 翻訳テンプレート使用 • VRAM 6–10 GB 以上推奨", "네이티브 Gemma 3 번역 템플릿 • 6–10 GB+ VRAM GPU 권장", "采用原生 Gemma 3 翻译模板 • 适合 6–10 GB+ 显存 GPU")
-                                        },
+                                        if (ggufVariant == EmbeddedGgufModelVariant.CUSTOM_GGUF && customGgufPath.isNotBlank()) customGgufPath
+                                        else pickText(lang, "原生 Gemma 3 翻譯模板 • 適合 6–10 GB+ VRAM GPU", "Native Gemma 3 prompt • Best on 6–10 GB+ VRAM", "Gemma 3 テンプレート・VRAM 6–10 GB+ 推奨", "Gemma 3 템플릿 • 6–10 GB+ VRAM 권장", "原生 Gemma 3 翻译模板"),
                                         fontSize = 11.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
                                     )
                                     TextButton(onClick = onPickCustomGgufFile) {
-                                        Text(
-                                            pickText(lang, "匯入本機 .gguf…", "Import .gguf…", ".gguf 読込…", ".gguf 불러오기…", "导入本地 .gguf…"),
-                                            fontSize = 11.5.sp
-                                        )
+                                        Text(pickText(lang, "匯入本機 .gguf…", "Import .gguf…", ".gguf 読込…", ".gguf 불러오기…", "导入本地 .gguf…"), fontSize = 11.5.sp)
                                     }
                                 }
                             }
 
                             isGoogleSelected -> {
                                 Text(
-                                    pickText(
-                                        lang,
-                                        "● 0 MB 記憶體／顯存佔用，透過 Google 線上直譯快速輸出；斷線或受限時將自動回退至已下載的離線引擎。",
-                                        "● 0 MB RAM/VRAM footprint using Google Direct online; automatically falls back to downloaded offline engines if unavailable.",
-                                        "● RAM/VRAM 消費 0 MB。障害時は導入済みのオフラインエンジンへ自動フォールバックします。",
-                                        "● RAM/VRAM 0 MB 사용. 네트워크 오류 시 설치된 오프라인 엔진으로 자동 전환됩니다.",
-                                        "● 0 MB 内存/显存占用，使用 Google 在线直译；断线或受限时自动回退至已下载的离线引擎。"
-                                    ),
+                                    pickText(lang, "● 0 MB 記憶體／顯存佔用，透過 Google 線上直譯快速輸出；斷線時自動回退至已下載的離線引擎。", "● 0 MB RAM/VRAM footprint using Google Direct online; falls back to downloaded offline engines if unavailable.", "● RAM/VRAM 消費 0 MB。障害時はオフラインエンジンへ自動切替。", "● RAM/VRAM 0 MB 사용. 오류 시 오프라인 엔진으로 자동 전환.", "● 0 MB 内存占用，使用 Google 在线直译；断线自动回退离线引擎。"),
                                     fontSize = 12.sp,
-                                    color = Color(0xFF34D399)
+                                    color = Color(0xFF6EE7B7)
                                 )
                             }
 
@@ -3520,253 +3649,228 @@ private fun ModelsAndSettingsPane(
                             }
 
                             isExternalBackend -> {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text(
-                                        pickText(
-                                            lang,
-                                            "目前使用外部引擎：${translatorBackend.displayName(lang)}",
-                                            "Currently using external engine: ${translatorBackend.displayName(lang)}",
-                                            "外部エンジン使用中：${translatorBackend.displayName(lang)}",
-                                            "외부 엔진 사용 중: ${translatorBackend.displayName(lang)}",
-                                            "当前使用外部引擎：${translatorBackend.displayName(lang)}"
-                                        ),
-                                        fontSize = 12.sp,
-                                        color = Color(0xFFFDE68A),
-                                        modifier = Modifier.weight(1f)
+                                        pickText(lang, "目前使用外部引擎：${translatorBackend.displayName(lang)}", "Using external engine: ${translatorBackend.displayName(lang)}", "外部エンジン使用中：${translatorBackend.displayName(lang)}", "외부 엔진 사용 중: ${translatorBackend.displayName(lang)}", "当前使用外部引擎：${translatorBackend.displayName(lang)}"),
+                                        fontSize = 12.sp
                                     )
-                                    OutlinedButton(onClick = { selectedSubTab = SettingsSubTab.ADVANCED }) {
-                                        Text(
-                                            pickText(lang, "前往③進階與外接", "Open ③ Advanced", "③詳細設定へ", "③고급 설정 열기", "前往③进阶与外接"),
-                                            fontSize = 11.5.sp
-                                        )
+                                    OutlinedButton(onClick = { selectedSubTab = SettingsSubTab.STEP4_ADVANCED }) {
+                                        Text(pickText(lang, "前往 4 進階與外接", "Open 4 Advanced", "4 詳細設定へ", "4 고급 설정 열기", "前往 4 进阶与外接"), fontSize = 11.5.sp)
                                     }
                                 }
                             }
                         }
                     }
 
-                    // 2b. Built-in On-Device Translation Benchmark & Recommendation Card
-                    BenchmarkPanelCard(
-                        report = benchmarkReport,
-                        isRunning = isBenchmarkRunning,
-                        onRunBenchmark = onRunBenchmark,
-                        onApplyRecommendation = onApplyBenchmarkRecommendation
-                    )
-
-                    // 3. Compact Unified Speech Recognition (ASR) Card
-                    SectionCard(strings.sectionSpeechModels) {
-                        if (engineLoadError != null) {
-                            Text("⚠ $engineLoadError", fontSize = 12.sp, color = Color(0xFFFDE68A))
-                        }
-
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            DesktopModelVariant.entries.forEach { variant ->
-                                val downloaded = remember(modelRevision, customModelDir, variant) {
-                                    variant.isDownloaded(customDirOverride = customModelDir)
+                    // Collapsible Benchmark Card (always bright & crisp contrast)
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable { showBenchmark = !showBenchmark },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(Icons.Rounded.Speed, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                Text(
+                                    pickText(lang, "本機翻譯效能實測（Benchmark）與推薦指引", "On-Device Translation Benchmark & Recommendation", "ローカル翻訳ベンチマーク・推奨ガイド", "로컬 번역 벤치마크 및 추천 가이드", "本机翻译效能实测（Benchmark）与推荐指引"),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Button(enabled = !isBenchmarkRunning, onClick = {
+                                    showBenchmark = true
+                                    onRunBenchmark()
+                                }) {
+                                    if (isBenchmarkRunning) {
+                                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(pickText(lang, "實測中…", "Testing…", "計測中…", "측정 중…", "实测中…"), fontSize = 11.5.sp)
+                                    } else {
+                                        Text(pickText(lang, "執行效能實測", "Run Benchmark", "ベンチマーク実行", "벤치마크 실행", "执行效能实测"), fontSize = 11.5.sp)
+                                    }
                                 }
-                                val isLoaded = engineActive == variant
-                                val shortName = when (variant) {
-                                    DesktopModelVariant.COHERE_2_NANO_INT8 -> "Nano INT8"
-                                    DesktopModelVariant.COHERE_2_NANO_FP32 -> "Nano FP32 GPU"
-                                    DesktopModelVariant.COHERE_2_FULL_INT8 -> "Full INT8"
-                                    DesktopModelVariant.CUSTOM_LOCAL -> pickText(lang, "自訂資料夾", "Custom Folder", "カスタム", "사용자 지정", "自定义文件夹")
-                                }
-                                val badge = when {
-                                    isLoaded -> "● $shortName"
-                                    downloaded -> "✓ $shortName"
-                                    else -> shortName
-                                }
-                                FilterChip(
-                                    selected = inspectedAsrVariant == variant,
-                                    onClick = { inspectedAsrVariant = variant },
-                                    label = { Text(badge, fontSize = 12.sp) }
+                                Icon(if (showBenchmark) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            AnimatedVisibility(visible = showBenchmark) {
+                                BenchmarkPanelCard(
+                                    report = benchmarkReport,
+                                    isRunning = isBenchmarkRunning,
+                                    onRunBenchmark = onRunBenchmark,
+                                    onApplyRecommendation = onApplyBenchmarkRecommendation,
+                                    embeddedInCard = true
                                 )
                             }
                         }
+                    }
 
-                        val variant = inspectedAsrVariant
-                        val downloaded = remember(modelRevision, customModelDir, variant) {
-                            variant.isDownloaded(customDirOverride = customModelDir)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        OutlinedButton(onClick = { selectedSubTab = SettingsSubTab.STEP1_COHERE_ASR }) {
+                            Text(pickText(lang, "← 上一步：1 語音", "← Back: 1 Speech", "← 戻る：1 音声", "← 이전: 1 음성", "← 上一步：1 语音"), fontSize = 12.5.sp)
                         }
-                        val dp = downloads[variant]
-                        val isLoaded = engineActive == variant
-
-                        ModelGuideInfoCard(spec = DesktopModelGuideCatalog.asrGuide(variant, lang))
-
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.fillMaxWidth().padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(variant.displayName(lang), fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
-                                        Text(
-                                            if (isLoaded) "${variant.subtitle(lang)} • ${strings.inUse}: $engineProviderLabel" else variant.subtitle(lang),
-                                            fontSize = 11.5.sp,
-                                            color = if (isLoaded) Color(0xFF34D399) else MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        if (!variant.isBuiltInDownload && customModelDir.isNotBlank()) {
-                                            Text(customModelDir, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
-                                        }
-                                    }
-                                    if (!variant.isBuiltInDownload) {
-                                        OutlinedButton(onClick = onPickCustomModelDir) { Text(strings.chooseFolder, fontSize = 12.sp) }
-                                    } else if (!downloaded && dp?.isDownloading != true) {
-                                        Button(onClick = { onDownloadModel(variant) }) {
-                                            Text("${strings.download} (${LatencyFormatter.formatBytes(variant.totalApproxBytes)})", fontSize = 12.sp)
-                                        }
-                                    }
-                                    if (dp?.isDownloading == true) {
-                                        OutlinedButton(onClick = { onCancelDownload(variant) }) { Text(strings.cancel, fontSize = 12.sp) }
-                                    }
-                                    if (downloaded) {
-                                        if (isLoaded) {
-                                            OutlinedButton(onClick = onUnloadModel) { Text(strings.unload, fontSize = 12.sp) }
-                                        } else {
-                                            Button(enabled = !isLoadingEngine, onClick = { onLoadModel(variant) }) {
-                                                Text(if (isLoadingEngine) strings.loading else strings.load, fontSize = 12.sp)
-                                            }
-                                        }
-                                        if (variant.isBuiltInDownload) {
-                                            TextButton(onClick = { onDeleteModel(variant) }) {
-                                                Text(strings.delete, fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
-                                            }
-                                        }
-                                    }
-                                }
-                                if (dp?.isDownloading == true) {
-                                    LinearProgressIndicator(progress = { dp.progressFraction }, modifier = Modifier.fillMaxWidth())
-                                    Text(
-                                        "${dp.currentFileName} • ${(dp.progressFraction * 100).roundToInt()}% • ${LatencyFormatter.formatBytes(dp.speedBytesPerSec)}/s",
-                                        fontSize = 11.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                } else if (dp?.error != null) {
-                                    Text(dp.error, fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
-                                }
-                            }
+                        Button(onClick = { selectedSubTab = SettingsSubTab.STEP3_SUBTITLE_VAD }) {
+                            Text(pickText(lang, "下一步：3 字幕與自動 VAD →", "Next: 3 Subtitles & Auto-VAD →", "次へ：3 字幕と自動 VAD →", "다음: 3 자막 및 자동 VAD →", "下一步：3 字幕与自动 VAD →"), fontSize = 12.5.sp)
                         }
                     }
                 }
 
-                SettingsSubTab.AUDIO_OVERLAY -> {
-                    // Overlay preferences
+                // ─────────────────────────────────────────────────────────────
+                // STEP 3: SUBTITLES & ADAPTIVE AUTO-VAD (THIRD!)
+                // ─────────────────────────────────────────────────────────────
+                SettingsSubTab.STEP3_SUBTITLE_VAD -> {
                     SectionCard(strings.overlaySectionTitle(overlayFontSizeSp.roundToInt())) {
                         SettingSwitch(strings.overlayShowOriginalTitle, overlayShowOriginal, onOverlayShowOriginalChanged)
                         SettingSwitch(strings.overlayClickThroughTitle, overlayClickThrough, onOverlayClickThroughChanged)
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+
+                        // Multi-line subtitle history selector
+                        Text(
+                            pickText(lang, "懸浮字幕顯示句數（含平滑換句動畫）", "Floating Caption History Lines (Animated Slide)", "字幕表示行数（スライド切替アニメ）", "자막 표시 줄 수 (슬라이드 전환 애니메이션)", "悬浮字幕显示句数（含平滑换句动画）"),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text(strings.overlayWidthLabel, fontSize = 13.sp)
-                            FilterChip(
-                                selected = overlayWidthPreset == "compact",
-                                onClick = { onOverlayWidthPresetChanged("compact") },
-                                label = { Text(strings.overlayWidthCompact, fontSize = 12.sp) }
-                            )
-                            FilterChip(
-                                selected = overlayWidthPreset == "wide",
-                                onClick = { onOverlayWidthPresetChanged("wide") },
-                                label = { Text(strings.overlayWidthWide, fontSize = 12.sp) }
-                            )
-                            FilterChip(
-                                selected = overlayWidthPreset == "ultra_wide",
-                                onClick = { onOverlayWidthPresetChanged("ultra_wide") },
-                                label = { Text(strings.overlayWidthUltraWide, fontSize = 12.sp) }
-                            )
-                            Spacer(Modifier.weight(1f))
+                            listOf(
+                                0 to pickText(lang, "1 句（僅當前）", "1 Line (Current)", "1行（現在のみ）", "1줄 (현재만)", "1 句（仅当前）"),
+                                1 to pickText(lang, "2 句（含上一句 • 推薦）", "2 Lines (+ Prev • Default)", "2行（1つ前を表示・推奨）", "2줄 (이전 문장 • 권장)", "2 句（含上一句 • 推荐）"),
+                                2 to pickText(lang, "3 句（含上兩句）", "3 Lines (+ Prev 2)", "3行（2つ前まで表示）", "3줄 (이전 2문장)", "3 句（含上两句）")
+                            ).forEach { (lines, label) ->
+                                FilterChip(
+                                    selected = overlayHistoryLines == lines,
+                                    onClick = { onOverlayHistoryLinesChanged(lines) },
+                                    label = { Text(label, fontSize = 12.sp) }
+                                )
+                            }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Text(strings.overlayWidthLabel, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            FilterChip(selected = overlayWidthPreset == "compact", onClick = { onOverlayWidthPresetChanged("compact") }, label = { Text(strings.overlayWidthCompact, fontSize = 12.sp) })
+                            FilterChip(selected = overlayWidthPreset == "wide", onClick = { onOverlayWidthPresetChanged("wide") }, label = { Text(strings.overlayWidthWide, fontSize = 12.sp) })
+                            FilterChip(selected = overlayWidthPreset == "ultra_wide", onClick = { onOverlayWidthPresetChanged("ultra_wide") }, label = { Text(strings.overlayWidthUltraWide, fontSize = 12.sp) })
                             OutlinedButton(onClick = onResetOverlayPosition) {
                                 Text(strings.overlayResetPosition, fontSize = 12.sp)
                             }
                         }
                     }
 
-                    // VAD & Transcript Style
-                    SectionCard(strings.sectionVadDesktop) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text(strings.transcriptStyleLabel, fontSize = 13.sp)
+                    // Optimized Adaptive Auto-VAD Card
+                    SectionCard(
+                        pickText(lang, "智慧自動 VAD 與語音切句", "Adaptive Auto-VAD & Speech Chunking", "スマート自動 VAD と音声区切り", "스마트 자동 VAD 및 음성 분할", "智能自动 VAD 与语音切句")
+                    ) {
+                        SettingSwitch(
+                            label = pickText(
+                                lang,
+                                "自動智慧 VAD（推薦：即時追蹤背景噪音／BGM 與語速，自動調整切句時機）",
+                                "Adaptive Auto-VAD (Recommended: tracks ambient/BGM noise & speaking pace live)",
+                                "自動スマート VAD（推奨：BGM・雑音と話速をリアルタイム自動適応）",
+                                "자동 스마트 VAD (권장: 배경음/BGM 및 말 속도에 실시간 자동 적응)",
+                                "自动智能 VAD（推荐：实时追踪背景噪音/BGM 与语速，自动调整切句时机）"
+                            ),
+                            checked = autoVadEnabled,
+                            onCheckedChange = onAutoVadEnabledChanged
+                        )
+
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (autoVadEnabled) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = if (autoVadEnabled) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = when {
+                                    isLiveRunning && liveAutoVadStatus.isNotBlank() -> "● $liveAutoVadStatus"
+                                    autoVadEnabled -> pickText(
+                                        lang,
+                                        "● 待機中：開始辨識後將自動偵測環境噪音／BGM 並動態調整靈敏度與切句速度（含 3 幀平滑谷值防斷詞）。",
+                                        "● Standby: Once capture starts, Auto-VAD adapts threshold & split cadence live (with 3-frame smoothed valley cuts).",
+                                        "● 待機中：開始後に雑音・話速を自動検知して閾値と分割速度を調整します。",
+                                        "● 대기 중: 시작 후 배경음/말 속도를 감지하여 임계값과 분할 속도를 자동 조절합니다.",
+                                        "● 待机中：开始识别后将自动检测背景噪音/BGM 并动态调整灵敏度与切句速度。"
+                                    )
+                                    else -> pickText(lang, "目前為手動 VAD 模式（可於下方微調滑桿）", "Manual VAD mode active (adjust sliders below)", "手動 VAD モード", "수동 VAD 모드", "当前为手动 VAD 模式")
+                                },
+                                fontSize = 11.5.sp,
+                                color = if (autoVadEnabled) Color(0xFF99F6E4) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(strings.transcriptStyleLabel, fontSize = 13.sp, modifier = Modifier.align(Alignment.CenterVertically))
                             DropdownSelector(
                                 label = transcriptMode.displayName(lang),
                                 items = TranscriptMode.entries.map { it.displayName(lang) to it },
                                 onSelected = onTranscriptModeChanged
                             )
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = {
-                                onVadHangoverChanged(240); onVadHardSplitChanged(3_000); onLiveInterimChanged(true)
-                            }) { Text(strings.presetUltraFast) }
-                            OutlinedButton(onClick = {
-                                onVadHangoverChanged(300); onVadHardSplitChanged(3_800); onLiveInterimChanged(true)
-                            }) { Text(strings.presetBalanced) }
-                            OutlinedButton(onClick = {
-                                onVadHangoverChanged(450); onVadHardSplitChanged(5_200); onLiveInterimChanged(false)
-                            }) { Text(strings.presetStable) }
-                        }
                         SettingSwitch(strings.liveInterimTitle, liveInterim, onLiveInterimChanged)
 
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { showAdvancedVad = !showAdvancedVad }
-                                .padding(vertical = 4.dp, horizontal = 2.dp),
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { showManualVad = !showManualVad }.padding(vertical = 4.dp, horizontal = 2.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            Icon(Icons.Rounded.Tune, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
                             Text(
-                                pickText(
-                                    lang,
-                                    "進階 VAD 與過濾參數",
-                                    "Advanced VAD & Filter Parameters",
-                                    "詳細 VAD・フィルタ設定",
-                                    "고급 VAD 및 필터 매개변수",
-                                    "进阶 VAD 与过滤参数"
-                                ),
+                                pickText(lang, "手動微調與進階過濾（專家模式）", "Manual Tuning & Filters (Expert Mode)", "手動調整・詳細フィルタ（エキスパート）", "수동 미세 조정 및 필터 (전문가)", "手动微调与进阶过滤（专家模式）"),
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.weight(1f)
                             )
-                            Icon(
-                                if (showAdvancedVad) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
+                            Icon(if (showManualVad) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         }
 
-                        AnimatedVisibility(visible = showAdvancedVad) {
+                        AnimatedVisibility(visible = showManualVad) {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (autoVadEnabled) {
+                                    Text(
+                                        pickText(lang, "提示：點選預設或關閉「自動智慧 VAD」後，手動滑桿才會生效。", "Tip: Pick a preset or disable Auto-VAD above for manual sliders to take effect.", "ヒント：プリセット選択または自動 VAD オフで手動値が適用されます。", "팁: 프리셋 선택 또는 자동 VAD 해제 시 수동 슬라이더가 적용됩니다.", "提示：选择预设或关闭「自动智能 VAD」后，手动滑块才会生效。"),
+                                        fontSize = 11.5.sp,
+                                        color = Color(0xFFFDE68A)
+                                    )
+                                }
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    OutlinedButton(onClick = {
+                                        onAutoVadEnabledChanged(false)
+                                        onVadHangoverChanged(240); onVadHardSplitChanged(3_000); onLiveInterimChanged(true)
+                                    }) { Text(strings.presetUltraFast) }
+                                    OutlinedButton(onClick = {
+                                        onAutoVadEnabledChanged(false)
+                                        onVadHangoverChanged(300); onVadHardSplitChanged(3_800); onLiveInterimChanged(true)
+                                    }) { Text(strings.presetBalanced) }
+                                    OutlinedButton(onClick = {
+                                        onAutoVadEnabledChanged(false)
+                                        onVadHangoverChanged(450); onVadHardSplitChanged(5_200); onLiveInterimChanged(false)
+                                    }) { Text(strings.presetStable) }
+                                }
                                 val thStr = String.format(Locale.US, "%.2f", vadThreshold)
                                 Text(
-                                    pickText(
-                                        lang,
-                                        "Silero VAD 靈敏度：$thStr | 停頓切句：${vadHangoverMs}ms | 最長強制切句：${vadHardSplitMs}ms",
-                                        "Silero VAD threshold: $thStr | Pause split: ${vadHangoverMs}ms | Hard split: ${vadHardSplitMs}ms",
-                                        "Silero VAD 感度: $thStr | 無音区切り: ${vadHangoverMs}ms | 最大分割: ${vadHardSplitMs}ms",
-                                        "Silero VAD 민감도: $thStr | 정지 분할: ${vadHangoverMs}ms | 최대 강제 분할: ${vadHardSplitMs}ms",
-                                        "Silero VAD 灵敏度：$thStr | 停顿切句：${vadHangoverMs}ms | 最长强制切句：${vadHardSplitMs}ms"
-                                    ),
-                                    fontSize = 12.sp
+                                    pickText(lang, "Silero VAD 靈敏度：$thStr | 停頓切句：${vadHangoverMs}ms | 最長強制切句：${vadHardSplitMs}ms", "Silero VAD threshold: $thStr | Pause split: ${vadHangoverMs}ms | Hard split: ${vadHardSplitMs}ms", "Silero VAD 感度: $thStr | 無音区切り: ${vadHangoverMs}ms | 最大分割: ${vadHardSplitMs}ms", "Silero VAD 민감도: $thStr | 정지 분할: ${vadHangoverMs}ms | 최대 강제 분할: ${vadHardSplitMs}ms", "Silero VAD 灵敏度：$thStr | 停顿切句：${vadHangoverMs}ms | 最长强制切句：${vadHardSplitMs}ms"),
+                                    fontSize = 12.sp,
+                                    color = if (autoVadEnabled) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface
                                 )
-                                Slider(value = vadThreshold, onValueChange = onVadThresholdChanged, valueRange = 0.25f..0.75f)
-                                Slider(value = vadHangoverMs.toFloat(), onValueChange = { onVadHangoverChanged(it.roundToInt()) }, valueRange = 180f..1000f)
-                                Slider(value = vadHardSplitMs.toFloat(), onValueChange = { onVadHardSplitChanged(it.roundToInt()) }, valueRange = 2500f..9000f)
-                                HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+                                Slider(enabled = !autoVadEnabled, value = vadThreshold, onValueChange = onVadThresholdChanged, valueRange = 0.25f..0.75f)
+                                Slider(enabled = !autoVadEnabled, value = vadHangoverMs.toFloat(), onValueChange = { onVadHangoverChanged(it.roundToInt()) }, valueRange = 180f..1000f)
+                                Slider(enabled = !autoVadEnabled, value = vadHardSplitMs.toFloat(), onValueChange = { onVadHardSplitChanged(it.roundToInt()) }, valueRange = 2500f..9000f)
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                                 Text(strings.advancedFiltersNote, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 SettingSwitch(strings.stickyAutoTitle, stickyAuto, onStickyAutoChanged)
                                 SettingSwitch(strings.repGuardTitle, repGuard, onRepGuardChanged)
@@ -3775,91 +3879,57 @@ private fun ModelsAndSettingsPane(
                             }
                         }
                     }
+
+                    FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { selectedSubTab = SettingsSubTab.STEP2_TRANSLATION }) {
+                            Text(pickText(lang, "← 上一步：2 翻譯", "← Back: 2 Translation", "← 戻る：2 翻訳", "← 이전: 2 번역", "← 上一步：2 翻译"), fontSize = 12.5.sp)
+                        }
+                        OutlinedButton(onClick = { selectedSubTab = SettingsSubTab.STEP4_ADVANCED }) {
+                            Text(pickText(lang, "4 進階與外接 →", "4 Advanced →", "4 詳細設定 →", "4 고급 설정 →", "4 进阶与外接 →"), fontSize = 12.5.sp)
+                        }
+                        Spacer(Modifier.weight(1f))
+                        Button(onClick = onStartLiveNow) {
+                            Text(pickText(lang, "開始即時轉錄", "Go to Live Subtitles", "ライブ字幕を開始", "실시간 자막 시작", "开始实时转录"), fontSize = 12.5.sp)
+                        }
+                    }
                 }
 
-                SettingsSubTab.ADVANCED -> {
-                    // 1. UI Language
+                // ─────────────────────────────────────────────────────────────
+                // STEP 4: ADVANCED & EXTERNAL (FOURTH!)
+                // ─────────────────────────────────────────────────────────────
+                SettingsSubTab.STEP4_ADVANCED -> {
                     SectionCard(strings.uiLanguageLabel) {
                         Text(strings.uiLanguageSubtitle, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             AppUiLanguage.entries.forEach { option ->
-                                FilterChip(
-                                    selected = uiLanguage == option,
-                                    onClick = { onUiLanguageSelected(option) },
-                                    label = { Text(option.nativeName, fontSize = 12.sp) }
-                                )
+                                FilterChip(selected = uiLanguage == option, onClick = { onUiLanguageSelected(option) }, label = { Text(option.nativeName, fontSize = 12.sp) })
                             }
                         }
                     }
 
-                    // 2. Idle auto-unload timer
-                    SectionCard(
-                        pickText(
-                            lang,
-                            "閒置自動卸載逾時",
-                            "Idle Auto-Unload Timeout",
-                            "アイドル自動解放タイムアウト",
-                            "유휴 자동 해제 대기 시간",
-                            "闲置自动卸载超时"
-                        )
-                    ) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
+                    SectionCard(pickText(lang, "閒置自動卸載逾時", "Idle Auto-Unload Timeout", "アイドル自動解放タイムアウト", "유휴 자동 해제 대기 시간", "闲置自动卸载超时")) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             listOf(1, 3, 5, 10, 0).forEach { mins ->
-                                val label = if (mins == 0) {
-                                    pickText(lang, "關閉", "Off", "オフ", "꺼짐", "关闭")
-                                } else {
-                                    pickText(lang, "${mins} 分鐘", "${mins} min", "${mins}分", "${mins}분", "${mins} 分钟")
-                                }
-                                FilterChip(
-                                    selected = autoUnloadIdleMinutes == mins,
-                                    onClick = { onAutoUnloadIdleMinutesChanged(mins) },
-                                    label = { Text(label, fontSize = 12.sp) }
-                                )
+                                val label = if (mins == 0) pickText(lang, "關閉", "Off", "オフ", "꺼짐", "关闭")
+                                else pickText(lang, "${mins} 分鐘", "${mins} min", "${mins}分", "${mins}분", "${mins} 分钟")
+                                FilterChip(selected = autoUnloadIdleMinutes == mins, onClick = { onAutoUnloadIdleMinutesChanged(mins) }, label = { Text(label, fontSize = 12.sp) })
                             }
                         }
                         Text(
-                            pickText(
-                                lang,
-                                "閒置後會先卸載翻譯模型釋放 VRAM/RAM；語音模型則於約 2 倍時間後自動卸載，下次開始辨識會自動重載。",
-                                "Translators unload first when idle to free VRAM/RAM; speech ASR unloads after ~2x timeout and reloads transparently on next start.",
-                                "翻訳モデルが先に解放され、音声モデルは約2倍のアイドル後に解放されます（次回開始時に自動再読込）。",
-                                "유휴 시 번역 모델이 먼저 해제되며 음성 모델은 약 2배 시간 후 해제됩니다(다음 시작 시 자동 재로딩).",
-                                "闲置后会先卸载翻译模型释放显存/内存；语音模型约 2 倍时间后自动卸载，下次开始识别自动重载。"
-                            ),
+                            pickText(lang, "閒置後會先卸載翻譯模型釋放 VRAM/RAM；語音模型則於約 2 倍時間後自動卸載，下次開始辨識會自動重載。", "Translators unload first when idle to free VRAM/RAM; speech ASR unloads after ~2x timeout and reloads transparently.", "翻訳モデルが先に解放され、音声モデルは約2倍後に解放されます。", "번역 모델이 먼저 해제되며 음성 모델은 약 2배 시간 후 해제됩니다.", "闲置后先卸载翻译模型释放显存/内存；语音模型约 2 倍时间后自动卸载。"),
                             fontSize = 11.5.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
 
-                    // 3. Advanced GPU & ONNX Runtime Overrides
                     SectionCard(strings.sectionInference) {
                         if (isWindows) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(
-                                    pickText(lang, "偵測到的顯示卡（AMD / NVIDIA / Intel）", "Detected GPUs (AMD / NVIDIA / Intel)", "検出 GPU", "감지된 GPU", "检测到的显卡"),
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                OutlinedButton(onClick = onRefreshGpus) {
-                                    Text(pickText(lang, "重新偵測", "Refresh", "再検出", "다시 감지", "重新检测"), fontSize = 12.sp)
-                                }
+                            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(pickText(lang, "偵測到的顯示卡（AMD / NVIDIA / Intel）", "Detected GPUs (AMD / NVIDIA / Intel)", "検出 GPU", "감지된 GPU", "检测到的显卡"), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                OutlinedButton(onClick = onRefreshGpus) { Text(pickText(lang, "重新偵測", "Refresh", "再検出", "다시 감지", "重新检测"), fontSize = 12.sp) }
                             }
                             if (physicalGpus.isNotEmpty()) {
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     physicalGpus.forEach { gpu ->
                                         val badgeColor = when (gpu.vendor) {
                                             GpuVendor.AMD -> Color(0xFFEF4444)
@@ -3869,34 +3939,25 @@ private fun ModelsAndSettingsPane(
                                         }
                                         Surface(
                                             shape = RoundedCornerShape(8.dp),
-                                            color = badgeColor.copy(alpha = 0.14f),
-                                            border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.45f))
+                                            color = badgeColor.copy(alpha = 0.16f),
+                                            contentColor = MaterialTheme.colorScheme.onSurface,
+                                            border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.5f))
                                         ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                            ) {
-                                                Surface(shape = RoundedCornerShape(4.dp), color = badgeColor.copy(alpha = 0.85f)) {
-                                                    Text(
-                                                        gpu.vendor.label,
-                                                        fontSize = 10.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = Color.White,
-                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                                    )
+                                            Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                Surface(shape = RoundedCornerShape(4.dp), color = badgeColor.copy(alpha = 0.9f), contentColor = Color.White) {
+                                                    Text(gpu.vendor.label, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color.White, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
                                                 }
-                                                Text(gpu.displayLabel(), fontSize = 12.sp)
+                                                Text(gpu.displayLabel(), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface)
                                             }
                                         }
                                     }
                                 }
                             }
-                            HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         }
 
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(strings.executionBackendLabel, fontSize = 13.sp)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(strings.executionBackendLabel, fontSize = 13.sp, modifier = Modifier.align(Alignment.CenterVertically))
                             DropdownSelector(
                                 label = epMode.displayName(lang),
                                 items = DesktopExecutionProvider.listForHost().map { it.displayName(lang) to it },
@@ -3907,13 +3968,10 @@ private fun ModelsAndSettingsPane(
 
                         if (isWindows && epMode != DesktopExecutionProvider.CPU && physicalGpus.isNotEmpty()) {
                             val autoAdapterLabel = pickText(lang, "自動選擇（優先獨立顯卡）", "Auto (Prefer Discrete GPU)", "自動選択（外部 GPU 優先）", "자동 선택 (외장 GPU 우선)", "自动选择（优先独立显卡）")
-                            val selectedGpuLabel = if (preferredGpuAdapterKey == "auto") {
-                                autoAdapterLabel
-                            } else {
-                                physicalGpus.firstOrNull { it.adapterKey == preferredGpuAdapterKey }?.displayLabel() ?: autoAdapterLabel
-                            }
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(pickText(lang, "指定顯卡", "Preferred GPU", "使用 GPU", "선호 GPU", "指定显卡"), fontSize = 13.sp)
+                            val selectedGpuLabel = if (preferredGpuAdapterKey == "auto") autoAdapterLabel
+                            else physicalGpus.firstOrNull { it.adapterKey == preferredGpuAdapterKey }?.displayLabel() ?: autoAdapterLabel
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(pickText(lang, "指定顯卡", "Preferred GPU", "使用 GPU", "선호 GPU", "指定显卡"), fontSize = 13.sp, modifier = Modifier.align(Alignment.CenterVertically))
                                 DropdownSelector(
                                     label = selectedGpuLabel,
                                     items = listOf(autoAdapterLabel to "auto") + physicalGpus.map { it.displayLabel() to it.adapterKey },
@@ -3923,83 +3981,64 @@ private fun ModelsAndSettingsPane(
                         }
 
                         if (engineActive != null) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Button(enabled = !isLoadingEngine, onClick = onReloadActiveModel) {
-                                    Text(
-                                        if (isLoadingEngine) strings.loading else pickText(lang, "套用並重新載入目前模型", "Apply & Reload Model", "適用して再読込", "적용 및 다시 불러오기", "应用并重新加载当前模型"),
-                                        fontSize = 12.sp
-                                    )
+                                    Text(if (isLoadingEngine) strings.loading else pickText(lang, "套用並重新載入目前模型", "Apply & Reload Model", "適用して再読込", "적용 및 다시 불러오기", "应用并重新加载当前模型"), fontSize = 12.sp)
                                 }
-                                Text("${strings.inUse}: $engineProviderLabel", fontSize = 12.sp, color = Color(0xFF34D399))
+                                Text("${strings.inUse}: $engineProviderLabel", fontSize = 12.sp, color = Color(0xFF6EE7B7), modifier = Modifier.align(Alignment.CenterVertically))
                             }
                         }
 
                         if (isWindows) {
-                            HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                             val cudaParts = buildList {
                                 if (systemCudaInfo.hasCuda13) add("CUDA 13 ✓")
                                 if (systemCudaInfo.hasCuda12) add("CUDA 12 ✓")
                                 if (systemCudaInfo.hasCudnn9) add("cuDNN 9 ✓")
                             }
                             Text(
-                                if (cudaParts.isEmpty()) {
-                                    pickText(lang, "系統 CUDA Toolkit：未偵測到（WebGPU 與 Hy-MT3 Vulkan 仍可免裝驅動直接使用）", "System CUDA Toolkit: Not detected (WebGPU & Vulkan work out of the box)", "CUDA Toolkit: 未検出（WebGPU / Vulkan はそのまま動作）", "시스템 CUDA Toolkit: 감지되지 않음 (WebGPU/Vulkan 바로 사용 가능)", "系统 CUDA Toolkit：未检测到（WebGPU 与 Vulkan 仍可直接使用）")
-                                } else {
-                                    "Detected: ${cudaParts.joinToString(" • ")}"
-                                },
+                                if (cudaParts.isEmpty()) pickText(lang, "系統 CUDA Toolkit：未偵測到（WebGPU 與 Hy-MT3 Vulkan 仍可免裝驅動直接使用）", "System CUDA Toolkit: Not detected (WebGPU & Vulkan work out of the box)", "CUDA Toolkit: 未検出（WebGPU / Vulkan はそのまま動作）", "시스템 CUDA Toolkit: 감지되지 않음", "系统 CUDA Toolkit：未检测到")
+                                else "Detected: ${cudaParts.joinToString(" • ")}",
                                 fontSize = 11.5.sp,
-                                color = if (systemCudaInfo.hasAnyCuda) Color(0xFF34D399) else MaterialTheme.colorScheme.onSurfaceVariant
+                                color = if (systemCudaInfo.hasAnyCuda) Color(0xFF6EE7B7) else MaterialTheme.colorScheme.onSurfaceVariant
                             )
 
-                            listOf(
-                                DesktopGpuPluginPack.WEBGPU,
-                                DesktopGpuPluginPack.OPENVINO,
-                                DesktopGpuPluginPack.CUDA_13,
-                                DesktopGpuPluginPack.CUDA_12
-                            ).forEach { pack ->
+                            listOf(DesktopGpuPluginPack.WEBGPU, DesktopGpuPluginPack.OPENVINO, DesktopGpuPluginPack.CUDA_13, DesktopGpuPluginPack.CUDA_12).forEach { pack ->
                                 val isBundled = remember(gpuPluginRevision, pack) { DesktopGpuRuntimeManager.isPluginBundled(pack) }
                                 val isInstalled = remember(gpuPluginRevision, pack) { DesktopGpuRuntimeManager.isPluginInstalled(pack) }
                                 val dp = gpuPluginDownloads[pack]
                                 Surface(
                                     shape = RoundedCornerShape(8.dp),
-                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    contentColor = MaterialTheme.colorScheme.onSurface
                                 ) {
                                     Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Column(Modifier.weight(1f)) {
-                                                Text(
-                                                    when (pack) {
-                                                        DesktopGpuPluginPack.WEBGPU -> "WebGPU 0.6.0 (AMD / NVIDIA / Intel)"
-                                                        DesktopGpuPluginPack.OPENVINO -> "Intel OpenVINO™ 1.9.0"
-                                                        DesktopGpuPluginPack.CUDA_13 -> "NVIDIA CUDA 13 Plugin EP 0.4.0"
-                                                        DesktopGpuPluginPack.CUDA_12 -> "NVIDIA CUDA 12 Plugin EP 0.4.0"
-                                                    },
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.SemiBold
-                                                )
-                                            }
+                                            Text(
+                                                when (pack) {
+                                                    DesktopGpuPluginPack.WEBGPU -> "WebGPU 0.6.0 (AMD / NVIDIA / Intel)"
+                                                    DesktopGpuPluginPack.OPENVINO -> "Intel OpenVINO™ 1.9.0"
+                                                    DesktopGpuPluginPack.CUDA_13 -> "NVIDIA CUDA 13 Plugin EP 0.4.0"
+                                                    DesktopGpuPluginPack.CUDA_12 -> "NVIDIA CUDA 12 Plugin EP 0.4.0"
+                                                },
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                modifier = Modifier.weight(1f)
+                                            )
                                             when {
-                                                dp?.isDownloading == true -> OutlinedButton(onClick = { onCancelGpuPlugin(pack) }) {
-                                                    Text(strings.cancel, fontSize = 11.sp)
-                                                }
+                                                dp?.isDownloading == true -> OutlinedButton(onClick = { onCancelGpuPlugin(pack) }) { Text(strings.cancel, fontSize = 11.sp) }
                                                 isBundled -> Text(pickText(lang, "內建就緒", "Built-in", "同梱済み", "내장됨", "内置就绪"), fontSize = 11.sp, color = Color(0xFF6EE7B7))
                                                 isInstalled -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                                     Text(pickText(lang, "已安裝", "Installed", "導入済み", "설치됨", "已安装"), fontSize = 11.sp, color = Color(0xFF6EE7B7))
-                                                    TextButton(onClick = { onDeleteGpuPlugin(pack) }) {
-                                                        Text(strings.remove, fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
-                                                    }
+                                                    TextButton(onClick = { onDeleteGpuPlugin(pack) }) { Text(strings.remove, fontSize = 11.sp, color = MaterialTheme.colorScheme.error) }
                                                 }
-                                                else -> Button(onClick = { onDownloadGpuPlugin(pack) }) {
-                                                    Text("${strings.download} (${LatencyFormatter.formatBytes(pack.approxDownloadBytes)})", fontSize = 11.sp)
-                                                }
+                                                else -> Button(onClick = { onDownloadGpuPlugin(pack) }) { Text("${strings.download} (${LatencyFormatter.formatBytes(pack.approxDownloadBytes)})", fontSize = 11.sp) }
                                             }
                                         }
                                         if (dp?.isDownloading == true) {
-                                            if (dp.isExtracting) {
-                                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                                            } else {
-                                                LinearProgressIndicator(progress = { dp.progressFraction }, modifier = Modifier.fillMaxWidth())
-                                            }
+                                            if (dp.isExtracting) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                            else LinearProgressIndicator(progress = { dp.progressFraction }, modifier = Modifier.fillMaxWidth())
                                         } else if (dp?.error != null) {
                                             Text(dp.error, fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
                                         }
@@ -4008,63 +4047,30 @@ private fun ModelsAndSettingsPane(
                             }
                         }
 
-                        HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         Text(strings.cpuThreadsLabel(numThreads), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Slider(
-                            value = numThreads.toFloat(),
-                            onValueChange = { onThreadsChanged(it.roundToInt().coerceIn(1, 16)) },
-                            valueRange = 1f..16f
-                        )
+                        Slider(value = numThreads.toFloat(), onValueChange = { onThreadsChanged(it.roundToInt().coerceIn(1, 16)) }, valueRange = 1f..16f)
                     }
 
-                    // 4. External Translators (Ollama / LM Studio / Custom API)
-                    SectionCard(
-                        pickText(
-                            lang,
-                            "外部翻譯服務（Ollama / LM Studio / 自訂 API）",
-                            "External Translators (Ollama / LM Studio / Custom API)",
-                            "外部翻訳サービス（Ollama / LM Studio / API）",
-                            "외부 번역 서비스 (Ollama / LM Studio / API)",
-                            "外部翻译服务（Ollama / LM Studio / 自定义 API）"
-                        )
-                    ) {
+                    SectionCard(pickText(lang, "外部翻譯服務（Ollama / LM Studio / 自訂 API）", "External Translators (Ollama / LM Studio / Custom API)", "外部翻訳サービス（Ollama / LM Studio / API）", "외부 번역 서비스 (Ollama / LM Studio / API)", "外部翻译服务（Ollama / LM Studio / 自定义 API）")) {
                         Text(
-                            pickText(
-                                lang,
-                                "OPUS-MT、M2M100-418M、MarianMT、NLLB-200/M2M100 ONNX、Hy-MT3、TranslateGemma 與 Apple 離線已整合至「① 語音與翻譯引擎」。此處僅保留需外接服務的選項。",
-                                "OPUS-MT, M2M100-418M, MarianMT, NLLB-200/M2M100 ONNX, Hy-MT3, TranslateGemma, and Apple Offline are now directly in ① Speech & Translation. Only external services remain here.",
-                                "内蔵エンジンは「① 音声と翻訳エンジン」に統合されました。ここは外部サービス専用です。",
-                                "내장 엔진은 ① 음성 및 번역 엔진 탭으로 이동되었습니다. 여기는 외부 서비스 전용입니다.",
-                                "内置引擎已整合至「① 语音与翻译引擎」。此处仅保留需外接服务的选项。"
-                            ),
+                            pickText(lang, "OPUS-MT、M2M100-418M、MarianMT、NLLB-200/M2M100 ONNX、Hy-MT3、TranslateGemma 與 Apple 離線已整合至「2 翻譯引擎」。此處僅保留需外接服務的選項。", "Built-in engines are in Step 2 (Translation). Only external services remain here.", "内蔵エンジンは「2 翻訳エンジン」に統合されました。", "내장 엔진은 2 번역 엔진 탭에 있습니다.", "内置引擎已整合至「2 翻译引擎」。"),
                             fontSize = 11.5.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        val externalOptions = listOf(
-                            DesktopTranslatorBackend.CUSTOM_API,
-                            DesktopTranslatorBackend.LOCAL_LLM
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
+                        val externalOptions = listOf(DesktopTranslatorBackend.CUSTOM_API, DesktopTranslatorBackend.LOCAL_LLM)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             externalOptions.forEach { opt ->
-                                FilterChip(
-                                    modifier = Modifier.align(Alignment.CenterVertically),
-                                    selected = translatorBackend == opt,
-                                    onClick = { onTranslatorBackendChanged(opt) },
-                                    label = { Text(opt.displayName(lang), fontSize = 11.5.sp) }
-                                )
+                                FilterChip(selected = translatorBackend == opt, onClick = { onTranslatorBackendChanged(opt) }, label = { Text(opt.displayName(lang), fontSize = 11.5.sp) })
                             }
                         }
 
                         when (translatorBackend) {
                             DesktopTranslatorBackend.LOCAL_LLM -> {
-                                HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     LocalLlmServiceDetector.recommendedQwenModels(lang).forEach { (tag, label) ->
                                         FilterChip(
-                                            modifier = Modifier.align(Alignment.CenterVertically),
                                             selected = localLlmModel.equals(tag, ignoreCase = true),
                                             onClick = {
                                                 onLocalLlmModelChanged(tag)
@@ -4078,8 +4084,7 @@ private fun ModelsAndSettingsPane(
                                     }
                                 }
                                 val discoveredChoices = remember(llmDiscovery) {
-                                    llmDiscovery?.services.orEmpty()
-                                        .filter { it.isOnline }
+                                    llmDiscovery?.services.orEmpty().filter { it.isOnline }
                                         .flatMap { svc -> svc.models.map { m -> "${svc.providerName} • $m" to (svc.chatCompletionsUrl to m) } }
                                 }
                                 if (discoveredChoices.isNotEmpty()) {
@@ -4093,54 +4098,143 @@ private fun ModelsAndSettingsPane(
                                     )
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    OutlinedTextField(
-                                        value = localLlmEndpoint,
-                                        onValueChange = onLocalLlmEndpointChanged,
-                                        label = { Text(strings.llmEndpointLabel) },
-                                        singleLine = true,
-                                        modifier = Modifier.weight(1.4f)
-                                    )
-                                    OutlinedTextField(
-                                        value = localLlmModel,
-                                        onValueChange = onLocalLlmModelChanged,
-                                        label = { Text(strings.llmModelLabel) },
-                                        singleLine = true,
-                                        modifier = Modifier.weight(1f)
-                                    )
+                                    OutlinedTextField(value = localLlmEndpoint, onValueChange = onLocalLlmEndpointChanged, label = { Text(strings.llmEndpointLabel) }, singleLine = true, modifier = Modifier.weight(1.4f))
+                                    OutlinedTextField(value = localLlmModel, onValueChange = onLocalLlmModelChanged, label = { Text(strings.llmModelLabel) }, singleLine = true, modifier = Modifier.weight(1f))
                                 }
                             }
 
                             DesktopTranslatorBackend.CUSTOM_API -> {
-                                HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
-                                OutlinedTextField(
-                                    value = apiEndpoint,
-                                    onValueChange = onApiEndpointChanged,
-                                    label = { Text(strings.apiEndpointLabel) },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                OutlinedTextField(value = apiEndpoint, onValueChange = onApiEndpointChanged, label = { Text(strings.apiEndpointLabel) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    OutlinedTextField(
-                                        value = apiModel,
-                                        onValueChange = onApiModelChanged,
-                                        label = { Text(strings.apiModelLabel) },
-                                        singleLine = true,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    OutlinedTextField(
-                                        value = apiKey,
-                                        onValueChange = onApiKeyChanged,
-                                        label = { Text(strings.apiKeyLabel) },
-                                        singleLine = true,
-                                        modifier = Modifier.weight(1f)
-                                    )
+                                    OutlinedTextField(value = apiModel, onValueChange = onApiModelChanged, label = { Text(strings.apiModelLabel) }, singleLine = true, modifier = Modifier.weight(1f))
+                                    OutlinedTextField(value = apiKey, onValueChange = onApiKeyChanged, label = { Text(strings.apiKeyLabel) }, singleLine = true, modifier = Modifier.weight(1f))
                                 }
                             }
-
                             else -> Unit
                         }
                     }
+
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
+                        OutlinedButton(onClick = { selectedSubTab = SettingsSubTab.STEP3_SUBTITLE_VAD }) {
+                            Text(pickText(lang, "← 上一步：3 字幕與自動 VAD", "← Back: 3 Subtitles & Auto-VAD", "← 戻る：3 字幕", "← 이전: 3 자막", "← 上一步：3 字幕与自动 VAD"), fontSize = 12.5.sp)
+                        }
+                    }
                 }
+            }
+        }
+    }
+}
+
+private data class PickerOption<T>(
+    val value: T,
+    val title: String,
+    val subtitle: String,
+    val badge: String,
+    val badgeHighlight: Boolean = false
+)
+
+@Composable
+private fun GuidedStepTabPill(
+    label: String,
+    selected: Boolean,
+    completed: Boolean,
+    onClick: () -> Unit
+) {
+    val bg = when {
+        selected -> MaterialTheme.colorScheme.primaryContainer
+        completed -> Color(0x2610B981)
+        else -> MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+    val fg = when {
+        selected -> MaterialTheme.colorScheme.onPrimaryContainer
+        completed -> Color(0xFF6EE7B7)
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    val border = when {
+        selected -> MaterialTheme.colorScheme.primary
+        completed -> Color(0x6610B981)
+        else -> MaterialTheme.colorScheme.outlineVariant
+    }
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = bg,
+        contentColor = fg,
+        border = BorderStroke(1.dp, border),
+        modifier = Modifier.clickable { onClick() }
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (completed && !selected) {
+                Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = Color(0xFF34D399), modifier = Modifier.size(15.dp))
+            }
+            Text(label, fontSize = 12.5.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium, color = fg)
+        }
+    }
+}
+
+@Composable
+private fun <T> ModelDropdownPicker(
+    headerLabel: String,
+    selected: PickerOption<T>,
+    options: List<PickerOption<T>>,
+    onSelected: (T) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box(modifier = Modifier.fillMaxWidth()) {
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            modifier = Modifier.fillMaxWidth().clickable { expanded = true }
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(headerLabel, fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(selected.title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(selected.subtitle, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = if (selected.badgeHighlight) Color(0x2E10B981) else MaterialTheme.colorScheme.surfaceContainerHighest,
+                    contentColor = if (selected.badgeHighlight) Color(0xFF6EE7B7) else MaterialTheme.colorScheme.onSurface
+                ) {
+                    Text(selected.badge, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = if (selected.badgeHighlight) Color(0xFF6EE7B7) else MaterialTheme.colorScheme.onSurface, modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp))
+                }
+                Icon(Icons.Rounded.ExpandMore, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            modifier = Modifier.fillMaxWidth(0.75f)
+        ) {
+            options.forEach { opt ->
+                val isCurrent = opt.value == selected.value
+                DropdownMenuItem(
+                    text = {
+                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column(Modifier.weight(1f)) {
+                                Text(opt.title, fontSize = 13.sp, fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium, color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+                                Text(opt.subtitle, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Text(opt.badge, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = if (opt.badgeHighlight) Color(0xFF6EE7B7) else MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    },
+                    onClick = {
+                        expanded = false
+                        onSelected(opt.value)
+                    }
+                )
             }
         }
     }
@@ -4167,18 +4261,19 @@ private fun GgufVariantRow(
     }
     Surface(
         shape = RoundedCornerShape(10.dp),
-        color = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.1f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
-        border = if (isSelected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)) else null,
+        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = if (isSelected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)) else null,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Column(Modifier.weight(1f)) {
-                    Text(variant.displayName(lang), fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Text(variant.displayName(lang), fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface)
                     Text(
                         variant.subtitle(lang),
                         fontSize = 11.sp,
-                        color = if (isRunning) Color(0xFF34D399) else MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (isRunning) Color(0xFF6EE7B7) else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 when {
@@ -4197,7 +4292,7 @@ private fun GgufVariantRow(
                             Text(
                                 pickText(lang, "已就緒", "Ready", "準備完了", "준비됨", "已就绪"),
                                 fontSize = 11.5.sp,
-                                color = Color(0xFF34D399),
+                                color = Color(0xFF6EE7B7),
                                 modifier = Modifier.padding(horizontal = 6.dp)
                             )
                         }
@@ -4233,17 +4328,18 @@ private fun Ct2PackRow(
     val strings = LocalStrings.current
     Surface(
         shape = RoundedCornerShape(8.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Column(Modifier.weight(1f)) {
-                    Text(pack.displayName(lang), fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
+                    Text(pack.displayName(lang), fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurface)
                     Text(
                         if (installed) "${pack.subtitle(lang)} • ${strings.marianInstalledReady}" else pack.subtitle(lang),
                         fontSize = 11.sp,
-                        color = if (installed) Color(0xFF34D399) else MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (installed) Color(0xFF6EE7B7) else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 when {
@@ -4270,11 +4366,16 @@ private fun Ct2PackRow(
     }
 }
 
-
 @Composable
 private fun SectionCard(title: String, content: @Composable () -> Unit) {
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.onSurface
+        ),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = MaterialTheme.colorScheme.primary)
             content()
         }
@@ -4283,8 +4384,12 @@ private fun SectionCard(title: String, content: @Composable () -> Unit) {
 
 @Composable
 private fun SettingSwitch(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
-    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, fontSize = 13.sp, modifier = Modifier.weight(1f))
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(label, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
@@ -4298,12 +4403,18 @@ private fun <T> DropdownSelector(
     var expanded by remember { mutableStateOf(false) }
     Box {
         OutlinedButton(onClick = { expanded = true }) {
-            Text(label, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(label, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.width(4.dp))
+            Icon(Icons.Rounded.ExpandMore, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
         }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+        ) {
             items.forEach { (text, value) ->
                 DropdownMenuItem(
-                    text = { Text(text, fontSize = 13.sp) },
+                    text = { Text(text, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface) },
                     onClick = {
                         expanded = false
                         onSelected(value)

@@ -2,12 +2,12 @@
 
 # Cohere Transcribe 2.0
 
-[![Desktop Release](https://img.shields.io/badge/Desktop-v3.0.0-2563EB?style=flat-square)](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.0.0)
-[![iOS & iPadOS Release](https://img.shields.io/badge/iOS_%2F_iPadOS-v3.0.0--ios-0EA5E9?style=flat-square)](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.0.0-ios)
-[![Android Release](https://img.shields.io/badge/Android-v3.0.0--android-16A34A?style=flat-square)](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.0.0-android)
+[![Desktop Release](https://img.shields.io/badge/Desktop-v3.1.0-2563EB?style=flat-square)](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.1.0)
+[![iOS & iPadOS Release](https://img.shields.io/badge/iOS_%2F_iPadOS-v3.1.0--ios-0EA5E9?style=flat-square)](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.1.0-ios)
+[![Android Release](https://img.shields.io/badge/Android-v3.1.0--android-16A34A?style=flat-square)](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.1.0-android)
 [![UI Languages](https://img.shields.io/badge/UI_Languages-5_+_Auto-7C3AED?style=flat-square)](#multi-language-ui--ux-highlights)
 
-Cross-platform, **local-first real-time speech recognition and bilingual subtitle translation** powered by **Cohere Transcribe 2.0 (ONNX Runtime)**, **Silero VAD v5**, **native C++ `CTranslate2` (`OPUS-MT-tc-big` default + `M2M100-418M`)**, **first-class `MarianMT` / `NLLB-200` / `M2M100` ONNX**, and **zero-Ollama built-in GPU GGUF translation (`Hy-MT3 1.8B` / `TranslateGemma 4B`)**.
+Cross-platform, **local-first real-time speech recognition and bilingual subtitle translation** powered by **Cohere Transcribe 2.0 (ONNX Runtime)**, **adaptive Auto-VAD + Silero VAD v5**, **native C++ `CTranslate2` (`OPUS-MT-tc-big` default + `M2M100-418M`)**, **first-class `MarianMT` / `NLLB-200` / `M2M100` ONNX**, and **zero-Ollama built-in GPU GGUF translation (`Hy-MT3 1.8B` / `TranslateGemma 4B`)**.
 
 Works across **Windows x64** (with **NVIDIA / AMD / Intel Vulkan & WebGPU acceleration**), **macOS (Apple Silicon arm64)** (**Metal & CoreML**), **Android (arm64-v8a)**, and **iOS / iPadOS 18+** — capturing **system-wide audio**, **live microphone input**, or **local video/audio files**.
 
@@ -17,65 +17,54 @@ Works across **Windows x64** (with **NVIDIA / AMD / Intel Vulkan & WebGPU accele
 
 ```mermaid
 flowchart LR
-    A["Audio Source (System Audio / Mic / Video & Audio File)"] --> B["Silero VAD v5 (650ms / 500ms Low-Latency Chunking)"]
+    A["Audio Source (System Audio / Mic / Video & Audio File)"] --> B["Adaptive Auto-VAD + Silero VAD v5 (EMA Noise Floor & Pace)"]
     B --> C["Cohere Transcribe 2.0 (ONNX Runtime: Nano 450M / Full 2.1B)"]
     C --> D["Translation Engine (OPUS-MT Default / MarianMT / NLLB-200 / M2M100 / Hy-MT3 1.8B / TranslateGemma 4B / Google Direct)"]
     D --> E["OpenCC Post-Processing (Traditional Chinese Conversion + Kanji Protection)"]
-    E --> F["Outputs (Frameless Floating Overlay / PiP Captions / Live Feed / SRT & TXT Export)"]
+    E --> F["Outputs (Multi-Line Animated Overlay / PiP Captions / Live Feed / SRT & TXT Export)"]
 ```
 
-- **Privacy-first & zero external tools**: Desktop `v3.0.0` embeds both **native C++ `cohere-ct2-worker` v2.0.0 (`CTranslate2 v4.9.5` + `SentencePiece v0.2.0`)** and **`llama-server` (`b13729`, Vulkan/Metal)** — no Python, no Ollama, no CUDA Toolkit required.
+- **Privacy-first & zero external tools**: Desktop `v3.1.0` embeds both **native C++ `cohere-ct2-worker` v2.0.0 (`CTranslate2 v4.9.5` + `SentencePiece v0.2.0`)** and **`llama-server` (`b13729`, Vulkan/Metal)** — no Python, no Ollama, no CUDA Toolkit required.
 - **Automatic RAM/VRAM lifecycle**: Never eagerly loads unused translators at startup, keeps only one translator resident at a time, automatically unloads idle models (default 3 min translator / 6 min ASR with transparent auto-reload), and provides a 1-click **Release Memory** button.
 - **Shared core**: Kotlin shared logic in `cohere-asr-core/` drives Android and Desktop, while iOS/iPadOS runs a native Swift + Objective-C++ `OrtBridge` + `llama.cpp` (Metal GPU) stack.
 
 ---
 
-## Downloads & Platform Matrix (Unified `v3.0.0`)
+## Downloads & Platform Matrix (Unified `v3.1.0`)
 
 | Platform | Version | Artifact / Distribution | Minimum Requirement |
 | --- | --- | --- | --- |
-| **Windows (x64)** | `v3.0.0` | [CohereTranscribe2-3.0.0.msi](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.0.0) · [Portable ZIP](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.0.0) | Windows 10/11 x64 (Vulkan / DX12 GPU optional) |
-| **macOS (Apple Silicon)** | `v3.0.0` | [CohereTranscribe2-macOS-arm64.dmg](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.0.0) | macOS 13+ (`arm64` M1/M2/M3/M4) |
-| **Android** | `v3.0.0-android` (`versionCode 13`) | [CohereTranscribe2-v3.0.0-Android-arm64-v8a.apk](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.0.0-android) (Signed Release APK) | Android 9+ (`minSdk 28`, `arm64-v8a`, 16 KB page aligned) |
-| **iOS / iPadOS** | `v3.0.0-ios` (`build 5`) | [Full IPA (with Extension)](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.0.0-ios) · [SingleApp-NoExt IPA](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.0.0-ios) · [Xcode Source ZIP](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.0.0-ios) | iOS 18+ / iPadOS 18+ (`arm64`) |
+| **Windows (x64)** | `v3.1.0` | [CohereTranscribe2-3.1.0.msi](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.1.0) · [Portable ZIP](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.1.0) | Windows 10/11 x64 (Vulkan / DX12 GPU optional) |
+| **macOS (Apple Silicon)** | `v3.1.0` | [CohereTranscribe2-macOS-arm64.dmg](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.1.0) | macOS 13+ (`arm64` M1/M2/M3/M4) |
+| **Android** | `v3.1.0-android` (`versionCode 14`) | [CohereTranscribe2-v3.1.0-Android-arm64-v8a.apk](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.1.0-android) (Signed Release APK) | Android 9+ (`minSdk 28`, `arm64-v8a`, 16 KB page aligned) |
+| **iOS / iPadOS** | `v3.1.0-ios` (`build 6`) | [Full IPA (with Extension)](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.1.0-ios) · [SingleApp-NoExt IPA](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.1.0-ios) · [Xcode Source ZIP](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.1.0-ios) | iOS 18+ / iPadOS 18+ (`arm64`) |
 
 Each GitHub Release also includes `SHA256SUMS.txt` for integrity verification.
 
 ---
 
-## What's New in Unified `v3.0.0`
+## What's New in Unified `v3.1.0`
 
-All four platforms are synchronized to **`3.0.0`** with a major speed, UX, and engine upgrade:
+All four platforms are synchronized to **`3.1.0`** with a major contrast, guided UX, animated subtitle, and Auto-VAD upgrade:
 
-- **`OPUS-MT` Default + 1-Click Full-Bundle Pack Install**:
-  - Desktop now defaults to **Native C++ `CTranslate2` (`OPUS-MT-tc-big` / `OPUS-MT`)** for ultra-fast offline translation with **0 MB VRAM**.
-  - **1-click Full Bundle Install** downloads all curated packs at once (**16 OPUS-MT packs** and **6 MarianMT packs** on Desktop; **28 Bergamot pairs** on Android; **6 MarianMT packs** on iOS/iPadOS), with individual packs neatly collapsed inside an expandable list.
-- **First-Class `MarianMT`, `NLLB-200`, and `M2M100` Restored**:
-  - `MarianMT ONNX`, `NLLB-200 ONNX`, and `M2M100` are promoted right back into the primary **Tab 1 (`Engines`)** selector alongside `OPUS-MT`, `Hy-MT3 1.8B GGUF`, `TranslateGemma 4B GGUF`, `Google Direct` (+ `Apple Offline` on macOS).
-- **Model & Engine Info Cards (Mainstream Supported Languages)**:
-  - Every speech recognition model and translation engine now includes an info card clearly listing its **mainstream supported languages**, speed profile, memory/VRAM footprint, and recommended use cases.
-- **Built-in On-Device Translation Benchmark**:
-  - Runs a real local benchmark across installed engines showing latency (`ms`), throughput (`chars/s`), sample output preview, and automatic unload of temporary models — plus a **1-click "Apply Recommended Engine"** button.
-- **3-Step Beginner Onboarding Wizard & Workflow Layout**:
-  - First-time users get a dismissible (and re-openable via `?`) **3-step onboarding guide** plus a linear workflow settings layout (`① Speech & Translation Engines`, `② Subtitles & Speech Chunking`, `③ Advanced & External`).
-- **Clear Semantics & No-History Translation (`無紀錄翻譯`)**:
-  - **History → Clear All**: clears **both** saved History and Live/Media/Floating Overlay screens.
-  - **History → Clear by Category**: deletes only records for the selected input mode (`System Audio`, `Microphone`, or `Media File`).
-  - **Live / Media → Clear Screen Only**: clears the on-screen view without touching saved History/Export records.
-  - **No-History Mode (`noHistoryMode`)**: persistent toggle that skips writing transcript records to History while preserving live latency stats.
-- **Frameless Floating Subtitle Overlay**:
-  - Removed the distracting grey background/border/elevation shadow box across Desktop (`DWM`/`NSWindow` backing transparency fix) and Android (`elevation = 0f`, no outline clip).
-  - Dynamically resizes with layout, width preset cycle pill, and screen orientation changes.
-- **Subtitle Speed Optimizations**:
-  - Native C++ `cohere_ct2_worker.cpp` **v2.0.0** adds a **2-slot OPUS-MT LRU cache** so switching pivot pairs stays instant.
-  - **192-entry CTranslate2 LRU cache** + engine `warmUp()` eliminates cold first-line latency.
-  - Tighter Silero VAD interim cadence (`650ms` interval / `500ms` min interim) and guards that skip stale interim translations whenever a final segment is already queued.
+- **WCAG-AAA High-Contrast UI & Non-Clipping Benchmark Pills**:
+  - Completed Material 3 dark/light color roles plus root `LocalContentColor` providers and explicit `contentColor` on tinted/alpha `Surface` components so engine names and benchmark rows are always crisp and readable with zero clipping.
+- **Guided `1 → 2 → 3 → 4` Settings Flow (Cohere First, Translation Second)**:
+  - Strictly separates **Step 1: Speech (Cohere)** and **Step 2: Translation**, followed by **Step 3: Subtitles & Auto-VAD** and **Step 4: Advanced**, with green `✓` completion indicators.
+- **1-Click Smart Auto-Configure**:
+  - One button configures optimal hardware acceleration/threads, recommended Cohere variant, fast offline default translator (`OPUS-MT` on Desktop, `MarianMT` on mobile), adaptive Auto-VAD, live interim preview, and 2-line animated floating subtitles.
+- **Dropdown Model Pickers & Collapsible Details**:
+  - Replaced cluttered chip grids with clean dropdown menus (`DropdownMenu` / SwiftUI `.menu` `Picker`). Model guides, pack lists, benchmark panels, and manual VAD sliders stay neatly collapsed until expanded.
+- **Multi-Line Animated Floating Subtitles (`1 / 2 / 3` Sentences)**:
+  - Show current line plus previous (`上一句`) and two-back (`上上句`) sentences simultaneously with smooth slide-up & fade animations across Desktop (`AnimatedContent`), Android (`DecelerateInterpolator`), and iOS/iPadOS (SwiftUI transitions + animated PiP pixel-buffer frames).
+- **Adaptive Auto-VAD (Online EMA Noise Floor + BGM Guard + Speaking Pace)**:
+  - Eliminates manual threshold guessing by continuously tracking ambient Silero probability and RMS noise floor, suppressing BGM false starts, adapting split/hangover timings across `FAST` / `NORMAL` / `DELIBERATE` speaking paces, and forcing 3-frame smoothed valley splits with live telemetry display.
 
 ---
 
 ## PC GPU Acceleration (AMD / NVIDIA / Intel)
 
-Desktop `v3.0.0` combines **Native C++ `CTranslate2` (0 MB VRAM CPU)** with **Vulkan / Metal (`llama-server`)** for LLM translation and **ONNX Runtime 1.32.0 Plugin Execution Providers** for speech recognition — with automatic DXGI hardware detection, multi-GPU adapter selection, and automatic CPU fallback.
+Desktop `v3.1.0` combines **Native C++ `CTranslate2` (0 MB VRAM CPU)** with **Vulkan / Metal (`llama-server`)** for LLM translation and **ONNX Runtime 1.32.0 Plugin Execution Providers** for speech recognition — with automatic DXGI hardware detection, multi-GPU adapter selection, and automatic CPU fallback.
 
 | Backend | Supported GPUs | Setup | Best Model | Notes |
 | --- | --- | --- | --- | --- |
@@ -128,38 +117,38 @@ All four platforms ship with **instant live interface language switching** (no r
 
 ## Installation Guide
 
-### Windows (`v3.0.0`)
-1. Download `CohereTranscribe2-3.0.0.msi` (installer) or `CohereTranscribe2-Windows-x64-Portable.zip` (no install) from [Release v3.0.0](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.0.0).
+### Windows (`v3.1.0`)
+1. Download `CohereTranscribe2-3.1.0.msi` (installer) or `CohereTranscribe2-Windows-x64-Portable.zip` (no install) from [Release v3.1.0](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.1.0).
 2. Because binaries are unsigned, Windows SmartScreen may show *"Windows protected your PC"* — click **More info** → **Run anyway**.
 3. System-wide audio capture uses **WASAPI Loopback** (no extra virtual audio cable required).
-4. Follow the **3-step onboarding wizard** or open **Models & Settings → ① Speech & Translation Engines**:
+4. Click **Smart Auto-Configure** or follow **Models & Settings → `1 Speech (Cohere)` → `2 Translation` → `3 Subtitles & Auto-VAD` → `4 Advanced`**:
    - **OPUS-MT (CTranslate2)** is selected by default — click **Install All Packs** to grab all 16 curated packs in one click.
-   - Or switch to **MarianMT**, **M2M100**, **NLLB-200**, **Hy-MT3 1.8B**, or **TranslateGemma 4B**, and run the **Built-in Benchmark** to pick the best engine for your PC.
-   - Optional: Open **③ Advanced & External** only for OpenVINO 1.9.0, CUDA 12/13 Plugin EP, external Ollama/LM Studio, or custom APIs.
+   - Or switch via the dropdown menu to **MarianMT**, **M2M100**, **NLLB-200**, **Hy-MT3 1.8B**, or **TranslateGemma 4B**, and expand **Benchmark** to measure real latency on your PC.
+   - **Auto-VAD** is enabled by default; adjust `1 / 2 / 3` visible subtitle history lines in Step 3.
 
-### macOS (`v3.0.0`, Apple Silicon `arm64`)
-1. Download `CohereTranscribe2-macOS-arm64.dmg` from [Release v3.0.0](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.0.0) and drag **CohereTranscribe2.app** into `/Applications`.
+### macOS (`v3.1.0`, Apple Silicon `arm64`)
+1. Download `CohereTranscribe2-macOS-arm64.dmg` from [Release v3.1.0](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.1.0) and drag **CohereTranscribe2.app** into `/Applications`.
 2. Remove the Gatekeeper quarantine flag (required for ad-hoc signed builds):
    ```bash
    xattr -cr /Applications/CohereTranscribe2.app
    ```
 3. Launch the app and grant **Screen & System Audio Recording** (for system audio capture) and **Microphone** permissions in *System Settings → Privacy & Security*. Restart the app if prompted by macOS.
 
-### Android (`v3.0.0-android`, `arm64-v8a`)
-1. **Direct APK Download & Install (Recommended)**: Download `CohereTranscribe2-v3.0.0-Android-arm64-v8a.apk` (signed, `versionCode 13`, 16 KB page-size aligned) directly from [Release v3.0.0-android](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.0.0-android) and install it on your Android device (enable *Install unknown apps* if prompted).
+### Android (`v3.1.0-android`, `arm64-v8a`)
+1. **Direct APK Download & Install (Recommended)**: Download `CohereTranscribe2-v3.1.0-Android-arm64-v8a.apk` (signed, `versionCode 14`, 16 KB page-size aligned) directly from [Release v3.1.0-android](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.1.0-android) and install it on your Android device (enable *Install unknown apps* if prompted).
 2. On first launch, grant:
    - **Display over other apps** (for the frameless floating subtitle overlay)
    - **Screen capture / MediaProjection** (for system-wide audio)
    - **Microphone** & **Notifications** (for live mic mode and foreground service controls)
    - **Battery optimization: Unrestricted** recommended for uninterrupted live subtitles.
-3. Follow the 3-step onboarding card, tap **Install All Bergamot Packs** (28 pairs), or run the on-device **Translation Benchmark**.
+3. Tap **Smart Auto-Configure**, download Cohere in Step 1, tap **Install All MarianMT Packs** (28 pairs) in Step 2, and pick `1 / 2 / 3` subtitle lines + Auto-VAD in Step 3.
 4. **Optional — Build from Source**:
    ```bash
    ./gradlew :app:assembleRelease
    adb install -r app/build/outputs/apk/release/app-release.apk
    ```
 
-### iOS / iPadOS (`v3.0.0-ios`, `build 5`)
+### iOS / iPadOS (`v3.1.0-ios`, `build 6`)
 See [ios/README-iOS.md](ios/README-iOS.md) for the full iOS/iPadOS guide.
 
 - **Which IPA should I pick?**

@@ -795,6 +795,86 @@ class CohereCoreUnitTest {
         assertEquals(CohereLanguage.IT, tracker.effectiveLanguage(CohereLanguage.AUTO))
     }
 
+    @Test
+    fun autoVad_adaptsNoiseFloorAndSpeechPace() {
+        val frame = FloatArray(SileroVadEngine.FRAME_SAMPLES)
+        fun fillFrame(rmsTarget: Float) {
+            for (i in frame.indices) frame[i] = if (i % 2 == 0) rmsTarget else -rmsTarget
+        }
+
+        // 1. Quiet environment keeps low threshold
+        var currentProb = 0.03f
+        val quietSeg = LiveSpeechSegmenter(
+            config = VadConfig(autoVadEnabled = true, enableInterim = false),
+            speechProbProvider = { currentProb }
+        )
+        fillFrame(0.002f)
+        repeat(160) { quietSeg.processSamples(frame) }
+        val quietTel = quietSeg.autoVadTelemetry()
+        assertTrue(quietTel.enabled)
+        assertEquals(AutoVadNoiseLevel.QUIET, quietTel.noiseLevel)
+        assertTrue("Quiet threshold should stay low (< 0.42): ${quietTel.effectiveStartThreshold}", quietTel.effectiveStartThreshold < 0.42f)
+
+        // 2. BGM / noisy stream raises threshold and rejects weak false starts
+        currentProb = 0.22f
+        val noisySeg = LiveSpeechSegmenter(
+            config = VadConfig(autoVadEnabled = true, enableInterim = false),
+            speechProbProvider = { currentProb }
+        )
+        fillFrame(0.03f)
+        repeat(160) { noisySeg.processSamples(frame) }
+        val noisyTel = noisySeg.autoVadTelemetry()
+        assertEquals(AutoVadNoiseLevel.BGM_NOISY, noisyTel.noiseLevel)
+        assertTrue("Noisy threshold should exceed quiet by > 0.10", noisyTel.effectiveStartThreshold > quietTel.effectiveStartThreshold + 0.10f)
+        // Brief BGM spike at prob=0.45 (< effectiveStart) must not trigger speech
+        currentProb = 0.45f
+        val spikeEvents = noisySeg.processSamples(frame) + noisySeg.processSamples(frame)
+        assertFalse(noisySeg.isSpeaking)
+        assertTrue(spikeEvents.isEmpty())
+
+        // 3. Fast continuous speech triggers hard_split and tightens timings
+        currentProb = 0.92f
+        val fastSeg = LiveSpeechSegmenter(
+            config = VadConfig(autoVadEnabled = true, enableInterim = false),
+            speechProbProvider = { currentProb }
+        )
+        fillFrame(0.05f)
+        var hardSplits = 0
+        repeat(280) {
+            fastSeg.processSamples(frame).forEach { ev ->
+                if (ev is SegmenterEvent.FinalSegment && ev.reason == "hard_split") hardSplits++
+            }
+        }
+        assertTrue("Expected at least 2 hard splits in 9s continuous speech, got $hardSplits", hardSplits >= 2)
+        val fastTel = fastSeg.autoVadTelemetry()
+        assertEquals(AutoVadPace.FAST, fastTel.speechPace)
+        assertEquals(250, fastTel.effectiveHangoverMs)
+        assertEquals(3_400, fastTel.effectiveHardSplitMs)
+
+        // 4. Slow deliberate utterances with long pauses relax timings
+        var slowProb = 0.02f
+        val slowSeg = LiveSpeechSegmenter(
+            config = VadConfig(autoVadEnabled = true, enableInterim = false),
+            speechProbProvider = { slowProb }
+        )
+        fillFrame(0.02f)
+        repeat(6) {
+            // ~1.3s inter-utterance silence
+            slowProb = 0.02f
+            repeat(42) { slowSeg.processSamples(frame) }
+            // ~0.77s speech
+            slowProb = 0.90f
+            repeat(24) { slowSeg.processSamples(frame) }
+            // pause to flush utterance (~0.5s)
+            slowProb = 0.02f
+            repeat(18) { slowSeg.processSamples(frame) }
+        }
+        val slowTel = slowSeg.autoVadTelemetry()
+        assertEquals(AutoVadPace.DELIBERATE, slowTel.speechPace)
+        assertTrue("Deliberate hangover should relax (> 350ms), got ${slowTel.effectiveHangoverMs}", slowTel.effectiveHangoverMs > 350)
+        assertTrue("Deliberate hard split should relax (> 4000ms), got ${slowTel.effectiveHardSplitMs}", slowTel.effectiveHardSplitMs > 4_000)
+    }
+
     private fun createPcm16Wav(sampleRate: Int, channels: Int, durationSamples: Int): ByteArray {
         val dataSize = durationSamples * channels * 2
         val baos = ByteArrayOutputStream(44 + dataSize)

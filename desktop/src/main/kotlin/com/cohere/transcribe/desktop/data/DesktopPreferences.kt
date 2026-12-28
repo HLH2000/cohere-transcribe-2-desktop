@@ -268,4 +268,12 @@ class DesktopPreferences(
     var onboardingDismissed: Boolean
         get() = getBoolean("onboarding_dismissed", false)
         set(value) = putBoolean("onboarding_dismissed", value)
+
+    var autoVadEnabled: Boolean
+        get() = getBoolean("auto_vad_enabled", true)
+        set(value) = putBoolean("auto_vad_enabled", value)
+
+    var overlayHistoryLines: Int
+        get() = getInt("overlay_history_lines", 1).coerceIn(0, 2)
+        set(value) = putInt("overlay_history_lines", value.coerceIn(0, 2))
 }

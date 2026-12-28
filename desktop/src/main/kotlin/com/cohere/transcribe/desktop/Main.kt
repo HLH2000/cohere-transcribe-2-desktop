@@ -32,6 +32,7 @@ fun main() = application {
     var overlayFontSizeSp by remember { mutableStateOf(hub.prefs.overlayFontSizeSp) }
     var overlayClickThrough by remember { mutableStateOf(hub.prefs.overlayClickThrough) }
     var overlayWidthPreset by remember { mutableStateOf(hub.prefs.overlayWidthPreset) }
+    var overlayHistoryLines by remember { mutableStateOf(hub.prefs.overlayHistoryLines) }
     var overlayPosX by remember { mutableStateOf(hub.prefs.overlayPosX) }
     var overlayPosY by remember { mutableStateOf(hub.prefs.overlayPosY) }
 
@@ -71,6 +72,7 @@ fun main() = application {
                     overlayFontSizeSp = overlayFontSizeSp,
                     overlayClickThrough = overlayClickThrough,
                     overlayWidthPreset = overlayWidthPreset,
+                    overlayHistoryLines = overlayHistoryLines,
                     onOverlayShowOriginalChanged = {
                         overlayShowOriginal = it
                         hub.prefs.overlayShowOriginal = it
@@ -82,6 +84,11 @@ fun main() = application {
                     onOverlayWidthPresetChanged = { preset ->
                         overlayWidthPreset = preset
                         hub.prefs.overlayWidthPreset = preset
+                    },
+                    onOverlayHistoryLinesChanged = { count ->
+                        val clamped = count.coerceIn(0, 2)
+                        overlayHistoryLines = clamped
+                        hub.prefs.overlayHistoryLines = clamped
                     },
                     onResetOverlayPosition = {
                         overlayPosX = -1
@@ -99,6 +106,7 @@ fun main() = application {
                     fontSizeSp = overlayFontSizeSp,
                     clickThrough = overlayClickThrough,
                     widthPreset = overlayWidthPreset,
+                    historyLines = overlayHistoryLines,
                     savedPosX = overlayPosX,
                     savedPosY = overlayPosY,
                     onPositionSaved = { x, y ->
@@ -126,6 +134,11 @@ fun main() = application {
                         }
                         overlayWidthPreset = next
                         hub.prefs.overlayWidthPreset = next
+                    },
+                    onCycleHistoryLines = {
+                        val next = (overlayHistoryLines + 1) % 3
+                        overlayHistoryLines = next
+                        hub.prefs.overlayHistoryLines = next
                     },
                     onToggleCaptureSource = { liveController.toggleCaptureSource() },
                     onSwitchToMicrophone = { liveController.switchToMicrophone() },

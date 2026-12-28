@@ -186,6 +186,14 @@ class AppPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_ONBOARDING_DISMISSED, false)
         set(value) = prefs.edit().putBoolean(KEY_ONBOARDING_DISMISSED, value).apply()
 
+    var autoVadEnabled: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_VAD_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_VAD_ENABLED, value).apply()
+
+    var overlayHistoryLines: Int
+        get() = prefs.getInt(KEY_OVERLAY_HISTORY_LINES, 1).coerceIn(0, 2)
+        set(value) = prefs.edit().putInt(KEY_OVERLAY_HISTORY_LINES, value.coerceIn(0, 2)).apply()
+
     companion object {
         private const val CURRENT_SCHEMA_VERSION = 5
         private const val KEY_PREF_SCHEMA_VERSION = "pref_schema_version"
@@ -217,5 +225,7 @@ class AppPreferences(context: Context) {
         private const val KEY_OVERLAY_FONT_SIZE = "overlay_font_size_sp"
         private const val KEY_NO_HISTORY_MODE = "no_history_mode"
         private const val KEY_ONBOARDING_DISMISSED = "onboarding_dismissed"
+        private const val KEY_AUTO_VAD_ENABLED = "auto_vad_enabled"
+        private const val KEY_OVERLAY_HISTORY_LINES = "overlay_history_lines"
     }
 }

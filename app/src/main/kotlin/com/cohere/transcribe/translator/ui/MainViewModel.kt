@@ -95,6 +95,9 @@ data class MainUiState(
     val apiModel: String = "gpt-4o-mini",
     // VAD & Live Subtitle settings
     val liveCaptureSource: LiveCaptureSource = LiveCaptureSource.SYSTEM_PLAYBACK,
+    val autoVadEnabled: Boolean = true,
+    val autoVadStatus: String = "",
+    val overlayHistoryLines: Int = 1,
     val vadThreshold: Float = 0.45f,
     val vadHangoverMs: Int = 300,
     val vadHardSplitMs: Int = 3_800,
@@ -199,6 +202,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             apiKey = prefs.apiKey,
             apiModel = prefs.apiModel,
             liveCaptureSource = prefs.liveCaptureSource,
+            autoVadEnabled = prefs.autoVadEnabled,
+            overlayHistoryLines = prefs.overlayHistoryLines,
             vadThreshold = prefs.vadThreshold,
             vadHangoverMs = prefs.vadHangoverMs,
             vadHardSplitMs = prefs.vadHardSplitMs,
@@ -436,6 +441,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setLiveCaptureSource(source: LiveCaptureSource) {
         prefs.liveCaptureSource = source
         _uiState.update { it.copy(liveCaptureSource = source) }
+    }
+
+    fun setAutoVadEnabled(enabled: Boolean) {
+        prefs.autoVadEnabled = enabled
+        _uiState.update { it.copy(autoVadEnabled = enabled) }
+    }
+
+    fun setOverlayHistoryLines(lines: Int) {
+        val clamped = lines.coerceIn(0, 2)
+        prefs.overlayHistoryLines = clamped
+        _uiState.update { it.copy(overlayHistoryLines = clamped) }
+    }
+
+    fun applySmartAutoConfig() {
+        val msg = hub.applySmartAutoConfig()
+        _uiState.update {
+            it.copy(
+                selectedVariant = prefs.selectedModelVariant,
+                numThreads = prefs.numThreads,
+                translatorBackend = prefs.translatorBackend,
+                autoTranslate = prefs.autoTranslate,
+                autoVadEnabled = prefs.autoVadEnabled,
+                liveInterimEnabled = prefs.liveInterimEnabled,
+                overlayHistoryLines = prefs.overlayHistoryLines,
+                statusMessage = msg
+            )
+        }
     }
 
     fun setVadThreshold(value: Float) {
@@ -1089,7 +1121,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     onAmplitude = { amp -> _uiState.update { it.copy(liveAmplitude = amp) } },
                     onVadState = { prob, speaking ->
                         segmenter.config = hub.currentVadConfig()
-                        _uiState.update { it.copy(inAppVadProb = prob, inAppVadSpeaking = speaking) }
+                        val tel = segmenter.autoVadTelemetry()
+                        val lang = hub.uiLanguage.value.resolve()
+                        val autoStatus = if (tel.enabled) {
+                            val noiseLabel = when (tel.noiseLevel) {
+                                com.cohere.transcribe.core.AutoVadNoiseLevel.QUIET -> pickText(lang, "安靜", "Quiet", "静か", "조용함", "安静")
+                                com.cohere.transcribe.core.AutoVadNoiseLevel.MODERATE -> pickText(lang, "中等", "Moderate", "標準", "보통", "中等")
+                                com.cohere.transcribe.core.AutoVadNoiseLevel.BGM_NOISY -> pickText(lang, "BGM/吵雜", "BGM/Noisy", "BGM/騒音", "BGM/소음", "BGM/嘈杂")
+                            }
+                            val paceLabel = when (tel.speechPace) {
+                                com.cohere.transcribe.core.AutoVadPace.FAST -> pickText(lang, "快語速", "Fast", "早口", "빠름", "快语速")
+                                com.cohere.transcribe.core.AutoVadPace.NORMAL -> pickText(lang, "一般語速", "Normal", "標準速度", "보통 속도", "一般语速")
+                                com.cohere.transcribe.core.AutoVadPace.DELIBERATE -> pickText(lang, "慢語速", "Slow", "ゆっくり", "느림", "慢语速")
+                            }
+                            val thText = String.format(Locale.US, "%.2f", tel.effectiveStartThreshold)
+                            pickText(
+                                lang,
+                                "自動 VAD • $noiseLabel • $paceLabel • 閾值 $thText • ${tel.effectiveHangoverMs}ms",
+                                "Auto-VAD • $noiseLabel • $paceLabel • th $thText • ${tel.effectiveHangoverMs}ms",
+                                "自動 VAD • $noiseLabel • $paceLabel • 閾値 $thText • ${tel.effectiveHangoverMs}ms",
+                                "자동 VAD • $noiseLabel • $paceLabel • 임계 $thText • ${tel.effectiveHangoverMs}ms",
+                                "自动 VAD • $noiseLabel • $paceLabel • 阈值 $thText • ${tel.effectiveHangoverMs}ms"
+                            )
+                        } else {
+                            ""
+                        }
+                        _uiState.update {
+                            it.copy(
+                                inAppVadProb = prob,
+                                inAppVadSpeaking = speaking,
+                                autoVadStatus = autoStatus
+                            )
+                        }
                     },
                     onSegmenterEvent = { ev ->
                         when (ev) {
@@ -1126,6 +1189,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         liveAmplitude = 0f,
                         inAppVadProb = 0f,
                         inAppVadSpeaking = false,
+                        autoVadStatus = "",
                         stickyMicAutoLangCode = ""
                     )
                 }

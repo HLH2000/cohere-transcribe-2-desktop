@@ -230,6 +230,9 @@ fun MainScreen(
                         onNumThreadsChanged = viewModel::setNumThreads,
                         onCpuAllowSpinningToggled = viewModel::setCpuAllowSpinning,
                         onApplyThreads = viewModel::applyThreadReload,
+                        onAutoVadEnabledToggled = viewModel::setAutoVadEnabled,
+                        onOverlayHistoryLinesChanged = viewModel::setOverlayHistoryLines,
+                        onApplySmartAutoConfig = viewModel::applySmartAutoConfig,
                         onVadThresholdChanged = viewModel::setVadThreshold,
                         onVadHangoverChanged = viewModel::setVadHangoverMs,
                         onVadHardSplitChanged = viewModel::setVadHardSplitMs,
@@ -287,7 +290,8 @@ private fun ModelStatusPill(
 
     Surface(
         shape = RoundedCornerShape(999.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = modifier
             .clip(RoundedCornerShape(999.dp))
             .clickable { onClick() }

@@ -167,6 +167,7 @@ public final class IOSLiveController {
         hub.liveState.isBroadcastConnected = false
         hub.liveState.isVadSpeaking = false
         hub.liveState.vadSpeechProb = 0
+        hub.liveState.autoVadStatus = ""
         hub.liveState.audioLevel = 0
         hub.liveState.interimOriginal = ""
         hub.liveState.interimTranslated = ""
@@ -208,10 +209,39 @@ public final class IOSLiveController {
             lastUiPushNs = nowNs
             let prob = seg.lastSpeechProb
             let speaking = seg.isSpeaking
+            let tel = seg.autoVadTelemetry()
             Task { @MainActor [weak self] in
                 guard let self, self.hub.liveState.isRunning else { return }
+                let lang = self.hub.prefs.resolvedUiLanguage
+                let autoStatus: String
+                if tel.enabled {
+                    let noiseLabel: String
+                    switch tel.noiseLevel {
+                    case .quiet: noiseLabel = iosPickText(lang, zhTW: "安靜", en: "Quiet", ja: "静か", ko: "조용함", zhCN: "安静")
+                    case .moderate: noiseLabel = iosPickText(lang, zhTW: "中等", en: "Moderate", ja: "標準", ko: "보통", zhCN: "中等")
+                    case .bgmNoisy: noiseLabel = iosPickText(lang, zhTW: "BGM/吵雜", en: "BGM/Noisy", ja: "BGM/騒音", ko: "BGM/소음", zhCN: "BGM/嘈杂")
+                    }
+                    let paceLabel: String
+                    switch tel.speechPace {
+                    case .fast: paceLabel = iosPickText(lang, zhTW: "快語速", en: "Fast", ja: "早口", ko: "빠름", zhCN: "快语速")
+                    case .normal: paceLabel = iosPickText(lang, zhTW: "一般語速", en: "Normal", ja: "標準速度", ko: "보통 속도", zhCN: "一般语速")
+                    case .deliberate: paceLabel = iosPickText(lang, zhTW: "慢語速", en: "Slow", ja: "ゆっくり", ko: "느림", zhCN: "慢语速")
+                    }
+                    let thText = String(format: "%.2f", tel.effectiveStartThreshold)
+                    autoStatus = iosPickText(
+                        lang,
+                        zhTW: "自動 VAD • \(noiseLabel) • \(paceLabel) • 閾值 \(thText) • \(tel.effectiveHangoverMs)ms",
+                        en: "Auto-VAD • \(noiseLabel) • \(paceLabel) • th \(thText) • \(tel.effectiveHangoverMs)ms",
+                        ja: "自動 VAD • \(noiseLabel) • \(paceLabel) • 閾値 \(thText) • \(tel.effectiveHangoverMs)ms",
+                        ko: "자동 VAD • \(noiseLabel) • \(paceLabel) • 임계 \(thText) • \(tel.effectiveHangoverMs)ms",
+                        zhCN: "自动 VAD • \(noiseLabel) • \(paceLabel) • 阈值 \(thText) • \(tel.effectiveHangoverMs)ms"
+                    )
+                } else {
+                    autoStatus = ""
+                }
                 self.hub.liveState.vadSpeechProb = prob
                 self.hub.liveState.isVadSpeaking = speaking
+                self.hub.liveState.autoVadStatus = autoStatus
                 self.hub.liveState.audioLevel = level
             }
         }
@@ -331,13 +361,16 @@ public final class IOSLiveController {
                     self.hub.liveState.interimTranslated = txText
                 }
             }
+            let prevForInterim = Array(self.hub.liveState.recentLines.prefix(2).map { $0.translatedText.isEmpty ? $0.originalText : $0.translatedText })
             self.hub.pipManager.updateSubtitle(
                 original: display,
                 translated: txText,
                 status: "辨識中...",
                 showOriginal: self.hub.prefs.pipShowOriginal,
                 fontSize: self.hub.prefs.pipFontSize,
-                aspectPreset: self.hub.prefs.pipAspectPreset
+                aspectPreset: self.hub.prefs.pipAspectPreset,
+                previousLines: prevForInterim,
+                historyLineCount: self.hub.prefs.overlayHistoryLines
             )
         }
     }
@@ -442,13 +475,16 @@ public final class IOSLiveController {
                                 Task { @MainActor [weak self] in
                                     guard let self, self.hub.liveState.isRunning else { return }
                                     self.hub.liveState.interimTranslated = partialTx
+                                    let prevForPartial = Array(self.hub.liveState.recentLines.prefix(2).map { $0.translatedText.isEmpty ? $0.originalText : $0.translatedText })
                                     self.hub.pipManager.updateSubtitle(
                                         original: display,
                                         translated: partialTx,
                                         status: "\(captureMode.shortLabelZh) • 生成中...",
                                         showOriginal: self.hub.prefs.pipShowOriginal,
                                         fontSize: self.hub.prefs.pipFontSize,
-                                        aspectPreset: self.hub.prefs.pipAspectPreset
+                                        aspectPreset: self.hub.prefs.pipAspectPreset,
+                                        previousLines: prevForPartial,
+                                        historyLineCount: self.hub.prefs.overlayHistoryLines
                                     )
                                 }
                             }
@@ -499,6 +535,7 @@ public final class IOSLiveController {
             self.hub.liveState.stickyAutoLangCode = (stickyEnabled && configured == .auto) ? lockedCode : ""
             self.hub.liveState.errorMessage = txError
             self.hub.liveState.statusText = "延遲 \(LatencyFormatter.formatMs(totalMs)) • RTF \(LatencyFormatter.formatRtf(asrRes.rtf))"
+            let previousForFinal = Array(self.hub.liveState.recentLines.prefix(2).map { $0.translatedText.isEmpty ? $0.originalText : $0.translatedText })
             self.hub.liveState.recentLines = Array(([line] + self.hub.liveState.recentLines).prefix(50))
 
             self.hub.pipManager.updateSubtitle(
@@ -507,7 +544,9 @@ public final class IOSLiveController {
                 status: "\(captureMode.shortLabelZh) • \(LatencyFormatter.formatMs(totalMs))",
                 showOriginal: self.hub.prefs.pipShowOriginal,
                 fontSize: self.hub.prefs.pipFontSize,
-                aspectPreset: self.hub.prefs.pipAspectPreset
+                aspectPreset: self.hub.prefs.pipAspectPreset,
+                previousLines: previousForFinal,
+                historyLineCount: self.hub.prefs.overlayHistoryLines
             )
 
             let measurement = LatencyMeasurement(

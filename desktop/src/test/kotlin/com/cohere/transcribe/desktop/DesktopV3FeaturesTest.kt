@@ -161,4 +161,43 @@ class DesktopV3FeaturesTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun v31AutoVadOverlayLinesAndSmartAutoConfig() {
+        val dir = Files.createTempDirectory("cohere-v31-hub").toFile()
+        try {
+            val prefsFile = File(dir, "prefs.json")
+            val prefs = DesktopPreferences(prefsFile)
+            assertTrue(prefs.autoVadEnabled)
+            assertEquals(1, prefs.overlayHistoryLines)
+
+            prefs.overlayHistoryLines = 9
+            assertEquals(2, prefs.overlayHistoryLines)
+            prefs.overlayHistoryLines = -3
+            assertEquals(0, prefs.overlayHistoryLines)
+            prefs.autoVadEnabled = false
+            val reloaded = DesktopPreferences(prefsFile)
+            assertFalse(reloaded.autoVadEnabled)
+            assertEquals(0, reloaded.overlayHistoryLines)
+
+            val hub = DesktopEngineHub(
+                prefs = prefs,
+                historyRepo = DesktopHistoryRepository(File(dir, "hist.json"))
+            )
+            try {
+                assertFalse(hub.currentVadConfig().autoVadEnabled)
+                val summary = hub.applySmartAutoConfig()
+                assertTrue(summary.isNotBlank())
+                assertTrue(prefs.autoVadEnabled)
+                assertTrue(hub.currentVadConfig().autoVadEnabled)
+                assertEquals(DesktopTranslatorBackend.CTRANSLATE2, prefs.translatorBackend)
+                assertEquals("opus_mt", prefs.ct2PreferredMode)
+                assertEquals(1, prefs.overlayHistoryLines)
+            } finally {
+                hub.close()
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

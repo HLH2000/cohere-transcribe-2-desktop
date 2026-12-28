@@ -13,6 +13,7 @@ public struct VadConfig: Equatable, Sendable {
     public var minInterimMs: Int
     public var enableInterim: Bool
     public var enableStrictVadFilter: Bool
+    public var autoVadEnabled: Bool
 
     public init(
         startThreshold: Float = 0.45,
@@ -26,7 +27,8 @@ public struct VadConfig: Equatable, Sendable {
         interimIntervalMs: Int = 1_000,
         minInterimMs: Int = 800,
         enableInterim: Bool = true,
-        enableStrictVadFilter: Bool = false
+        enableStrictVadFilter: Bool = false,
+        autoVadEnabled: Bool = false
     ) {
         self.startThreshold = startThreshold
         self.endThreshold = endThreshold
@@ -40,7 +42,33 @@ public struct VadConfig: Equatable, Sendable {
         self.minInterimMs = minInterimMs
         self.enableInterim = enableInterim
         self.enableStrictVadFilter = enableStrictVadFilter
+        self.autoVadEnabled = autoVadEnabled
     }
+}
+
+public enum AutoVadNoiseLevel: String, Equatable, Sendable {
+    case quiet
+    case moderate
+    case bgmNoisy
+}
+
+public enum AutoVadPace: String, Equatable, Sendable {
+    case fast
+    case normal
+    case deliberate
+}
+
+public struct AutoVadTelemetry: Equatable, Sendable {
+    public let enabled: Bool
+    public let effectiveStartThreshold: Float
+    public let effectiveEndThreshold: Float
+    public let effectiveHangoverMs: Int
+    public let effectiveSoftSplitMs: Int
+    public let effectiveHardSplitMs: Int
+    public let ambientProbEma: Float
+    public let ambientRmsEma: Float
+    public let noiseLevel: AutoVadNoiseLevel
+    public let speechPace: AutoVadPace
 }
 
 public enum SegmenterEvent: Equatable, Sendable {
@@ -49,7 +77,7 @@ public enum SegmenterEvent: Equatable, Sendable {
 }
 
 /// Low-latency streaming speech segmenter built for 512-sample (32 ms @ 16 kHz) VAD frames.
-/// Mirrors `LiveSpeechSegmenter.kt` with Android v1.6.0 low-latency defaults.
+/// Mirrors `LiveSpeechSegmenter.kt` with adaptive Auto-VAD EMA tracking.
 public final class LiveSpeechSegmenter {
     public let sampleRate: Int
     public let frameSamples: Int
@@ -70,6 +98,14 @@ public final class LiveSpeechSegmenter {
     private var trailingSilenceFrames = 0
     private var framesSinceLastInterim = 0
 
+    // Adaptive Auto-VAD online EMA state
+    private var ambientProbEma: Float = 0.05
+    private var ambientRmsEma: Float = 0.004
+    private var utteranceDurationEmaMs: Float = 2_400
+    private var interPauseEmaMs: Float = 550
+    private var recentHardSplitRatio: Float = 0
+    private var framesSinceLastEmission = 0
+
     public private(set) var lastSpeechProb: Float = 0
     public var isSpeaking: Bool { inSpeech }
 
@@ -87,6 +123,84 @@ public final class LiveSpeechSegmenter {
         self.frameScratch = Array(repeating: 0, count: frameSamples)
     }
 
+    public func autoVadTelemetry() -> AutoVadTelemetry {
+        let cfg = config
+        let noise: AutoVadNoiseLevel
+        if ambientProbEma < 0.09 {
+            noise = .quiet
+        } else if ambientProbEma < 0.18 {
+            noise = .moderate
+        } else {
+            noise = .bgmNoisy
+        }
+        let pace = resolveSpeechPace()
+        if !cfg.autoVadEnabled {
+            return AutoVadTelemetry(
+                enabled: false,
+                effectiveStartThreshold: cfg.startThreshold,
+                effectiveEndThreshold: cfg.endThreshold,
+                effectiveHangoverMs: cfg.hangoverSilenceMs,
+                effectiveSoftSplitMs: cfg.softSplitMs,
+                effectiveHardSplitMs: cfg.hardSplitMs,
+                ambientProbEma: ambientProbEma,
+                ambientRmsEma: ambientRmsEma,
+                noiseLevel: noise,
+                speechPace: pace
+            )
+        }
+        let effStart = resolveAutoStartThreshold()
+        let effEnd = resolveAutoEndThreshold(effStart)
+        let timings = resolveAutoTimings(pace)
+        return AutoVadTelemetry(
+            enabled: true,
+            effectiveStartThreshold: effStart,
+            effectiveEndThreshold: effEnd,
+            effectiveHangoverMs: timings.0,
+            effectiveSoftSplitMs: timings.1,
+            effectiveHardSplitMs: timings.2,
+            ambientProbEma: ambientProbEma,
+            ambientRmsEma: ambientRmsEma,
+            noiseLevel: noise,
+            speechPace: pace
+        )
+    }
+
+    private func resolveAutoStartThreshold() -> Float {
+        min(0.68, max(0.35, 0.36 + ambientProbEma * 0.95))
+    }
+
+    private func resolveAutoEndThreshold(_ effectiveStart: Float) -> Float {
+        min(0.46, max(0.22, effectiveStart * 0.62))
+    }
+
+    private func resolveSpeechPace() -> AutoVadPace {
+        if utteranceDurationEmaMs > 3_000 || recentHardSplitRatio > 0.35 || interPauseEmaMs < 350 {
+            return .fast
+        }
+        if utteranceDurationEmaMs < 1_500 && interPauseEmaMs > 700 {
+            return .deliberate
+        }
+        return .normal
+    }
+
+    private func resolveAutoTimings(_ pace: AutoVadPace) -> (Int, Int, Int) {
+        switch pace {
+        case .fast: return (250, 1_900, 3_400)
+        case .deliberate: return (400, 2_600, 4_600)
+        case .normal: return (310, 2_200, 3_900)
+        }
+    }
+
+    private func recordEmittedSegment(segmentFrames: Int, frameMs: Double, isHardSplit: Bool) {
+        let segMs = Float(Double(segmentFrames) * frameMs)
+        utteranceDurationEmaMs = min(8_000, max(400, 0.78 * utteranceDurationEmaMs + 0.22 * segMs))
+        if isHardSplit {
+            recentHardSplitRatio = min(1.0, recentHardSplitRatio + 0.35)
+        } else {
+            recentHardSplitRatio = max(0.0, recentHardSplitRatio * 0.72)
+        }
+    }
+
     public func reset() {
         pendingLen = 0
         preRollFrames.removeAll(keepingCapacity: true)
@@ -95,6 +209,12 @@ public final class LiveSpeechSegmenter {
         consecutiveStartFrames = 0
         trailingSilenceFrames = 0
         framesSinceLastInterim = 0
+        ambientProbEma = 0.05
+        ambientRmsEma = 0.004
+        utteranceDurationEmaMs = 2_400
+        interPauseEmaMs = 550
+        recentHardSplitRatio = 0
+        framesSinceLastEmission = 0
         lastSpeechProb = 0
     }
 
@@ -130,11 +250,33 @@ public final class LiveSpeechSegmenter {
         lastSpeechProb = prob
         let rms = EnergyVadDetector.computeRms(frame, length: frameSamples)
 
+        let autoVad = cfg.autoVadEnabled
+        let effectiveStart: Float
+        let effectiveEnd: Float
+        let effectiveHangoverMs: Int
+        let effectiveSoftSplitMs: Int
+        let effectiveHardSplitMs: Int
+        if autoVad {
+            effectiveStart = resolveAutoStartThreshold()
+            effectiveEnd = resolveAutoEndThreshold(effectiveStart)
+            let timings = resolveAutoTimings(resolveSpeechPace())
+            effectiveHangoverMs = timings.0
+            effectiveSoftSplitMs = timings.1
+            effectiveHardSplitMs = timings.2
+        } else {
+            effectiveStart = cfg.startThreshold
+            effectiveEnd = cfg.endThreshold
+            effectiveHangoverMs = cfg.hangoverSilenceMs
+            effectiveSoftSplitMs = cfg.softSplitMs
+            effectiveHardSplitMs = cfg.hardSplitMs
+        }
+        let useStrictFilter = cfg.enableStrictVadFilter || autoVad
+
         let maxPreRollFrames = max(1, Int(Double(cfg.preRollMs) / frameMs))
-        let hangoverFrames = max(1, Int(Double(cfg.hangoverSilenceMs) / frameMs))
+        let hangoverFrames = max(1, Int(Double(effectiveHangoverMs) / frameMs))
         let minSpeechFrames = max(1, Int(Double(cfg.minSpeechMs) / frameMs))
-        let softSplitFrames = max(minSpeechFrames + 1, Int(Double(cfg.softSplitMs) / frameMs))
-        let hardSplitFrames = max(softSplitFrames + 1, Int(Double(cfg.hardSplitMs) / frameMs))
+        let softSplitFrames = max(minSpeechFrames + 1, Int(Double(effectiveSoftSplitMs) / frameMs))
+        let hardSplitFrames = max(softSplitFrames + 1, Int(Double(effectiveHardSplitMs) / frameMs))
         let interimIntervalFrames = max(1, Int(Double(cfg.interimIntervalMs) / frameMs))
         let minInterimFrames = max(1, Int(Double(cfg.minInterimMs) / frameMs))
         let interimSuppressTailFrames = max(1, Int(450.0 / frameMs))
@@ -143,7 +285,17 @@ public final class LiveSpeechSegmenter {
         let hardSearchFrames = max(1, Int(1_200.0 / frameMs))
 
         if !inSpeech {
-            if prob >= cfg.startThreshold {
+            framesSinceLastEmission += 1
+            if autoVad && prob < 0.45 {
+                ambientProbEma += 0.02 * (prob - ambientProbEma)
+                if rms > 1e-6 {
+                    ambientRmsEma += 0.02 * (rms - ambientRmsEma)
+                }
+            }
+            let energyGuardPassed = !autoVad || ambientRmsEma <= 0.015 ||
+                rms >= ambientRmsEma * 1.15 || prob >= effectiveStart + 0.12
+
+            if prob >= effectiveStart && energyGuardPassed {
                 consecutiveStartFrames += 1
                 if preRollFrames.count >= maxPreRollFrames {
                     preRollFrames.removeFirst()
@@ -151,6 +303,13 @@ public final class LiveSpeechSegmenter {
                 preRollFrames.append(frame)
 
                 if consecutiveStartFrames >= max(1, cfg.minSpeechStartFrames) {
+                    if autoVad {
+                        let pauseMs = Double(framesSinceLastEmission) * frameMs
+                        if pauseMs >= 120.0 && pauseMs <= 5_000.0 {
+                            interPauseEmaMs = min(3_000, max(120, 0.80 * interPauseEmaMs + 0.20 * Float(pauseMs)))
+                        }
+                        framesSinceLastEmission = 0
+                    }
                     inSpeech = true
                     trailingSilenceFrames = 0
                     framesSinceLastInterim = 0
@@ -178,7 +337,7 @@ public final class LiveSpeechSegmenter {
         speechFrameRms.append(rms)
         framesSinceLastInterim += 1
 
-        if prob >= cfg.endThreshold {
+        if prob >= effectiveEnd {
             trailingSilenceFrames = 0
         } else {
             trailingSilenceFrames += 1
@@ -191,10 +350,10 @@ public final class LiveSpeechSegmenter {
             let dropTail = max(0, trailingSilenceFrames - tailKeepFrames)
             let endExclusive = max(0, currentCount - dropTail)
             let emit: Bool
-            if cfg.enableStrictVadFilter {
+            if useStrictFilter {
                 let minActive = max(3, minSpeechFrames / 2)
                 var active = 0
-                for i in 0..<endExclusive where speechFrameProbs[i] >= cfg.endThreshold {
+                for i in 0..<endExclusive where speechFrameProbs[i] >= effectiveEnd {
                     active += 1
                     if active >= minActive { break }
                 }
@@ -203,11 +362,13 @@ public final class LiveSpeechSegmenter {
                 emit = endExclusive >= minSpeechFrames
             }
             if emit {
+                if autoVad { recordEmittedSegment(segmentFrames: endExclusive, frameMs: frameMs, isHardSplit: false) }
                 events.append(.finalSegment(samples: flattenFrames(from: 0, to: endExclusive), reason: "pause"))
             }
             inSpeech = false
             trailingSilenceFrames = 0
             framesSinceLastInterim = 0
+            framesSinceLastEmission = 0
             clearSpeechBuffers()
             return
         }
@@ -216,6 +377,7 @@ public final class LiveSpeechSegmenter {
         if currentCount >= softSplitFrames && trailingSilenceFrames >= softDipFrames {
             let dropTail = max(0, trailingSilenceFrames - tailKeepFrames / 2)
             let endExclusive = max(minSpeechFrames, currentCount - dropTail)
+            if autoVad { recordEmittedSegment(segmentFrames: endExclusive, frameMs: frameMs, isHardSplit: false) }
             events.append(.finalSegment(samples: flattenFrames(from: 0, to: endExclusive), reason: "soft_split"))
             keepSuffixAsNextUtterance(from: endExclusive)
             trailingSilenceFrames = 0
@@ -227,7 +389,7 @@ public final class LiveSpeechSegmenter {
         if currentCount >= hardSplitFrames {
             let searchStart = max(minSpeechFrames, currentCount - hardSearchFrames)
             var bestIdx = currentCount - 1
-            if cfg.enableStrictVadFilter {
+            if useStrictFilter {
                 var bestScore = Float.infinity
                 for i in searchStart..<currentCount {
                     let prevIdx = max(0, i - 1)
@@ -254,6 +416,7 @@ public final class LiveSpeechSegmenter {
                 }
             }
             let splitExclusive = min(currentCount, max(minSpeechFrames, bestIdx + 1))
+            if autoVad { recordEmittedSegment(segmentFrames: splitExclusive, frameMs: frameMs, isHardSplit: true) }
             events.append(.finalSegment(samples: flattenFrames(from: 0, to: splitExclusive), reason: "hard_split"))
             keepSuffixAsNextUtterance(from: splitExclusive)
             trailingSilenceFrames = 0

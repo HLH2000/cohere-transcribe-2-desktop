@@ -88,6 +88,7 @@ data class LiveOverlayState(
     val audioBackendName: String = "",
     val vadSpeechProb: Float = 0f,
     val isVadSpeaking: Boolean = false,
+    val autoVadStatus: String = "",
     val audioLevel: Float = 0f,
     val drmSilenceWarning: Boolean = false,
     val stickyAutoLangCode: String = "",
@@ -571,7 +572,55 @@ class DesktopEngineHub(
             interimIntervalMs = 650,
             minInterimMs = 500,
             enableInterim = prefs.liveInterimEnabled,
-            enableStrictVadFilter = prefs.enableStrictVadFilter
+            enableStrictVadFilter = prefs.enableStrictVadFilter,
+            autoVadEnabled = prefs.autoVadEnabled
+        )
+    }
+
+    fun applySmartAutoConfig(): String {
+        val lang = _uiLanguage.value.resolve()
+        val isMac = DesktopPlatform.currentOs == DesktopOs.MACOS
+        val isWin = DesktopPlatform.currentOs == DesktopOs.WINDOWS
+        val physicalGpus = _detectedGpus.value.filter { !it.isSoftware }
+        val hasGpu = isMac || physicalGpus.isNotEmpty()
+        val threads = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(4, 8)
+        val hasGpuPlugin = isWin && (
+            DesktopGpuRuntimeManager.isPluginBundled(DesktopGpuPluginPack.WEBGPU) ||
+                DesktopGpuRuntimeManager.isPluginInstalled(DesktopGpuPluginPack.WEBGPU) ||
+                DesktopGpuRuntimeManager.isPluginInstalled(DesktopGpuPluginPack.CUDA_13) ||
+                DesktopGpuRuntimeManager.isPluginInstalled(DesktopGpuPluginPack.CUDA_12)
+            )
+        val recommendedAsr = if (isWin && physicalGpus.isNotEmpty() && hasGpuPlugin) {
+            DesktopModelVariant.COHERE_2_NANO_FP32
+        } else {
+            DesktopModelVariant.COHERE_2_NANO_INT8
+        }
+
+        prefs.numThreads = threads
+        prefs.ggufUseGpu = hasGpu
+        prefs.executionProvider = if (hasGpu) DesktopExecutionProvider.GPU_AUTO else DesktopExecutionProvider.CPU
+        prefs.selectedModelVariant = recommendedAsr
+        prefs.translatorBackend = DesktopTranslatorBackend.CTRANSLATE2
+        prefs.ct2PreferredMode = "opus_mt"
+        prefs.autoTranslate = true
+        prefs.autoVadEnabled = true
+        prefs.liveInterimEnabled = true
+        prefs.overlayHistoryLines = 1
+        prefs.autoUnloadIdleMinutes = 3
+
+        val asrShort = if (recommendedAsr == DesktopModelVariant.COHERE_2_NANO_FP32) "Nano FP32 GPU" else "Nano INT8"
+        val computeLabel = if (hasGpu) {
+            if (isMac) "Metal/CoreML" else "Auto GPU"
+        } else {
+            "CPU ${threads}T"
+        }
+        return pickText(
+            lang,
+            "已套用智慧配置：$asrShort • OPUS-MT 預設 • $computeLabel • ${threads}T • 自動 VAD • 雙句字幕",
+            "Smart config applied: $asrShort • OPUS-MT • $computeLabel • ${threads}T • Auto-VAD • 2-line captions",
+            "スマート設定を適用：$asrShort • OPUS-MT • $computeLabel • ${threads}T • 自動 VAD • 2行字幕",
+            "스마트 설정 적용: $asrShort • OPUS-MT • $computeLabel • ${threads}T • 자동 VAD • 2줄 자막",
+            "已应用智能配置：$asrShort • OPUS-MT 默认 • $computeLabel • ${threads}T • 自动 VAD • 双句字幕"
         )
     }
 
@@ -1212,9 +1261,10 @@ class DesktopEngineHub(
                     charsPerSec = charsPerSec,
                     sampleTranslation = lastSample,
                     note = when {
-                        avgMs < 120L -> pickText(lang, "極速 (<120ms)", "Ultra Fast", "超高速", "초고속", "极速 (<120ms)")
-                        avgMs < 350L -> pickText(lang, "流暢 (120–350ms)", "Smooth", "快適", "쾌적", "流畅 (120–350ms)")
-                        else -> pickText(lang, "偏慢 (>350ms)", "Heavy", "やや遅い", "다소 느림", "偏慢 (>350ms)")
+                        avgMs < 150L -> pickText(lang, "極速 (<150ms)", "Ultra Fast", "超高速", "초고속", "极速 (<150ms)")
+                        avgMs < 450L -> pickText(lang, "流暢 (150–450ms)", "Smooth", "快適", "쾌적", "流畅 (150–450ms)")
+                        avgMs < 900L -> pickText(lang, "一般 (450–900ms)", "Moderate", "標準", "보통", "一般 (450–900ms)")
+                        else -> pickText(lang, "偏慢 (>900ms)", "Heavy", "やや遅い", "다소 느림", "偏慢 (>900ms)")
                     }
                 )
             } catch (ce: CancellationException) {
@@ -1455,10 +1505,10 @@ class DesktopEngineHub(
                 )
             }
 
-            // Pick best recommendation (favor measured offline < 250ms, then fastest measured)
+            // Pick best recommendation (favor measured offline <= 450ms, then fastest measured)
             val measured = entries.filter { it.status == DesktopBenchmarkStatus.MEASURED }
             val fastOffline = measured
-                .filter { it.engineId != DesktopGuideEngineId.GOOGLE_DIRECT && it.avgLatencyMs <= 250L }
+                .filter { it.engineId != DesktopGuideEngineId.GOOGLE_DIRECT && it.avgLatencyMs <= 450L }
                 .minByOrNull { it.avgLatencyMs }
             val best = fastOffline ?: measured.minByOrNull { it.avgLatencyMs } ?: entries.firstOrNull {
                 it.engineId == DesktopGuideEngineId.OPUS_MT_CT2

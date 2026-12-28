@@ -1,173 +1,289 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+private enum IOSSettingsStep: Int, CaseIterable, Identifiable {
+    case step1Cohere = 0
+    case step2Translation = 1
+    case step3SubtitleVad = 2
+    case step4Advanced = 3
+
+    var id: Int { rawValue }
+}
+
 struct SettingsModelsView: View {
     @ObservedObject var hub: IOSEngineHub
     @ObservedObject var prefs: IOSPreferences
     @ObservedObject var downloadManager: IOSModelDownloadManager
+
+    @State private var activeStep: IOSSettingsStep = .step1Cohere
+    @State private var autoConfigBanner: String?
     @State private var showCustomModelPicker = false
+    @State private var showAsrGuide = false
+    @State private var showTxGuide = false
+    @State private var showBenchmark = false
+    @State private var showManualVad = false
+    @State private var showFilters = false
 
     private var lang: IOSResolvedLanguage { prefs.resolvedUiLanguage }
     private var strings: IOSAppStrings { prefs.strings }
     private let accent = Color(red: 56/255, green: 189/255, blue: 248/255)
 
+    private var step1Done: Bool {
+        hub.loadedEngine != nil || IOSModelVariant.allCases.contains { $0.isDownloaded(customPath: prefs.customModelPath) }
+    }
+
+    private var step2Done: Bool {
+        if !prefs.autoTranslate { return true }
+        switch prefs.translatorBackend {
+        case .marianMt: return !hub.marianTranslator.installedPacks.isEmpty
+        case .localQwen: return !hub.qwenTranslator.downloadedVariants.isEmpty
+        default: return true
+        }
+    }
+
     var body: some View {
         Form {
+            // 1-Click Smart Auto-Configure
             Section {
-                Picker(strings.uiLanguageLabel, selection: $prefs.uiLanguage) {
-                    ForEach(IOSUiLanguage.allCases) { option in
-                        Text(option.nativeName).tag(option)
-                    }
-                }
-                .onChange(of: prefs.uiLanguage) { _, _ in
-                    hub.refreshLocalizedPlaceholders()
-                }
-            } header: {
-                Text(strings.uiLanguageLabel)
-            } footer: {
-                Text(strings.uiLanguageFooter)
-            }
-
-            Section(strings.sectionMemory) {
-                let ramGB = IOSModelVariant.physicalMemoryGB
-                HStack {
-                    Image(systemName: IOSModelVariant.isFullModelMemoryRecommended ? "checkmark.shield.fill" : "memorychip")
-                        .foregroundColor(IOSModelVariant.isFullModelMemoryRecommended ? .green : accent)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(strings.detectedRam(ramGB))
-                            .font(.subheadline.weight(.semibold))
-                        Text(IOSModelVariant.isFullModelMemoryRecommended
-                             ? strings.ramSufficient
-                             : strings.ramRecommendNano)
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
-                }
-            }
-
-            Section(strings.sectionCohereModels) {
-                ForEach(IOSModelVariant.allCases) { variant in
-                    modelRow(variant)
-                }
-
-                if let active = downloadManager.activeDownload {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ProgressView(value: active.fraction).tint(accent)
-                        HStack {
-                            Text(active.statusText).font(.caption2).foregroundColor(.secondary)
-                            Spacer()
-                            Button(strings.cancelDownload, role: .destructive) { downloadManager.cancel() }
-                                .font(.caption2.bold())
-                        }
-                    }
-                }
-                if let err = downloadManager.lastError {
-                    Text(err).font(.caption).foregroundColor(.red)
-                }
-                Text("說明 • 主流支援語言：繁／簡中文、英、日、韓、法、德、西、義、葡、荷、波、希、越、阿（共 14 語 + 自動偵測）。Nano INT8 低延遲省記憶體，Full INT8 高準確率但建議較大 RAM。")
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
-            }
-
-            Section(strings.sectionInference) {
-                Picker("Execution Provider", selection: $prefs.executionProvider) {
-                    ForEach(IOSExecutionProvider.allCases) { ep in
-                        Text(ep.displayName(in: lang)).tag(ep)
-                    }
-                }
-                Text(prefs.executionProvider.description(in: lang))
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
-
-                Stepper(strings.cpuThreads(prefs.numThreads), value: $prefs.numThreads, in: 1...8)
-                Toggle(strings.cpuSpinWait, isOn: $prefs.cpuAllowSpinning)
-
-                if hub.loadedEngine != nil {
-                    Button(strings.applyAndReload) { hub.loadSelectedModel() }
-                    Button(strings.unloadReleaseMem, role: .destructive) { hub.unloadModel() }
-                }
-            }
-
-            Section(strings.sectionTranslation) {
-                Picker(strings.translationEngine, selection: $prefs.translatorBackend) {
-                    ForEach(IOSTranslatorBackend.allCases) { backend in
-                        Text(backend.displayName(in: lang)).tag(backend)
-                    }
-                }
-                Toggle(strings.convertTraditional, isOn: $prefs.convertChineseToTraditional)
-
-                Text("主流支援語言：MarianMT 覆蓋中／英／日／韓／法／德／西／義／葡／荷／波／希／越／阿；Qwen3.5 與 Google 直譯支援全球主流多語。建議即時字幕優先使用 MarianMT。")
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
-
-                if prefs.translatorBackend == .localQwen {
-                    Text(strings.localQwenHint)
-                        .font(.caption2)
+                HStack(spacing: 10) {
+                    Image(systemName: "sparkles")
                         .foregroundColor(accent)
+                        .font(.title3)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(iosPickText(lang, zhTW: "一鍵智慧最佳配置", en: "Smart Auto-Configure", ja: "ワンクリック最適設定", ko: "원클릭 자동 최적화", zhCN: "一键智能最佳配置"))
+                            .font(.subheadline.weight(.bold))
+                        Text(iosPickText(
+                            lang,
+                            zhTW: "依記憶體挑選模型 • MarianMT • 自動 VAD • 雙行字幕",
+                            en: "Auto RAM model • MarianMT • Auto-VAD • 2-line captions",
+                            ja: "RAM 自動判定 • MarianMT • 自動 VAD • 2行字幕",
+                            ko: "RAM 자동 선택 • MarianMT • 자동 VAD • 2줄 자막",
+                            zhCN: "按内存选择模型 • MarianMT • 自动 VAD • 双行字幕"
+                        ))
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    Button(iosPickText(lang, zhTW: "套用", en: "Apply", ja: "適用", ko: "적용", zhCN: "应用")) {
+                        autoConfigBanner = hub.applySmartAutoConfig()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+                if let banner = autoConfigBanner {
+                    Text(banner)
+                        .font(.caption2)
+                        .foregroundColor(.green)
                 }
 
-                if prefs.translatorBackend == .customApi {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(strings.customApiHint)
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
-                        HStack(spacing: 8) {
-                            Button("Qwen3.5 0.8B") {
-                                prefs.apiModel = "qwen3.5:0.8b"
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            Button("Qwen3.5 2B") {
-                                prefs.apiModel = "qwen3.5:2b"
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                        }
-                    }
-                    .padding(.vertical, 2)
+                // Guided 1-2-3-4 Step Selector
+                Picker(iosPickText(lang, zhTW: "設定步驟", en: "Setup Step", ja: "設定ステップ", ko: "설정 단계", zhCN: "设置步骤"), selection: $activeStep) {
+                    Text("\(step1Done ? "✓ " : "1 ")Cohere").tag(IOSSettingsStep.step1Cohere)
+                    Text("\(step2Done ? "✓ " : "2 ")\(iosPickText(lang, zhTW: "翻譯", en: "Trans", ja: "翻訳", ko: "번역", zhCN: "翻译"))").tag(IOSSettingsStep.step2Translation)
+                    Text("\(prefs.autoVadEnabled ? "✓ " : "3 ")\(iosPickText(lang, zhTW: "字幕/VAD", en: "Sub/VAD", ja: "字幕/VAD", ko: "자막/VAD", zhCN: "字幕/VAD"))").tag(IOSSettingsStep.step3SubtitleVad)
+                    Text("4 \(iosPickText(lang, zhTW: "進階", en: "More", ja: "詳細", ko: "고급", zhCN: "进阶"))").tag(IOSSettingsStep.step4Advanced)
+                }
+                .pickerStyle(.segmented)
+            }
 
-                    TextField("API Endpoint URL", text: $prefs.apiEndpoint)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    TextField("Model (e.g. gpt-4o-mini / qwen3.5:0.8b)", text: $prefs.apiModel)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    SecureField("API Key (optional for Ollama)", text: $prefs.apiKey)
+            switch activeStep {
+            case .step1Cohere:
+                step1CohereSections
+            case .step2Translation:
+                step2TranslationSections
+            case .step3SubtitleVad:
+                step3SubtitleVadSections
+            case .step4Advanced:
+                step4AdvancedSections
+            }
+        }
+        .fileImporter(
+            isPresented: $showCustomModelPicker,
+            allowedContentTypes: [.folder],
+            allowsMultipleSelection: false
+        ) { result in
+            if case .success(let urls) = result, let folder = urls.first {
+                _ = folder.startAccessingSecurityScopedResource()
+                prefs.customModelPath = folder.path
+                prefs.selectedModelVariant = .customLocal
+                hub.loadSelectedModel()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var step1CohereSections: some View {
+        Section(iosPickText(lang, zhTW: "步驟 1：Cohere Transcribe 2.0 語音模型", en: "Step 1: Cohere Transcribe 2.0 Speech Model", ja: "ステップ 1：Cohere 音声モデル", ko: "단계 1: Cohere 음성 모델", zhCN: "步骤 1：Cohere 语音模型")) {
+            let ramGB = IOSModelVariant.physicalMemoryGB
+            HStack {
+                Image(systemName: IOSModelVariant.isFullModelMemoryRecommended ? "checkmark.shield.fill" : "memorychip")
+                    .foregroundColor(IOSModelVariant.isFullModelMemoryRecommended ? .green : accent)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(strings.detectedRam(ramGB))
+                        .font(.subheadline.weight(.semibold))
+                    Text(IOSModelVariant.isFullModelMemoryRecommended ? strings.ramSufficient : strings.ramRecommendNano)
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
                 }
             }
 
-            IOSBenchmarkSection(hub: hub, accent: accent)
+            Picker(iosPickText(lang, zhTW: "選擇模型版本", en: "ASR Model Variant", ja: "モデル選択", ko: "모델 선택", zhCN: "选择模型版本"), selection: $prefs.selectedModelVariant) {
+                ForEach(IOSModelVariant.allCases) { variant in
+                    Text(variant.displayName(in: lang)).tag(variant)
+                }
+            }
+            .pickerStyle(.menu)
 
-            IOSMarianPacksSection(marian: hub.marianTranslator, prefs: prefs, accent: accent)
+            modelControls(prefs.selectedModelVariant)
 
-            IOSQwenLocalSection(qwen: hub.qwenTranslator, prefs: prefs, accent: accent)
-
-            Section(strings.sectionPiP) {
-                Picker(strings.pipAspectLabel, selection: $prefs.pipAspectPreset) {
-                    ForEach(PiPSubtitleAspectPreset.allCases) { preset in
-                        Text(preset.displayName(in: lang)).tag(preset)
+            if let active = downloadManager.activeDownload {
+                VStack(alignment: .leading, spacing: 6) {
+                    ProgressView(value: active.fraction).tint(accent)
+                    HStack {
+                        Text(active.statusText).font(.caption2).foregroundColor(.secondary)
+                        Spacer()
+                        Button(strings.cancelDownload, role: .destructive) { downloadManager.cancel() }
+                            .font(.caption2.bold())
                     }
                 }
-                Toggle(strings.pipShowOrig, isOn: $prefs.pipShowOriginal)
-                VStack(alignment: .leading) {
-                    Text(strings.pipFontLabel(Int(prefs.pipFontSize))).font(.caption)
-                    Slider(value: $prefs.pipFontSize, in: 14...30, step: 1)
-                }
-                Text(strings.pipHint)
+            }
+            if let err = downloadManager.lastError {
+                Text(err).font(.caption).foregroundColor(.red)
+            }
+
+            DisclosureGroup(iosPickText(lang, zhTW: "模型說明與主流支援語言（14 語 + 自動偵測）", en: "Supported Languages & Guide", ja: "対応言語とガイド", ko: "지원 언어 및 가이드", zhCN: "模型说明与支持语言"), isExpanded: $showAsrGuide) {
+                Text("主流支援語言：繁／簡中文、英、日、韓、法、德、西、義、葡、荷、波、希、越、阿（共 14 語 + 自動偵測）。Nano INT8 低延遲省記憶體，Full INT8 高準確率但建議較大 RAM。")
                     .font(.caption2)
                     .foregroundColor(.secondary)
             }
-            .onChange(of: prefs.pipAspectPreset) { _, newPreset in
-                hub.pipManager.applyAppearance(showOriginal: prefs.pipShowOriginal, fontSize: prefs.pipFontSize, aspectPreset: newPreset)
+        }
+
+        Section {
+            Button(iosPickText(lang, zhTW: "下一步：2 翻譯引擎 →", en: "Next: 2 Translation →", ja: "次へ：2 翻訳 →", ko: "다음: 2 번역 →", zhCN: "下一步：2 翻译引擎 →")) {
+                activeStep = .step2Translation
             }
-            .onChange(of: prefs.pipShowOriginal) { _, newVal in
-                hub.pipManager.applyAppearance(showOriginal: newVal, fontSize: prefs.pipFontSize, aspectPreset: prefs.pipAspectPreset)
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    @ViewBuilder
+    private var step2TranslationSections: some View {
+        Section(iosPickText(lang, zhTW: "步驟 2：即時翻譯引擎（獨立設定）", en: "Step 2: Live Translation Engine", ja: "ステップ 2：翻訳エンジン", ko: "단계 2: 번역 엔진", zhCN: "步骤 2：实时翻译引擎")) {
+            Toggle(strings.autoTranslate, isOn: $prefs.autoTranslate)
+            Toggle(strings.convertTraditional, isOn: $prefs.convertChineseToTraditional)
+
+            Picker(strings.translationEngine, selection: $prefs.translatorBackend) {
+                ForEach(IOSTranslatorBackend.allCases) { backend in
+                    Text(backend.displayName(in: lang)).tag(backend)
+                }
             }
-            .onChange(of: prefs.pipFontSize) { _, newSize in
-                hub.pipManager.applyAppearance(showOriginal: prefs.pipShowOriginal, fontSize: newSize, aspectPreset: prefs.pipAspectPreset)
+            .pickerStyle(.menu)
+
+            DisclosureGroup(iosPickText(lang, zhTW: "引擎差異說明與主流支援語言", en: "Engine Guide & Languages", ja: "エンジン比較と対応言語", ko: "엔진 설명 및 지원 언어", zhCN: "引擎差异说明与支持语言"), isExpanded: $showTxGuide) {
+                Text("主流支援語言：MarianMT 覆蓋中／英／日／韓／法／德／西／義／葡／荷／波／希／越／阿，免網路且極速省電。Qwen3.5 與 Google 直譯支援全球主流多語；建議即時字幕優先使用 MarianMT。")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
             }
 
-            Section(strings.sectionVad) {
+            if prefs.translatorBackend == .customApi {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(strings.customApiHint)
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                    HStack(spacing: 8) {
+                        Button("Qwen3.5 0.8B") { prefs.apiModel = "qwen3.5:0.8b" }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        Button("Qwen3.5 2B") { prefs.apiModel = "qwen3.5:2b" }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                    }
+                }
+                TextField("API Endpoint URL", text: $prefs.apiEndpoint)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                TextField("Model (e.g. gpt-4o-mini / qwen3.5:0.8b)", text: $prefs.apiModel)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                SecureField("API Key (optional for Ollama)", text: $prefs.apiKey)
+            }
+        }
+
+        if prefs.translatorBackend == .marianMt || prefs.translatorBackend == .hybridDirect {
+            IOSMarianPacksSection(marian: hub.marianTranslator, prefs: prefs, accent: accent)
+        }
+
+        if prefs.translatorBackend == .localQwen {
+            IOSQwenLocalSection(qwen: hub.qwenTranslator, prefs: prefs, accent: accent)
+        }
+
+        IOSBenchmarkSection(hub: hub, accent: accent, showBenchmark: $showBenchmark)
+
+        Section {
+            HStack {
+                Button(iosPickText(lang, zhTW: "← 1 語音", en: "← 1 Speech", ja: "← 1 音声", ko: "← 1 음성", zhCN: "← 1 语音")) {
+                    activeStep = .step1Cohere
+                }
+                Spacer()
+                Button(iosPickText(lang, zhTW: "下一步：3 字幕與 VAD →", en: "Next: 3 Subtitles →", ja: "次へ：3 字幕 →", ko: "다음: 3 자막 →", zhCN: "下一步：3 字幕与 VAD →")) {
+                    activeStep = .step3SubtitleVad
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var step3SubtitleVadSections: some View {
+        Section(strings.sectionPiP) {
+            Picker(iosPickText(lang, zhTW: "同時顯示歷史句數", en: "Visible History Lines", ja: "同時表示する履歴行数", ko: "동시 표시 줄 수", zhCN: "同时显示历史句数"), selection: $prefs.overlayHistoryLines) {
+                Text(iosPickText(lang, zhTW: "1 句（僅當前）", en: "1 Line", ja: "1行", ko: "1줄", zhCN: "1 句")).tag(0)
+                Text(iosPickText(lang, zhTW: "2 句（含上一句）", en: "2 Lines (+prev)", ja: "2行 (+前句)", ko: "2줄 (+이전)", zhCN: "2 句 (+上一句)")).tag(1)
+                Text(iosPickText(lang, zhTW: "3 句（含上上句）", en: "3 Lines (+2 prev)", ja: "3行 (+2前句)", ko: "3줄 (+2이전)", zhCN: "3 句 (+上上句)")).tag(2)
+            }
+            .pickerStyle(.segmented)
+
+            Picker(strings.pipAspectLabel, selection: $prefs.pipAspectPreset) {
+                ForEach(PiPSubtitleAspectPreset.allCases) { preset in
+                    Text(preset.displayName(in: lang)).tag(preset)
+                }
+            }
+            Toggle(strings.pipShowOrig, isOn: $prefs.pipShowOriginal)
+            VStack(alignment: .leading) {
+                Text(strings.pipFontLabel(Int(prefs.pipFontSize))).font(.caption)
+                Slider(value: $prefs.pipFontSize, in: 14...30, step: 1)
+            }
+            Text(strings.pipHint)
+                .font(.caption2)
+                .foregroundColor(.secondary)
+        }
+        .onChange(of: prefs.overlayHistoryLines) { _, newLines in
+            hub.pipManager.applyAppearance(showOriginal: prefs.pipShowOriginal, fontSize: prefs.pipFontSize, aspectPreset: prefs.pipAspectPreset, historyLineCount: newLines)
+        }
+        .onChange(of: prefs.pipAspectPreset) { _, newPreset in
+            hub.pipManager.applyAppearance(showOriginal: prefs.pipShowOriginal, fontSize: prefs.pipFontSize, aspectPreset: newPreset, historyLineCount: prefs.overlayHistoryLines)
+        }
+        .onChange(of: prefs.pipShowOriginal) { _, newVal in
+            hub.pipManager.applyAppearance(showOriginal: newVal, fontSize: prefs.pipFontSize, aspectPreset: prefs.pipAspectPreset, historyLineCount: prefs.overlayHistoryLines)
+        }
+        .onChange(of: prefs.pipFontSize) { _, newSize in
+            hub.pipManager.applyAppearance(showOriginal: prefs.pipShowOriginal, fontSize: newSize, aspectPreset: prefs.pipAspectPreset, historyLineCount: prefs.overlayHistoryLines)
+        }
+
+        Section(iosPickText(lang, zhTW: "自適應自動 VAD（免手動調整）", en: "Adaptive Auto-VAD", ja: "適応型自動 VAD", ko: "적응형 자동 VAD", zhCN: "自适应自动 VAD")) {
+            Toggle(iosPickText(lang, zhTW: "啟用自動 VAD（線上底噪 + 語速追蹤）", en: "Enable Auto-VAD (noise floor + pace)", ja: "自動 VAD を有効化", ko: "자동 VAD 사용", zhCN: "启用自动 VAD"), isOn: $prefs.autoVadEnabled)
+            Text(
+                !hub.liveState.autoVadStatus.isEmpty
+                    ? hub.liveState.autoVadStatus
+                    : (prefs.autoVadEnabled
+                        ? iosPickText(lang, zhTW: "自動 VAD 待命中：開始即時辨識後顯示底噪與語速狀態", en: "Auto-VAD armed: live status appears during capture", ja: "自動 VAD 待機中", ko: "자동 VAD 대기 중", zhCN: "自动 VAD 待命中")
+                        : iosPickText(lang, zhTW: "已切換為手動 VAD 模式", en: "Manual VAD mode active", ja: "手動 VAD モード", ko: "수동 VAD 모드", zhCN: "已切换为手动 VAD"))
+            )
+            .font(.caption2)
+            .foregroundColor(prefs.autoVadEnabled ? accent : .secondary)
+
+            Toggle(strings.enableInterim, isOn: $prefs.liveInterimEnabled)
+
+            DisclosureGroup(iosPickText(lang, zhTW: "手動微調 VAD 參數與預設檔", en: "Manual VAD Sliders & Presets", ja: "手動 VAD スライダー", ko: "수동 VAD 설정", zhCN: "手动微调 VAD 参数"), isExpanded: $showManualVad) {
                 HStack(spacing: 8) {
                     Button(strings.presetFast) {
                         prefs.vadThreshold = 0.42
@@ -188,85 +304,118 @@ struct SettingsModelsView: View {
                         prefs.liveInterimEnabled = false
                     }.buttonStyle(.bordered)
                 }
-
                 VStack(alignment: .leading) {
                     Text(strings.vadThresholdLabel(prefs.vadThreshold)).font(.caption)
                     Slider(value: $prefs.vadThreshold, in: 0.25...0.75, step: 0.01)
                 }
                 Stepper(strings.vadHangoverLabel(prefs.vadHangoverMs), value: $prefs.vadHangoverMs, in: 180...1000, step: 20)
                 Stepper(strings.vadHardSplitLabel(prefs.vadHardSplitMs), value: $prefs.vadHardSplitMs, in: 2500...9000, step: 200)
-                Toggle(strings.enableInterim, isOn: $prefs.liveInterimEnabled)
             }
 
-            Section(header: Text(strings.sectionFilters)) {
+            DisclosureGroup(strings.sectionFilters, isExpanded: $showFilters) {
                 Toggle(strings.toggleSticky, isOn: $prefs.enableStickyAutoLanguage)
                 Toggle(strings.toggleRepGuard, isOn: $prefs.enableRepetitionGuard)
                 Toggle(strings.toggleSanitizer, isOn: $prefs.enableTranscriptSanitizer)
                 Toggle(strings.toggleStrictVad, isOn: $prefs.enableStrictVadFilter)
             }
         }
-        .fileImporter(
-            isPresented: $showCustomModelPicker,
-            allowedContentTypes: [.folder],
-            allowsMultipleSelection: false
-        ) { result in
-            if case .success(let urls) = result, let folder = urls.first {
-                _ = folder.startAccessingSecurityScopedResource()
-                prefs.customModelPath = folder.path
-                prefs.selectedModelVariant = .customLocal
-                hub.loadSelectedModel()
+
+        Section {
+            HStack {
+                Button(iosPickText(lang, zhTW: "← 2 翻譯", en: "← 2 Translation", ja: "← 2 翻訳", ko: "← 2 번역", zhCN: "← 2 翻译")) {
+                    activeStep = .step2Translation
+                }
+                Spacer()
+                Button(iosPickText(lang, zhTW: "下一步：4 進階 →", en: "Next: 4 Advanced →", ja: "次へ：4 詳細 →", ko: "다음: 4 고급 →", zhCN: "下一步：4 进阶 →")) {
+                    activeStep = .step4Advanced
+                }
             }
         }
     }
 
     @ViewBuilder
-    private func modelRow(_ variant: IOSModelVariant) -> some View {
+    private var step4AdvancedSections: some View {
+        Section {
+            Picker(strings.uiLanguageLabel, selection: $prefs.uiLanguage) {
+                ForEach(IOSUiLanguage.allCases) { option in
+                    Text(option.nativeName).tag(option)
+                }
+            }
+            .onChange(of: prefs.uiLanguage) { _, _ in
+                hub.refreshLocalizedPlaceholders()
+            }
+        } header: {
+            Text(strings.uiLanguageLabel)
+        } footer: {
+            Text(strings.uiLanguageFooter)
+        }
+
+        Section(strings.sectionInference) {
+            Picker("Execution Provider", selection: $prefs.executionProvider) {
+                ForEach(IOSExecutionProvider.allCases) { ep in
+                    Text(ep.displayName(in: lang)).tag(ep)
+                }
+            }
+            Text(prefs.executionProvider.description(in: lang))
+                .font(.caption2)
+                .foregroundColor(.secondary)
+
+            Stepper(strings.cpuThreads(prefs.numThreads), value: $prefs.numThreads, in: 1...8)
+            Toggle(strings.cpuSpinWait, isOn: $prefs.cpuAllowSpinning)
+
+            if hub.loadedEngine != nil {
+                Button(strings.applyAndReload) { hub.loadSelectedModel() }
+                Button(strings.unloadReleaseMem, role: .destructive) { hub.unloadModel() }
+            }
+        }
+
+        Section {
+            Button(iosPickText(lang, zhTW: "← 3 字幕與 VAD", en: "← 3 Subtitles", ja: "← 3 字幕", ko: "← 3 자막", zhCN: "← 3 字幕")) {
+                activeStep = .step3SubtitleVad
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func modelControls(_ variant: IOSModelVariant) -> some View {
         let downloaded = variant.isDownloaded(customPath: prefs.customModelPath)
-        let isSelected = prefs.selectedModelVariant == variant
+        let isLoaded = hub.loadedModelVariant == variant
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(variant.displayName(in: lang))
-                        .font(.subheadline.weight(.semibold))
-                    Text(variant.subtitle(in: lang))
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-                }
+                Text(variant.subtitle(in: lang))
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
                 Spacer()
-                if isSelected && hub.loadedModelVariant == variant {
+                if isLoaded {
                     Text(strings.inUse)
                         .font(.caption2.bold())
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(Color.green.opacity(0.25))
+                        .foregroundColor(.green)
                         .cornerRadius(6)
                 }
             }
-
             HStack(spacing: 10) {
                 if variant == .customLocal {
                     Button(strings.chooseModelFolder) { showCustomModelPicker = true }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                 } else if downloaded {
-                    Button(hub.loadedModelVariant == variant ? strings.reload : strings.loadModel) {
-                        prefs.selectedModelVariant = variant
+                    Button(isLoaded ? strings.reload : strings.loadModel) {
                         hub.loadSelectedModel()
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
 
                     Button(strings.deleteFiles, role: .destructive) {
-                        if hub.loadedModelVariant == variant {
-                            hub.unloadModel()
-                        }
+                        if isLoaded { hub.unloadModel() }
                         try? FileManager.default.removeItem(at: variant.directoryURL())
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                 } else {
                     Button("\(strings.download) (\(LatencyFormatter.formatBytes(variant.totalApproxBytes)))") {
-                        prefs.selectedModelVariant = variant
                         Task {
                             try? await downloadManager.download(variant: variant)
                             if variant.isDownloaded() {
@@ -280,80 +429,94 @@ struct SettingsModelsView: View {
                 }
             }
         }
-        .padding(.vertical, 4)
     }
 }
 
 private struct IOSBenchmarkSection: View {
     @ObservedObject var hub: IOSEngineHub
     let accent: Color
+    @Binding var showBenchmark: Bool
 
     var body: some View {
-        Section("本機翻譯效能實測（Benchmark）與推薦指引") {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("實測比較 MarianMT、Qwen3.5 與 Google 直譯")
-                        .font(.caption)
-                    Text("測試後會自動卸載暫存載入的 Qwen3.5 模型")
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-                }
-                Spacer()
-                Button(hub.isBenchmarkRunning ? "實測中…" : "執行實測") {
-                    hub.runTranslationBenchmark()
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-                .disabled(hub.isBenchmarkRunning)
-            }
-
-            if let report = hub.benchmarkReport {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(report.recommendationReason)
-                        .font(.caption.weight(.semibold))
-                        .foregroundColor(.green)
-                    if report.recommendedBackend != nil {
-                        Button("套用推薦引擎") {
-                            hub.applyBenchmarkRecommendation()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    }
-                }
-                .padding(.vertical, 2)
-
-                ForEach(report.entries) { entry in
+        Section {
+            DisclosureGroup("本機翻譯效能實測（Benchmark）與推薦", isExpanded: $showBenchmark) {
+                HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        HStack {
-                            Text(entry.engineName)
-                                .font(.caption.weight(.semibold))
-                            Spacer()
+                        Text("實測比較 MarianMT、Qwen3.5 與 Google 直譯")
+                            .font(.caption)
+                        Text("測試後自動卸載暫存載入的 Qwen3.5 模型")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    Button(hub.isBenchmarkRunning ? "實測中…" : "執行實測") {
+                        showBenchmark = true
+                        hub.runTranslationBenchmark()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(hub.isBenchmarkRunning)
+                }
+
+                if let report = hub.benchmarkReport {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(report.recommendationReason)
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.green)
+                        if report.recommendedBackend != nil {
+                            Button("套用推薦引擎") {
+                                hub.applyBenchmarkRecommendation()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                    }
+                    .padding(.vertical, 2)
+
+                    ForEach(report.entries) { entry in
+                        let badge: (String, Color) = {
                             switch entry.status {
                             case .measured:
+                                if entry.avgLatencyMs < 150 { return ("極速", .green) }
+                                if entry.avgLatencyMs < 450 { return ("流暢", accent) }
+                                if entry.avgLatencyMs < 900 { return ("中等", .orange) }
+                                return ("偏慢", .red)
+                            case .notInstalled:
+                                return ("未安裝", .secondary)
+                            case .failed:
+                                return ("失敗", .red)
+                            }
+                        }()
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 8) {
+                                Text(entry.engineName)
+                                    .font(.caption.weight(.semibold))
+                                    .lineLimit(2)
+                                Spacer()
+                                Text(badge.0)
+                                    .font(.caption2.bold())
+                                    .foregroundColor(badge.1)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(badge.1.opacity(0.18))
+                                    .cornerRadius(6)
+                            }
+                            if entry.status == .measured {
                                 Text("\(entry.avgLatencyMs) ms • \(String(format: "%.1f", entry.charsPerSec)) c/s")
                                     .font(.caption2)
-                                    .foregroundColor(accent)
-                            case .notInstalled:
-                                Text("未安裝")
+                                    .foregroundColor(.secondary)
+                            }
+                            if !entry.sampleTranslation.isEmpty {
+                                Text("↳ \(entry.sampleTranslation)")
                                     .font(.caption2)
                                     .foregroundColor(.secondary)
-                            case .failed:
-                                Text("測試失敗")
+                            } else if !entry.note.isEmpty {
+                                Text(entry.note)
                                     .font(.caption2)
-                                    .foregroundColor(.red)
+                                    .foregroundColor(.secondary)
                             }
                         }
-                        if !entry.sampleTranslation.isEmpty {
-                            Text("↳ \(entry.sampleTranslation)")
-                                .font(.caption2)
-                                .foregroundColor(.secondary)
-                                .lineLimit(1)
-                        } else if !entry.note.isEmpty {
-                            Text(entry.note)
-                                .font(.caption2)
-                                .foregroundColor(.secondary)
-                                .lineLimit(1)
-                        }
+                        .padding(.vertical, 2)
                     }
                 }
             }
@@ -500,6 +663,13 @@ private struct IOSQwenLocalSection: View {
             Toggle(strings.enableMetal, isOn: $prefs.qwenUseMetal)
                 .font(.caption)
 
+            Picker(iosPickText(lang, zhTW: "選擇 Qwen3.5 模型", en: "Qwen3.5 Model", ja: "Qwen3.5 モデル", ko: "Qwen3.5 모델", zhCN: "选择 Qwen3.5 模型"), selection: $prefs.selectedQwenVariant) {
+                ForEach(IOSQwenModelVariant.allCases) { variant in
+                    Text(variant.displayName(in: lang)).tag(variant)
+                }
+            }
+            .pickerStyle(.menu)
+
             if let activeVar = qwen.activeDownloadVariant {
                 VStack(alignment: .leading, spacing: 6) {
                     ProgressView(value: qwen.downloadFraction).tint(accent)
@@ -532,84 +702,51 @@ private struct IOSQwenLocalSection: View {
                 Text(err).font(.caption).foregroundColor(.red)
             }
 
-            ForEach(IOSQwenModelVariant.allCases) { variant in
-                let installed = qwen.downloadedVariants.contains(variant)
-                let isLoaded = qwen.loadedVariant == variant
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(variant.displayName(in: lang))
-                                .font(.subheadline.weight(.semibold))
-                            Text(installed ? "\(strings.readyPrefix)\(variant.subtitle(in: lang))" : variant.subtitle(in: lang))
-                                .font(.caption2)
-                                .foregroundColor(installed ? .green : .secondary)
-                        }
-                        Spacer()
-                        if isLoaded {
-                            Text(strings.inUse)
-                                .font(.caption2.bold())
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Color.green.opacity(0.25))
-                                .cornerRadius(6)
-                        }
-                    }
+            let variant = prefs.selectedQwenVariant
+            let installed = qwen.downloadedVariants.contains(variant)
+            let isLoaded = qwen.loadedVariant == variant
+            VStack(alignment: .leading, spacing: 6) {
+                Text(installed ? "\(strings.readyPrefix)\(variant.subtitle(in: lang))" : variant.subtitle(in: lang))
+                    .font(.caption2)
+                    .foregroundColor(installed ? .green : .secondary)
 
-                    HStack(spacing: 10) {
-                        if !variant.isBuiltInDownload {
-                            Button(strings.importGguf) {
-                                showGgufImporter = true
-                            }
+                HStack(spacing: 10) {
+                    if !variant.isBuiltInDownload {
+                        Button(strings.importGguf) { showGgufImporter = true }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
+                    }
+
+                    if installed {
+                        Button(isLoaded ? strings.reload : strings.loadAndEnable) {
+                            prefs.translatorBackend = .localQwen
+                            qwen.loadModel(variant: variant, numThreads: prefs.numThreads, useMetal: prefs.qwenUseMetal)
                         }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(qwen.isLoadingModel)
 
-                        if installed {
-                            Button(isLoaded ? strings.reload : strings.loadAndEnable) {
-                                prefs.selectedQwenVariant = variant
-                                prefs.translatorBackend = .localQwen
-                                qwen.loadModel(
-                                    variant: variant,
-                                    numThreads: prefs.numThreads,
-                                    useMetal: prefs.qwenUseMetal
-                                )
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
-                            .disabled(qwen.isLoadingModel)
-
-                            if isLoaded {
-                                Button(strings.unload) {
-                                    qwen.unloadModel()
-                                }
+                        if isLoaded {
+                            Button(strings.unload) { qwen.unloadModel() }
                                 .buttonStyle(.bordered)
                                 .controlSize(.small)
-                            }
+                        }
 
-                            Button(strings.delete, role: .destructive) {
-                                qwen.deleteModel(variant)
-                            }
+                        Button(strings.delete, role: .destructive) { qwen.deleteModel(variant) }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
-                        } else if variant.isBuiltInDownload {
-                            Button("\(strings.oneClickDownload) (\(LatencyFormatter.formatBytes(variant.expectedSizeBytes)))") {
-                                prefs.selectedQwenVariant = variant
-                                prefs.translatorBackend = .localQwen
-                                qwen.download(
-                                    variant: variant,
-                                    autoLoadAfter: true,
-                                    numThreads: prefs.numThreads,
-                                    useMetal: prefs.qwenUseMetal
-                                )
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
-                            .disabled(qwen.activeDownloadVariant != nil || qwen.isLoadingModel)
+                    } else if variant.isBuiltInDownload {
+                        Button("\(strings.oneClickDownload) (\(LatencyFormatter.formatBytes(variant.expectedSizeBytes)))") {
+                            prefs.translatorBackend = .localQwen
+                            qwen.download(variant: variant, autoLoadAfter: true, numThreads: prefs.numThreads, useMetal: prefs.qwenUseMetal)
                         }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(qwen.activeDownloadVariant != nil || qwen.isLoadingModel)
                     }
                 }
-                .padding(.vertical, 3)
             }
+            .padding(.vertical, 3)
         }
         .fileImporter(
             isPresented: $showGgufImporter,
@@ -619,12 +756,7 @@ private struct IOSQwenLocalSection: View {
             if case .success(let urls) = result, let picked = urls.first {
                 prefs.selectedQwenVariant = .customGguf
                 prefs.translatorBackend = .localQwen
-                qwen.importCustomGguf(
-                    from: picked,
-                    autoLoadAfter: true,
-                    numThreads: prefs.numThreads,
-                    useMetal: prefs.qwenUseMetal
-                )
+                qwen.importCustomGguf(from: picked, autoLoadAfter: true, numThreads: prefs.numThreads, useMetal: prefs.qwenUseMetal)
             }
         }
     }

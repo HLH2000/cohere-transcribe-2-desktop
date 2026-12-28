@@ -451,11 +451,11 @@ class AppStrings(val lang: ResolvedUiLanguage) {
     val sectionSpeechModelsShort get() = t("語音模型", "Speech Models", "音声モデル", "음성 모델", "语音模型")
     val sectionRecognitionTranslation get() = t("辨識與翻譯", "Recognition & Translation", "認識・翻訳", "인식 및 번역", "识别与翻译")
     val sectionTranslationEngine get() = t(
-        "翻譯引擎設定（主力推薦 MarianMT 極速離線 • 可選 Qwen3.5 高精度 LLM）",
-        "Translation Engine (MarianMT Recommended • Optional Qwen3.5 LLM)",
-        "翻訳エンジン設定（MarianMT 推奨 • 高精度 Qwen3.5 LLM 選択可）",
-        "번역 엔진 설정 (MarianMT 권장 • 고정밀 Qwen3.5 LLM 선택 가능)",
-        "翻译引擎设置（主力推荐 MarianMT 极速离线 • 可选 Qwen3.5 高精度 LLM）"
+        "翻譯引擎設定（預設 OPUS-MT 極速離線 • 支援多引擎切換）",
+        "Translation Engine (OPUS-MT Fast Offline Default)",
+        "翻訳エンジン設定（OPUS-MT 高速オフライン標準）",
+        "번역 엔진 설정 (OPUS-MT 고속 오프라인 기본)",
+        "翻译引擎设置（默认 OPUS-MT 极速离线 • 支持多引擎切换）"
     )
     val autoTranslateLabel get() = t("自動翻譯", "Auto Translate", "自動翻訳", "자동 번역", "自动翻译")
     val convertTraditionalDesktop get() = t(

@@ -502,4 +502,65 @@ final class CohereIOSTests: XCTestCase {
         XCTAssertTrue(hub.liveState.latestOriginal.isEmpty)
         XCTAssertTrue(hub.mediaResultTranslated.isEmpty)
     }
+
+    @MainActor
+    func testV31AutoVadOverlayLinesAndSmartAutoConfig() {
+        let suiteName = "com.cohere.transcribe.tests.v31.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            XCTFail("Failed to allocate isolated UserDefaults suite")
+            return
+        }
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let prefs = IOSPreferences(defaults: defaults)
+        XCTAssertTrue(prefs.autoVadEnabled)
+        XCTAssertEqual(prefs.overlayHistoryLines, 1)
+        prefs.overlayHistoryLines = 9
+        XCTAssertEqual(prefs.overlayHistoryLines, 2)
+        prefs.overlayHistoryLines = -3
+        XCTAssertEqual(prefs.overlayHistoryLines, 0)
+        XCTAssertTrue(prefs.currentVadConfig().autoVadEnabled)
+
+        var fakeProb: Float = 0.25
+        let seg = LiveSpeechSegmenter(
+            config: VadConfig(autoVadEnabled: true),
+            speechProbProvider: { _ in fakeProb }
+        )
+        let noisyFrame = Array(repeating: Float(0.04), count: 512)
+        for _ in 0..<80 { _ = seg.processSamples(noisyFrame) }
+        let noisyTel = seg.autoVadTelemetry()
+        XCTAssertTrue(noisyTel.enabled)
+        XCTAssertGreaterThan(noisyTel.effectiveStartThreshold, 0.45)
+        XCTAssertEqual(noisyTel.noiseLevel, .bgmNoisy)
+
+        fakeProb = 0.9
+        let speechFrame = Array(repeating: Float(0.12), count: 512)
+        for _ in 0..<280 { _ = seg.processSamples(speechFrame) }
+        let fastTel = seg.autoVadTelemetry()
+        XCTAssertEqual(fastTel.speechPace, .fast)
+        XCTAssertEqual(fastTel.effectiveHangoverMs, 250)
+
+        for preset in PiPSubtitleAspectPreset.allCases {
+            let pb = PiPSubtitleRenderer.renderPixelBuffer(
+                original: "Current line",
+                translated: "目前這一句",
+                status: "OK",
+                showOriginal: true,
+                fontSize: 20,
+                aspectPreset: preset,
+                previousLines: ["上一句", "上上句"],
+                historyLineCount: 2,
+                slideOffset: 8
+            )
+            XCTAssertNotNil(pb, "Expected non-nil multi-line PiP buffer for \(preset.rawValue)")
+        }
+
+        let hub = IOSEngineHub()
+        let msg = hub.applySmartAutoConfig()
+        XCTAssertFalse(msg.isEmpty)
+        XCTAssertTrue(hub.prefs.autoVadEnabled)
+        XCTAssertEqual(hub.prefs.translatorBackend, .marianMt)
+        XCTAssertEqual(hub.prefs.overlayHistoryLines, 1)
+        XCTAssertEqual(hub.prefs.pipAspectPreset, .slimWide)
+    }
 }

@@ -347,7 +347,8 @@ struct LiveTranscribeView: View {
                         pipManager.applyAppearance(
                             showOriginal: prefs.pipShowOriginal,
                             fontSize: prefs.pipFontSize,
-                            aspectPreset: prefs.pipAspectPreset
+                            aspectPreset: prefs.pipAspectPreset,
+                            historyLineCount: prefs.overlayHistoryLines
                         )
                         pipManager.startPiP()
                     }
@@ -531,11 +532,37 @@ struct LiveTranscribeView: View {
             ProgressView(value: Double(hub.liveState.audioLevel))
                 .tint(hub.liveState.isVadSpeaking ? .green : accent)
 
+            if hub.liveState.isRunning && !hub.liveState.autoVadStatus.isEmpty {
+                Text(hub.liveState.autoVadStatus)
+                    .font(.caption2)
+                    .foregroundColor(Color(red: 186/255, green: 230/255, blue: 253/255))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(accent.opacity(0.18))
+                    .cornerRadius(6)
+            }
+
             if let err = hub.liveState.errorMessage, !err.isEmpty {
                 Text(err).font(.caption).foregroundColor(.orange)
             }
 
             VStack(alignment: .leading, spacing: 4) {
+                let hasInterim = !hub.liveState.interimOriginal.isEmpty || !hub.liveState.interimTranslated.isEmpty
+                let prevOffset = hasInterim ? 0 : 1
+                let histCount = max(0, min(2, prefs.overlayHistoryLines))
+                let prevSlice: [LiveSubtitleLine] = hub.liveState.recentLines.count > prevOffset
+                    ? Array(hub.liveState.recentLines.dropFirst(prevOffset).prefix(histCount).reversed())
+                    : []
+
+                ForEach(prevSlice) { prev in
+                    let prevText = prev.translatedText.isEmpty ? prev.originalText : prev.translatedText
+                    Text(prevText)
+                        .font(.caption2)
+                        .foregroundColor(Color(red: 203/255, green: 213/255, blue: 225/255).opacity(0.68))
+                        .lineLimit(1)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+
                 let showOrig = !hub.liveState.interimOriginal.isEmpty ? hub.liveState.interimOriginal : hub.liveState.latestOriginal
                 let showTrans = !hub.liveState.interimTranslated.isEmpty ? hub.liveState.interimTranslated : hub.liveState.latestTranslated
                 Text(showOrig.isEmpty ? strings.waitingForSpeech : showOrig)
@@ -547,8 +574,10 @@ struct LiveTranscribeView: View {
                         .font(.headline.weight(.semibold))
                         .foregroundColor(accent)
                         .lineLimit(2)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
+            .animation(.easeOut(duration: 0.24), value: hub.liveState.recentLines.first?.id)
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
