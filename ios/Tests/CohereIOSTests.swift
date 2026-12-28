@@ -546,7 +546,7 @@ final class CohereIOSTests: XCTestCase {
         XCTAssertEqual(SileroVadEngine.digitalSilenceDrainFrames, 8)
         var p: Float = 0.92
         let suppressSeg = LiveSpeechSegmenter(
-            config: VadConfig(autoVadEnabled: true, enableInterim: true, interimIntervalMs: 300, minInterimMs: 300),
+            config: VadConfig(interimIntervalMs: 300, minInterimMs: 300, enableInterim: true, autoVadEnabled: true),
             speechProbProvider: { _ in p }
         )
         suppressSeg.dynamicInterimCooldownMs = -1
