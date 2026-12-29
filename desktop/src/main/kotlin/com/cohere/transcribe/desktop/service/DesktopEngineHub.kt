@@ -194,6 +194,10 @@ class DesktopEngineHub(
 ) : Closeable {
     private val engineMutex = Mutex()
     private val historySaveMutex = Mutex()
+    private val historyStateLock = Any()
+
+    @Volatile
+    private var historyExplicitlyCleared: Boolean = false
     private val bgIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile
@@ -499,6 +503,7 @@ class DesktopEngineHub(
 
     fun loadHistoryAndSeedStats() {
         val loaded = historyRepo.loadAll()
+        if (loaded.isEmpty()) return
         var sysStats = ModeLatencyStats(InputMode.SYSTEM_AUDIO)
         var micStats = ModeLatencyStats(InputMode.MICROPHONE)
         var mediaStats = ModeLatencyStats(InputMode.MEDIA_FILE)
@@ -522,10 +527,25 @@ class DesktopEngineHub(
                 InputMode.MEDIA_FILE -> mediaStats = mediaStats.record(m)
             }
         }
-        _history.value = loaded
-        _systemAudioStats.value = sysStats
-        _micStats.value = micStats
-        _mediaFileStats.value = mediaStats
+        synchronized(historyStateLock) {
+            if (historyExplicitlyCleared) return
+            val liveItems = _history.value
+            if (liveItems.isEmpty()) {
+                _history.value = loaded
+            } else {
+                val liveIds = liveItems.mapTo(HashSet(liveItems.size)) { it.id }
+                _history.value = liveItems + loaded.filterNot { it.id in liveIds }
+            }
+            if (_systemAudioStats.value.latest == null && sysStats.latest != null) {
+                _systemAudioStats.value = sysStats
+            }
+            if (_micStats.value.latest == null && micStats.latest != null) {
+                _micStats.value = micStats
+            }
+            if (_mediaFileStats.value.latest == null && mediaStats.latest != null) {
+                _mediaFileStats.value = mediaStats
+            }
+        }
     }
 
     fun setNoHistoryMode(enabled: Boolean) {
@@ -535,14 +555,19 @@ class DesktopEngineHub(
     }
 
     fun appendHistoryAndRecordStats(item: DesktopHistoryItem, measurement: LatencyMeasurement) {
-        when (measurement.inputMode) {
-            InputMode.SYSTEM_AUDIO -> _systemAudioStats.update { it.record(measurement) }
-            InputMode.MICROPHONE -> _micStats.update { it.record(measurement) }
-            InputMode.MEDIA_FILE -> _mediaFileStats.update { it.record(measurement) }
+        var shouldSave = false
+        synchronized(historyStateLock) {
+            when (measurement.inputMode) {
+                InputMode.SYSTEM_AUDIO -> _systemAudioStats.update { it.record(measurement) }
+                InputMode.MICROPHONE -> _micStats.update { it.record(measurement) }
+                InputMode.MEDIA_FILE -> _mediaFileStats.update { it.record(measurement) }
+            }
+            if (!prefs.noHistoryMode) {
+                _history.update { listOf(item) + it }
+                shouldSave = true
+            }
         }
-        if (prefs.noHistoryMode) return
-        _history.update { listOf(item) + it }
-        scheduleHistorySave()
+        if (shouldSave) scheduleHistorySave()
     }
 
     fun updateHistoryItemById(
@@ -556,20 +581,22 @@ class DesktopEngineHub(
     ) {
         if (prefs.noHistoryMode) return
         var changed = false
-        _history.update { list ->
-            list.map { item ->
-                if (item.id == id) {
-                    changed = true
-                    item.copy(
-                        transcriptText = transcriptText,
-                        translatedText = translatedText ?: item.translatedText,
-                        inferenceTimeMs = inferenceTimeMs ?: item.inferenceTimeMs,
-                        rtf = rtf ?: item.rtf,
-                        backendLabel = backendLabel ?: item.backendLabel,
-                        totalLatencyMs = totalLatencyMs ?: item.totalLatencyMs
-                    )
-                } else {
-                    item
+        synchronized(historyStateLock) {
+            _history.update { list ->
+                list.map { item ->
+                    if (item.id == id) {
+                        changed = true
+                        item.copy(
+                            transcriptText = transcriptText,
+                            translatedText = translatedText ?: item.translatedText,
+                            inferenceTimeMs = inferenceTimeMs ?: item.inferenceTimeMs,
+                            rtf = rtf ?: item.rtf,
+                            backendLabel = backendLabel ?: item.backendLabel,
+                            totalLatencyMs = totalLatencyMs ?: item.totalLatencyMs
+                        )
+                    } else {
+                        item
+                    }
                 }
             }
         }
@@ -624,7 +651,9 @@ class DesktopEngineHub(
     }
 
     fun deleteHistoryItem(id: String) {
-        _history.update { list -> list.filterNot { it.id == id } }
+        synchronized(historyStateLock) {
+            _history.update { list -> list.filterNot { it.id == id } }
+        }
         pendingHistorySaveJob?.cancel()
         bgIoScope.launch {
             historySaveMutex.withLock { historyRepo.saveAll(_history.value) }
@@ -632,7 +661,9 @@ class DesktopEngineHub(
     }
 
     fun clearHistoryByCategory(mode: InputMode) {
-        _history.update { list -> list.filterNot { it.inputModeId == mode.id } }
+        synchronized(historyStateLock) {
+            _history.update { list -> list.filterNot { it.inputModeId == mode.id } }
+        }
         pendingHistorySaveJob?.cancel()
         bgIoScope.launch {
             historySaveMutex.withLock { historyRepo.saveAll(_history.value) }
@@ -640,7 +671,10 @@ class DesktopEngineHub(
     }
 
     fun clearHistoryAllIncludingLive() {
-        _history.value = emptyList()
+        synchronized(historyStateLock) {
+            historyExplicitlyCleared = true
+            _history.value = emptyList()
+        }
         clearLiveDisplayOnly()
         _clearLiveSignal.update { it + 1L }
         pendingHistorySaveJob?.cancel()
