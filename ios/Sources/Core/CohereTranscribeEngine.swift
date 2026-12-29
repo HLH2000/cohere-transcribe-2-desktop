@@ -579,7 +579,7 @@ public final class CohereTranscribeEngine {
         if noSpeechProb >= 0.60 { return true }
         if noSpeechProb >= 0.35 && avgLogProb < -0.95 { return true }
         if avgLogProb < -1.35 { return true }
-        if tokenCount <= 3 && avgLogProb < -1.05 { return true }
+        if tokenCount <= 3 && (avgLogProb < -1.25 || (avgLogProb < -1.00 && noSpeechProb >= 0.15)) { return true }
         return false
     }
 

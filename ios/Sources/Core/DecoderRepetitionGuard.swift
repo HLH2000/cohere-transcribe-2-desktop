@@ -119,7 +119,14 @@ public enum TranscriptSanitizer {
         "哦",
         "好",
         "の",
-        "ん"
+        "ん",
+        "笑",
+        "ふふ",
+        "あはは",
+        "ははは",
+        "ご視聴いただきありがとうございました",
+        "おやすみなさい",
+        "チャンネル登録"
     ]
 
     public static func clean(_ raw: String) -> String {

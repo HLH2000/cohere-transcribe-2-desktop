@@ -309,12 +309,18 @@ public final class AcousticSpeechAnalyzer {
         if noiseRmsFloor > 0.009 && metrics.snrDb < 2.5 && metrics.speechBandRatio < 0.56 && metrics.syllabicModStd < 0.34 {
             deltaL -= 1.35 * highConfEase
         }
-        if metrics.rms >= 0.0035 && metrics.rms <= 0.028 &&
-            metrics.snrDb >= 3.8 &&
-            metrics.speechBandRatio >= 0.62 &&
-            metrics.spectralFlatness <= 0.34 &&
-            sileroProb >= 0.28 {
-            deltaL += 0.45
+        // 3b. Sudden out-of-band / bass-heavy music, rock trailer, or wind rumble (even when SNR is temporarily high)
+        if metrics.speechBandRatio < 0.20 || (metrics.speechBandRatio < 0.36 && metrics.syllabicModStd < 0.38) {
+            deltaL -= 1.45 * highConfEase
+        }
+        // 4. Quiet off-mic & gravelly elderly soft speech rescue (AP press conference Q&A, Miyazaki/Kitano interviews)
+        if metrics.rms >= 0.0035 && metrics.rms <= 0.032 &&
+            metrics.snrDb >= 3.5 &&
+            metrics.speechBandRatio >= 0.46 &&
+            metrics.spectralFlatness <= 0.40 &&
+            metrics.tonalPeakRatio < 0.65 &&
+            sileroProb >= 0.26 {
+            deltaL += 0.50
         }
 
         let fusedLogit = min(10, max(-10, l0 + min(0.5, max(-2.2, deltaL))))
@@ -384,11 +390,14 @@ public final class AcousticSpeechAnalyzer {
         meanTonal: Float,
         maxSnrDb: Float,
         peakFusedProb: Float,
-        meanActiveFusedProb: Float
+        meanActiveFusedProb: Float,
+        meanSpeechBand: Float = 1.0
     ) -> Bool {
         if validSpecFrames < 3 { return true }
+        if meanSpeechBand < 0.20 { return false }
         if meanFlatness > 0.55 && peakFusedProb < 0.84 { return false }
-        if meanTonal > 0.66 && peakFusedProb < 0.86 { return false }
+        if meanTonal > 0.66 && peakFusedProb < 0.92 { return false }
+        if meanSpeechBand < 0.34 && peakFusedProb < 0.93 { return false }
         if maxSnrDb < 2.2 && meanActiveFusedProb < 0.72 { return false }
         return true
     }

@@ -614,7 +614,7 @@ final class CohereIOSTests: XCTestCase {
 
         // 1. Applause broadband burst rejected by Auto-VAD v3
         var p: Float = 0.05
-        let vatSeg = LiveSpeechSegmenter(config: VadConfig(autoVadEnabled: true, enableInterim: false), speechProbProvider: { _ in p })
+        let vatSeg = LiveSpeechSegmenter(config: VadConfig(enableInterim: false, autoVadEnabled: true), speechProbProvider: { _ in p })
         for _ in 0..<25 { _ = vatSeg.processSamples((0..<n).map { _ in nextNoise() * 0.015 }) }
         var applauseEvents: [SegmenterEvent] = []
         p = 0.60
@@ -654,5 +654,84 @@ final class CohereIOSTests: XCTestCase {
         XCTAssertEqual(TraditionalChineseConverter.collapseCjkInternalSpaces("Hello 世界"), "Hello 世界")
         let conv = try OpenCcBundleLoader.shared.converter(in: Bundle(for: OpenCcBundleLoader.self))
         XCTAssertEqual(conv.convert("这 个 软 件 的 视 频"), "這個軟體的影片")
+    }
+
+    func testV33HeldOutFourYouTubeValidation() {
+        let sr = 16_000
+        let n = 512
+        var seed: UInt64 = 20261229
+        func nextGauss() -> Double {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            let u1 = max(1e-7, Double((seed >> 33) & 0xFFFF) / 65536.0)
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            let u2 = Double((seed >> 33) & 0xFFFF) / 65536.0
+            return sqrt(-2.0 * log(u1)) * cos(2.0 * Double.pi * u2)
+        }
+
+        // 1. Bumper recovery (SKQK9MyCNrA)
+        var p: Float = 0.22
+        let seg = LiveSpeechSegmenter(config: VadConfig(enableInterim: false, autoVadEnabled: true), speechProbProvider: { _ in p })
+        for idx in 0..<140 {
+            let f = (0..<n).map { i -> Float in
+                let t = Double(idx * n + i) / Double(sr)
+                return Float(0.09 * (0.55 * sin(2.0 * Double.pi * 120.0 * t) + 0.30 * sin(2.0 * Double.pi * 240.0 * t) + 0.15 * sin(2.0 * Double.pi * 1046.0 * t)))
+            }
+            _ = seg.processSamples(f)
+        }
+        XCTAssertGreaterThanOrEqual(seg.autoVadTelemetry().ambientProbEma, 0.18)
+        p = 0.02
+        for _ in 0..<25 {
+            _ = seg.processSamples((0..<n).map { _ in Float(nextGauss() * 0.001) })
+        }
+        XCTAssertLessThan(seg.autoVadTelemetry().ambientProbEma, 0.10)
+
+        // 2. Sudden loud +34dB rock/bass trailer rejection (gycgGXSG5Dg)
+        let trailerSeg = LiveSpeechSegmenter(config: VadConfig(enableInterim: false, autoVadEnabled: true), speechProbProvider: { _ in p })
+        p = 0.02
+        for _ in 0..<35 { _ = trailerSeg.processSamples((0..<n).map { _ in Float(nextGauss() * 0.002) }) }
+        p = 0.62
+        var trailerEvents: [SegmenterEvent] = []
+        for idx in 0..<45 {
+            let f = (0..<n).map { i -> Float in
+                let t = Double(idx * n + i) / Double(sr)
+                return Float(0.22 * (0.55 * sin(2.0 * Double.pi * 95.0 * t) + 0.20 * sin(2.0 * Double.pi * 190.0 * t) + 0.15 * sin(2.0 * Double.pi * 4800.0 * t) + 0.10 * nextGauss()))
+            }
+            trailerEvents.append(contentsOf: trailerSeg.processSamples(f))
+        }
+        p = 0.02
+        for _ in 0..<20 { trailerEvents.append(contentsOf: trailerSeg.processSamples((0..<n).map { _ in Float(nextGauss() * 0.002) })) }
+        let trailerFinals = trailerEvents.filter { if case .finalSegment = $0 { return true }; return false }
+        XCTAssertTrue(trailerFinals.isEmpty, "Sudden rock/bass trailer must be rejected")
+
+        // 3. Soft gravelly speech rescue (gycgGXSG5Dg)
+        let analyzer = AcousticSpeechAnalyzer(sampleRate: sr, frameSamples: n)
+        for _ in 0..<30 {
+            let q = (0..<n).map { _ in Float(nextGauss() * 0.002) }
+            let m = analyzer.analyzeFrame(q, length: n, rms: EnergyVadDetector.computeRms(q, length: n))
+            analyzer.updateAmbientStats(metrics: m, rawSileroProb: 0.02, isSpeechActive: false)
+        }
+        var rescued = 0
+        for idx in 0..<20 {
+            let env = 0.55 + 0.45 * sin(2.0 * Double.pi * 3.0 * Double(idx * n) / Double(sr))
+            let f = (0..<n).map { i -> Float in
+                let t = Double(idx * n + i) / Double(sr)
+                return Float(0.022 * env * (0.35 * sin(2.0 * Double.pi * 115.0 * t) + 0.30 * sin(2.0 * Double.pi * 480.0 * t) + 0.20 * sin(2.0 * Double.pi * 1150.0 * t) + 0.15 * nextGauss() * 0.7) + nextGauss() * 0.0012)
+            }
+            let m = analyzer.analyzeFrame(f, length: n, rms: EnergyVadDetector.computeRms(f, length: n))
+            if analyzer.fuseSpeechProbability(sileroProb: 0.36, metrics: m, autoVadEnabled: true) > 0.36 {
+                rescued += 1
+            }
+        }
+        XCTAssertGreaterThanOrEqual(rescued, 5)
+
+        // 4. Kitano short raspy reply survival & noisy blip rejection (pPG5K1JXPrI)
+        XCTAssertFalse(CohereTranscribeEngine.shouldRejectChunk(tokenCount: 2, avgLogProb: -1.12, noSpeechProb: 0.02))
+        XCTAssertTrue(CohereTranscribeEngine.shouldRejectChunk(tokenCount: 2, avgLogProb: -1.08, noSpeechProb: 0.22))
+
+        // 5. Seiyuu radio aizuchi preservation & uncertain laughter filter (egdp_sPdYww)
+        XCTAssertEqual(TranscriptSanitizer.filterLiveTranscript("そうそうそうそう", avgLogProb: -0.15, snrDb: 16.0), "そうそうそうそう")
+        XCTAssertEqual(TranscriptSanitizer.filterLiveTranscript("あはは", avgLogProb: -0.60, snrDb: 5.0), "")
+        XCTAssertEqual(TranscriptSanitizer.filterLiveTranscript("[笑]"), "")
+        XCTAssertEqual(TranscriptSanitizer.filterLiveTranscript("ふふふふふ"), "")
     }
 }

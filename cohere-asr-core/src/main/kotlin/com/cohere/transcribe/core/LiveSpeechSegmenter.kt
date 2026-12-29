@@ -104,6 +104,13 @@ class LiveSpeechSegmenter(
 
     // Zero-allocation circular pre-roll ring (only copies out when speech starts)
     private var preRollRing = Array(16) { FloatArray(frameSamples) }
+    private var preRollProb = FloatArray(16)
+    private var preRollRms = FloatArray(16)
+    private var preRollFlatness = FloatArray(16)
+    private var preRollTonal = FloatArray(16)
+    private var preRollSnr = FloatArray(16)
+    private var preRollSpeechBand = FloatArray(16)
+    private var preRollValidSpec = BooleanArray(16)
     private var preRollWriteIdx = 0
     private var preRollCount = 0
 
@@ -113,6 +120,7 @@ class LiveSpeechSegmenter(
     private val speechFrameFlatness = ArrayList<Float>(256)
     private val speechFrameTonal = ArrayList<Float>(256)
     private val speechFrameSnr = ArrayList<Float>(256)
+    private val speechFrameSpeechBand = ArrayList<Float>(256)
     private val speechFrameValidSpec = ArrayList<Boolean>(256)
 
     private val acousticAnalyzer = AcousticSpeechAnalyzer(sampleRate = sampleRate, frameSamples = frameSamples)
@@ -170,6 +178,13 @@ class LiveSpeechSegmenter(
         cachedMaxPreRollFrames = max(1, (cfg.preRollMs / frameMs).toInt())
         if (preRollRing.size < cachedMaxPreRollFrames) {
             preRollRing = Array(cachedMaxPreRollFrames) { FloatArray(frameSamples) }
+            preRollProb = FloatArray(cachedMaxPreRollFrames)
+            preRollRms = FloatArray(cachedMaxPreRollFrames)
+            preRollFlatness = FloatArray(cachedMaxPreRollFrames)
+            preRollTonal = FloatArray(cachedMaxPreRollFrames)
+            preRollSnr = FloatArray(cachedMaxPreRollFrames)
+            preRollSpeechBand = FloatArray(cachedMaxPreRollFrames)
+            preRollValidSpec = BooleanArray(cachedMaxPreRollFrames)
             preRollWriteIdx = 0
             preRollCount = 0
         }
@@ -249,7 +264,7 @@ class LiveSpeechSegmenter(
     private fun resolveAutoHangoverMs(pace: AutoVadPace, regime: AutoVadRegime): Int {
         val base = when (pace) {
             AutoVadPace.FAST -> 200
-            AutoVadPace.DELIBERATE -> 360
+            AutoVadPace.DELIBERATE -> 400
             AutoVadPace.NORMAL -> 240
         }
         if (!acousticAnalyzer.hasRealAcousticStats || regime != AutoVadRegime.REVERB_CROWD) return base
@@ -303,6 +318,7 @@ class LiveSpeechSegmenter(
         var validSpecFrames = 0
         var flatnessSum = 0f
         var tonalSum = 0f
+        var speechBandSum = 0f
         var maxSnr = -40f
 
         for (i in 0 until endExclusive) {
@@ -311,13 +327,14 @@ class LiveSpeechSegmenter(
             if (p >= effectiveEnd) {
                 activeFrames++
                 activeProbSum += p
-            }
-            if (speechFrameValidSpec[i]) {
-                validSpecFrames++
-                flatnessSum += speechFrameFlatness[i]
-                tonalSum += speechFrameTonal[i]
-                val s = speechFrameSnr[i]
-                if (s > maxSnr) maxSnr = s
+                if (speechFrameValidSpec[i]) {
+                    validSpecFrames++
+                    flatnessSum += speechFrameFlatness[i]
+                    tonalSum += speechFrameTonal[i]
+                    speechBandSum += speechFrameSpeechBand[i]
+                    val s = speechFrameSnr[i]
+                    if (s > maxSnr) maxSnr = s
+                }
             }
         }
 
@@ -333,20 +350,35 @@ class LiveSpeechSegmenter(
         }
         val meanFlatness = if (validSpecFrames > 0) flatnessSum / validSpecFrames else 0f
         val meanTonal = if (validSpecFrames > 0) tonalSum / validSpecFrames else 0f
+        val meanSpeechBand = if (validSpecFrames > 0) speechBandSum / validSpecFrames else 1f
         val gatePassed = AcousticSpeechAnalyzer.validateSpeechSegment(
             validSpecFrames = validSpecFrames,
             meanFlatness = meanFlatness,
             meanTonal = meanTonal,
             maxSnrDb = effSnr,
             peakFusedProb = peakFusedProb,
-            meanActiveFusedProb = meanActiveProb
+            meanActiveFusedProb = meanActiveProb,
+            meanSpeechBand = meanSpeechBand
         )
         return SegmentQuality(accepted = gatePassed, confidence = meanActiveProb, snrDb = effSnr)
     }
 
-    private fun pushPreRollFrame(frame: FloatArray, maxFrames: Int) {
+    private fun pushPreRollFrame(
+        frame: FloatArray,
+        maxFrames: Int,
+        prob: Float,
+        rms: Float,
+        metrics: FrameAcousticMetrics
+    ) {
         val slot = preRollRing[preRollWriteIdx]
         System.arraycopy(frame, 0, slot, 0, frameSamples)
+        preRollProb[preRollWriteIdx] = prob
+        preRollRms[preRollWriteIdx] = rms
+        preRollFlatness[preRollWriteIdx] = metrics.spectralFlatness
+        preRollTonal[preRollWriteIdx] = metrics.tonalPeakRatio
+        preRollSnr[preRollWriteIdx] = metrics.snrDb
+        preRollSpeechBand[preRollWriteIdx] = metrics.speechBandRatio
+        preRollValidSpec[preRollWriteIdx] = metrics.isValidSpectrum
         preRollWriteIdx++
         if (preRollWriteIdx >= maxFrames) preRollWriteIdx = 0
         if (preRollCount < maxFrames) preRollCount++
@@ -437,9 +469,11 @@ class LiveSpeechSegmenter(
         if (!inSpeech) {
             framesSinceLastEmission++
             if (autoVad && rawProb < 0.55f && prob < effectiveStart) {
-                ambientProbEma += 0.02f * (rawProb - ambientProbEma)
+                val probAlpha = if (rawProb < ambientProbEma && ambientProbEma > 0.11f) 0.07f else 0.02f
+                ambientProbEma += probAlpha * (rawProb - ambientProbEma)
                 if (rms > 1e-6f) {
-                    ambientRmsEma += 0.02f * (rms - ambientRmsEma)
+                    val rmsAlpha = if (rms < ambientRmsEma && ambientRmsEma > 0.010f) 0.08f else 0.02f
+                    ambientRmsEma += rmsAlpha * (rms - ambientRmsEma)
                 }
                 acousticAnalyzer.updateAmbientStats(metrics, rawProb, isSpeechActive = false)
             }
@@ -458,7 +492,7 @@ class LiveSpeechSegmenter(
 
             if (prob >= effectiveStart && energyGuardPassed) {
                 consecutiveStartFrames++
-                pushPreRollFrame(frame, maxPreRollFrames)
+                pushPreRollFrame(frame, maxPreRollFrames, prob, rms, metrics)
 
                 if (consecutiveStartFrames >= reqStartFrames) {
                     if (autoVad) {
@@ -478,12 +512,13 @@ class LiveSpeechSegmenter(
                         val ringIdx = (startIdx + i) % maxPreRollFrames
                         val copied = preRollRing[ringIdx].copyOf()
                         speechFrames.add(copied)
-                        speechFrameProbs.add(prob)
-                        speechFrameRms.add(EnergyVadDetector.computeRms(copied, copied.size))
-                        speechFrameFlatness.add(metrics.spectralFlatness)
-                        speechFrameTonal.add(metrics.tonalPeakRatio)
-                        speechFrameSnr.add(metrics.snrDb)
-                        speechFrameValidSpec.add(metrics.isValidSpectrum)
+                        speechFrameProbs.add(preRollProb[ringIdx])
+                        speechFrameRms.add(preRollRms[ringIdx])
+                        speechFrameFlatness.add(preRollFlatness[ringIdx])
+                        speechFrameTonal.add(preRollTonal[ringIdx])
+                        speechFrameSnr.add(preRollSnr[ringIdx])
+                        speechFrameSpeechBand.add(preRollSpeechBand[ringIdx])
+                        speechFrameValidSpec.add(preRollValidSpec[ringIdx])
                     }
                     preRollWriteIdx = 0
                     preRollCount = 0
@@ -491,7 +526,7 @@ class LiveSpeechSegmenter(
                 }
             } else {
                 consecutiveStartFrames = 0
-                pushPreRollFrame(frame, maxPreRollFrames)
+                pushPreRollFrame(frame, maxPreRollFrames, prob, rms, metrics)
             }
             return
         }
@@ -503,6 +538,7 @@ class LiveSpeechSegmenter(
         speechFrameFlatness.add(metrics.spectralFlatness)
         speechFrameTonal.add(metrics.tonalPeakRatio)
         speechFrameSnr.add(metrics.snrDb)
+        speechFrameSpeechBand.add(metrics.speechBandRatio)
         speechFrameValidSpec.add(metrics.isValidSpectrum)
         framesSinceLastInterim++
 
@@ -698,6 +734,7 @@ class LiveSpeechSegmenter(
         val remainingFlat = ArrayList(speechFrameFlatness.subList(splitExclusive, speechFrameFlatness.size))
         val remainingTonal = ArrayList(speechFrameTonal.subList(splitExclusive, speechFrameTonal.size))
         val remainingSnr = ArrayList(speechFrameSnr.subList(splitExclusive, speechFrameSnr.size))
+        val remainingSpeechBand = ArrayList(speechFrameSpeechBand.subList(splitExclusive, speechFrameSpeechBand.size))
         val remainingValid = ArrayList(speechFrameValidSpec.subList(splitExclusive, speechFrameValidSpec.size))
         clearSpeechBuffers()
         speechFrames.addAll(remainingFrames)
@@ -706,6 +743,7 @@ class LiveSpeechSegmenter(
         speechFrameFlatness.addAll(remainingFlat)
         speechFrameTonal.addAll(remainingTonal)
         speechFrameSnr.addAll(remainingSnr)
+        speechFrameSpeechBand.addAll(remainingSpeechBand)
         speechFrameValidSpec.addAll(remainingValid)
         inSpeech = true
     }
@@ -729,6 +767,7 @@ class LiveSpeechSegmenter(
         speechFrameFlatness.clear()
         speechFrameTonal.clear()
         speechFrameSnr.clear()
+        speechFrameSpeechBand.clear()
         speechFrameValidSpec.clear()
     }
 }

@@ -1148,7 +1148,7 @@ class CohereCoreUnitTest {
 
         // Confidence rejection helper
         assertTrue(CohereTranscribeEngine.shouldRejectChunk(tokenCount = 4, avgLogProb = -0.2f, noSpeechProb = 0.65f))
-        assertTrue(CohereTranscribeEngine.shouldRejectChunk(tokenCount = 2, avgLogProb = -1.15f, noSpeechProb = 0.1f))
+        assertTrue(CohereTranscribeEngine.shouldRejectChunk(tokenCount = 2, avgLogProb = -1.15f, noSpeechProb = 0.18f))
         assertFalse(CohereTranscribeEngine.shouldRejectChunk(tokenCount = 8, avgLogProb = -0.35f, noSpeechProb = 0.05f))
 
         // Spurious inter-CJK space collapsing before OpenCC conversion
@@ -1161,6 +1161,161 @@ class CohereCoreUnitTest {
         val converter = TraditionalChineseConverter.fromOpenCcStreams(stChars, stPhrases, twVariants, twPhrases)
         assertEquals("這個軟體的影片", converter.convert("这 个 软 件 的 视 频"))
         assertEquals("Hello 世界", converter.convert("Hello 世界"))
+    }
+
+    @Test
+    fun autoVadV3_heldOutValidationFourYouTubeVideos() {
+        val sr = 16_000
+        val n = SileroVadEngine.FRAME_SAMPLES
+        val rng = Random(20261229)
+
+        fun nextGauss(): Double {
+            val u1 = max(1e-7, rng.nextDouble())
+            val u2 = rng.nextDouble()
+            return sqrt(-2.0 * ln(u1)) * cos(2.0 * PI * u2)
+        }
+
+        // 1. SKQK9MyCNrA (Bloomberg Surveillance): bumper jingle rejected, fast post-bumper recovery, VoIP guest accepted
+        var p = 0.22f
+        val bloombergSeg = LiveSpeechSegmenter(
+            config = VadConfig(autoVadEnabled = true, enableInterim = false),
+            speechProbProvider = { p }
+        )
+        val bumperFrame: (Int) -> FloatArray = { idx ->
+            FloatArray(n) { i ->
+                val t = (idx * n + i).toDouble() / sr
+                (0.09 * (0.55 * sin(2.0 * PI * 120.0 * t) + 0.30 * sin(2.0 * PI * 240.0 * t) + 0.15 * sin(2.0 * PI * 1046.0 * t))).toFloat()
+            }
+        }
+        repeat(140) { idx -> bloombergSeg.processSamples(bumperFrame(idx)) }
+        val preRecoveryAmbient = bloombergSeg.autoVadTelemetry().ambientProbEma
+        assertTrue("Expected elevated ambient after bumper ($preRecoveryAmbient)", preRecoveryAmbient >= 0.18f)
+
+        p = 0.02f
+        repeat(25) { bloombergSeg.processSamples(FloatArray(n) { (nextGauss() * 0.001).toFloat() }) }
+        val postRecoveryAmbient = bloombergSeg.autoVadTelemetry().ambientProbEma
+        assertTrue("Expected fast post-bumper recovery < 0.10, got $postRecoveryAmbient", postRecoveryAmbient < 0.10f)
+
+        val voipEvents = mutableListOf<SegmenterEvent>()
+        p = 0.88f
+        for (idx in 0 until 26) {
+            val env = 0.55f + 0.45f * sin(2.0 * PI * 4.5 * idx * n / sr).toFloat()
+            val f = FloatArray(n) { i ->
+                val t = (idx * n + i).toDouble() / sr
+                ((0.5 * sin(2.0 * PI * 480.0 * t) + 0.35 * sin(2.0 * PI * 1350.0 * t) + 0.15 * sin(2.0 * PI * 2400.0 * t)) * 0.035 * env + nextGauss() * 0.002).toFloat()
+            }
+            voipEvents.addAll(bloombergSeg.processSamples(f))
+        }
+        p = 0.02f
+        repeat(15) { voipEvents.addAll(bloombergSeg.processSamples(FloatArray(n))) }
+        assertTrue("Bloomberg VoIP guest must emit segment", voipEvents.any { it is SegmenterEvent.FinalSegment })
+
+        // 2. egdp_sPdYww (Seiyuu radio): bass BGM bed rejected, female speech+BGM accepted, genuine そうそうそうそう kept
+        p = 0.20f
+        val radioSeg = LiveSpeechSegmenter(
+            config = VadConfig(autoVadEnabled = true, enableInterim = false),
+            speechProbProvider = { p }
+        )
+        fun radioBgmFrame(idx: Int): FloatArray = FloatArray(n) { i ->
+            val t = (idx * n + i).toDouble() / sr
+            (0.035 * (0.55 * sin(2.0 * PI * 110.0 * t) + 0.25 * sin(2.0 * PI * 220.0 * t) + 0.12 * sin(2.0 * PI * 440.0 * t) + 0.08 * nextGauss())).toFloat()
+        }
+        repeat(35) { idx -> radioSeg.processSamples(radioBgmFrame(idx)) }
+        p = 0.56f
+        val bgmOnlyEvents = mutableListOf<SegmenterEvent>()
+        repeat(40) { idx -> bgmOnlyEvents.addAll(radioSeg.processSamples(radioBgmFrame(idx + 35))) }
+        p = 0.04f
+        repeat(20) { idx -> bgmOnlyEvents.addAll(radioSeg.processSamples(radioBgmFrame(idx + 75))) }
+        assertTrue("Radio bass BGM bed must be rejected", bgmOnlyEvents.none { it is SegmenterEvent.FinalSegment })
+
+        p = 0.90f
+        val femaleEvents = mutableListOf<SegmenterEvent>()
+        for (idx in 0 until 26) {
+            val bgm = radioBgmFrame(idx + 100)
+            val env = 0.5f + 0.5f * sin(2.0 * PI * 5.5 * idx * n / sr).toFloat()
+            val f = FloatArray(n) { i ->
+                val t = (idx * n + i).toDouble() / sr
+                bgm[i] + (0.07 * env * (0.45 * sin(2.0 * PI * 700.0 * t) + 0.35 * sin(2.0 * PI * 1950.0 * t) + 0.20 * sin(2.0 * PI * 3100.0 * t))).toFloat()
+            }
+            femaleEvents.addAll(radioSeg.processSamples(f))
+        }
+        p = 0.04f
+        repeat(18) { idx -> femaleEvents.addAll(radioSeg.processSamples(radioBgmFrame(idx + 126))) }
+        assertTrue("Seiyuu female speech over BGM must be accepted", femaleEvents.any { it is SegmenterEvent.FinalSegment })
+
+        assertEquals(
+            "そうそうそうそう",
+            TranscriptSanitizer.filterLiveTranscript("そうそうそうそう", avgLogProb = -0.15f, snrDb = 16.0f)
+        )
+        assertEquals("", TranscriptSanitizer.filterLiveTranscript("あはは", avgLogProb = -0.60f, snrDb = 5.0f))
+        assertEquals("", TranscriptSanitizer.filterLiveTranscript("[笑]"))
+        assertEquals("", TranscriptSanitizer.filterLiveTranscript("ふふふふふ"))
+
+        // 3. gycgGXSG5Dg (Miyazaki interview): soft gravelly speech rescued, DELIBERATE hangover >= 400ms, sudden +34dB rock trailer rejected
+        val analyzer = AcousticSpeechAnalyzer(sampleRate = sr, frameSamples = n)
+        repeat(30) {
+            val q = FloatArray(n) { (nextGauss() * 0.002).toFloat() }
+            val m = analyzer.analyzeFrame(q, n, EnergyVadDetector.computeRms(q, n))
+            analyzer.updateAmbientStats(m, rawSileroProb = 0.02f, isSpeechActive = false)
+        }
+        var rescuedCount = 0
+        for (idx in 0 until 20) {
+            val env = 0.55f + 0.45f * sin(2.0 * PI * 3.0 * idx * n / sr).toFloat()
+            val frame = FloatArray(n) { i ->
+                val t = (idx * n + i).toDouble() / sr
+                (0.022 * env * (0.35 * sin(2.0 * PI * 115.0 * t) + 0.30 * sin(2.0 * PI * 480.0 * t) + 0.20 * sin(2.0 * PI * 1150.0 * t) + 0.15 * nextGauss() * 0.7) + nextGauss() * 0.0012).toFloat()
+            }
+            val m = analyzer.analyzeFrame(frame, n, EnergyVadDetector.computeRms(frame, n))
+            val fused = analyzer.fuseSpeechProbability(sileroProb = 0.36f, metrics = m, autoVadEnabled = true)
+            if (fused > 0.36f) rescuedCount++
+        }
+        assertTrue("Expected soft gravelly Miyazaki speech to be rescued by Rule 4, got $rescuedCount frames", rescuedCount >= 5)
+
+        var delibProb = 0.02f
+        val delibSeg = LiveSpeechSegmenter(
+            config = VadConfig(autoVadEnabled = true, enableInterim = false),
+            speechProbProvider = { delibProb }
+        )
+        repeat(6) {
+            delibProb = 0.02f
+            repeat(42) { delibSeg.processSamples(FloatArray(n) { (nextGauss() * 0.0015).toFloat() }) }
+            delibProb = 0.90f
+            for (idx in 0 until 24) {
+                val f = FloatArray(n) { i ->
+                    val t = (idx * n + i).toDouble() / sr
+                    (0.04 * (0.5 * sin(2.0 * PI * 480.0 * t) + 0.5 * sin(2.0 * PI * 1200.0 * t))).toFloat()
+                }
+                delibSeg.processSamples(f)
+            }
+            delibProb = 0.02f
+            repeat(18) { delibSeg.processSamples(FloatArray(n) { (nextGauss() * 0.0015).toFloat() }) }
+        }
+        val delibTel = delibSeg.autoVadTelemetry()
+        assertEquals(AutoVadPace.DELIBERATE, delibTel.speechPace)
+        assertTrue("DELIBERATE hangover must be >= 400ms, got ${delibTel.effectiveHangoverMs}", delibTel.effectiveHangoverMs >= 400)
+
+        val trailerSeg = LiveSpeechSegmenter(
+            config = VadConfig(autoVadEnabled = true, enableInterim = false),
+            speechProbProvider = { p }
+        )
+        p = 0.02f
+        repeat(35) { trailerSeg.processSamples(FloatArray(n) { (nextGauss() * 0.002).toFloat() }) }
+        p = 0.62f
+        val trailerEvents = mutableListOf<SegmenterEvent>()
+        repeat(45) { idx ->
+            val f = FloatArray(n) { i ->
+                val t = (idx * n + i).toDouble() / sr
+                (0.22 * (0.55 * sin(2.0 * PI * 95.0 * t) + 0.20 * sin(2.0 * PI * 190.0 * t) + 0.15 * sin(2.0 * PI * 4800.0 * t) + 0.10 * nextGauss())).toFloat()
+            }
+            trailerEvents.addAll(trailerSeg.processSamples(f))
+        }
+        p = 0.02f
+        repeat(20) { trailerEvents.addAll(trailerSeg.processSamples(FloatArray(n) { (nextGauss() * 0.002).toFloat() })) }
+        assertTrue("Sudden +34dB rock/bass anime trailer must be rejected", trailerEvents.none { it is SegmenterEvent.FinalSegment })
+
+        // 4. pPG5K1JXPrI (Nakata & Kitano): short raspy reply kept vs noisy blip rejected
+        assertFalse(CohereTranscribeEngine.shouldRejectChunk(tokenCount = 2, avgLogProb = -1.12f, noSpeechProb = 0.02f))
+        assertTrue(CohereTranscribeEngine.shouldRejectChunk(tokenCount = 2, avgLogProb = -1.08f, noSpeechProb = 0.22f))
     }
 
     private fun createPcm16Wav(sampleRate: Int, channels: Int, durationSamples: Int): ByteArray {

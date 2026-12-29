@@ -119,13 +119,25 @@ public final class LiveSpeechSegmenter {
     private var pendingLen = 0
     private var frameScratch: [Float]
 
-    private var preRollFrames: [[Float]] = []
+    private struct PreRollFrame {
+        let samples: [Float]
+        let prob: Float
+        let rms: Float
+        let flatness: Float
+        let tonal: Float
+        let snr: Float
+        let speechBand: Float
+        let validSpec: Bool
+    }
+
+    private var preRollFrames: [PreRollFrame] = []
     private var speechFrames: [[Float]] = []
     private var speechFrameProbs: [Float] = []
     private var speechFrameRms: [Float] = []
     private var speechFrameFlatness: [Float] = []
     private var speechFrameTonal: [Float] = []
     private var speechFrameSnr: [Float] = []
+    private var speechFrameSpeechBand: [Float] = []
     private var speechFrameValidSpec: [Bool] = []
 
     private var inSpeech = false
@@ -251,7 +263,7 @@ public final class LiveSpeechSegmenter {
         let hard: Int
         switch pace {
         case .fast: (baseHangover, soft, hard) = (200, 1_450, 2_600)
-        case .deliberate: (baseHangover, soft, hard) = (360, 2_300, 4_100)
+        case .deliberate: (baseHangover, soft, hard) = (400, 2_300, 4_100)
         case .normal: (baseHangover, soft, hard) = (240, 1_750, 3_100)
         }
         if acousticAnalyzer.hasRealAcousticStats && regime == .reverbCrowd {
@@ -287,6 +299,7 @@ public final class LiveSpeechSegmenter {
         var validSpecFrames = 0
         var flatnessSum: Float = 0
         var tonalSum: Float = 0
+        var speechBandSum: Float = 0
         var maxSnr: Float = -40
 
         for i in 0..<endExclusive {
@@ -295,13 +308,14 @@ public final class LiveSpeechSegmenter {
             if p >= effectiveEnd {
                 active += 1
                 activeProbSum += p
-            }
-            if speechFrameValidSpec[i] {
-                validSpecFrames += 1
-                flatnessSum += speechFrameFlatness[i]
-                tonalSum += speechFrameTonal[i]
-                let s = speechFrameSnr[i]
-                if s > maxSnr { maxSnr = s }
+                if speechFrameValidSpec[i] {
+                    validSpecFrames += 1
+                    flatnessSum += speechFrameFlatness[i]
+                    tonalSum += speechFrameTonal[i]
+                    speechBandSum += speechFrameSpeechBand[i]
+                    let s = speechFrameSnr[i]
+                    if s > maxSnr { maxSnr = s }
+                }
             }
         }
 
@@ -314,13 +328,15 @@ public final class LiveSpeechSegmenter {
 
         let meanFlatness: Float = validSpecFrames > 0 ? flatnessSum / Float(validSpecFrames) : 0
         let meanTonal: Float = validSpecFrames > 0 ? tonalSum / Float(validSpecFrames) : 0
+        let meanSpeechBand: Float = validSpecFrames > 0 ? speechBandSum / Float(validSpecFrames) : 1.0
         let gatePassed = AcousticSpeechAnalyzer.validateSpeechSegment(
             validSpecFrames: validSpecFrames,
             meanFlatness: meanFlatness,
             meanTonal: meanTonal,
             maxSnrDb: effSnr,
             peakFusedProb: peakFusedProb,
-            meanActiveFusedProb: meanActiveProb
+            meanActiveFusedProb: meanActiveProb,
+            meanSpeechBand: meanSpeechBand
         )
         return (gatePassed, meanActiveProb, effSnr)
     }
@@ -420,9 +436,11 @@ public final class LiveSpeechSegmenter {
         if !inSpeech {
             framesSinceLastEmission += 1
             if autoVad && rawProb < 0.55 && prob < effectiveStart {
-                ambientProbEma += 0.02 * (rawProb - ambientProbEma)
+                let probAlpha: Float = (rawProb < ambientProbEma && ambientProbEma > 0.11) ? 0.07 : 0.02
+                ambientProbEma += probAlpha * (rawProb - ambientProbEma)
                 if rms > 1e-6 {
-                    ambientRmsEma += 0.02 * (rms - ambientRmsEma)
+                    let rmsAlpha: Float = (rms < ambientRmsEma && ambientRmsEma > 0.010) ? 0.08 : 0.02
+                    ambientRmsEma += rmsAlpha * (rms - ambientRmsEma)
                 }
                 acousticAnalyzer.updateAmbientStats(metrics: metrics, rawSileroProb: rawProb, isSpeechActive: false)
             }
@@ -432,12 +450,22 @@ public final class LiveSpeechSegmenter {
                 ? max(cfg.minSpeechStartFrames, 3)
                 : max(1, cfg.minSpeechStartFrames)
 
+            let preRollEntry = PreRollFrame(
+                samples: frame,
+                prob: prob,
+                rms: rms,
+                flatness: metrics.spectralFlatness,
+                tonal: metrics.tonalPeakRatio,
+                snr: metrics.snrDb,
+                speechBand: metrics.speechBandRatio,
+                validSpec: metrics.isValidSpectrum
+            )
             if prob >= effectiveStart && energyGuardPassed {
                 consecutiveStartFrames += 1
                 if preRollFrames.count >= maxPreRollFrames {
                     preRollFrames.removeFirst()
                 }
-                preRollFrames.append(frame)
+                preRollFrames.append(preRollEntry)
 
                 if consecutiveStartFrames >= reqStartFrames {
                     if autoVad {
@@ -452,13 +480,14 @@ public final class LiveSpeechSegmenter {
                     framesSinceLastInterim = 0
                     clearSpeechBuffers()
                     for pre in preRollFrames {
-                        speechFrames.append(pre)
-                        speechFrameProbs.append(prob)
-                        speechFrameRms.append(EnergyVadDetector.computeRms(pre, length: pre.count))
-                        speechFrameFlatness.append(metrics.spectralFlatness)
-                        speechFrameTonal.append(metrics.tonalPeakRatio)
-                        speechFrameSnr.append(metrics.snrDb)
-                        speechFrameValidSpec.append(metrics.isValidSpectrum)
+                        speechFrames.append(pre.samples)
+                        speechFrameProbs.append(pre.prob)
+                        speechFrameRms.append(pre.rms)
+                        speechFrameFlatness.append(pre.flatness)
+                        speechFrameTonal.append(pre.tonal)
+                        speechFrameSnr.append(pre.snr)
+                        speechFrameSpeechBand.append(pre.speechBand)
+                        speechFrameValidSpec.append(pre.validSpec)
                     }
                     preRollFrames.removeAll(keepingCapacity: true)
                     consecutiveStartFrames = 0
@@ -468,7 +497,7 @@ public final class LiveSpeechSegmenter {
                 if preRollFrames.count >= maxPreRollFrames {
                     preRollFrames.removeFirst()
                 }
-                preRollFrames.append(frame)
+                preRollFrames.append(preRollEntry)
             }
             return
         }
@@ -479,6 +508,7 @@ public final class LiveSpeechSegmenter {
         speechFrameFlatness.append(metrics.spectralFlatness)
         speechFrameTonal.append(metrics.tonalPeakRatio)
         speechFrameSnr.append(metrics.snrDb)
+        speechFrameSpeechBand.append(metrics.speechBandRatio)
         speechFrameValidSpec.append(metrics.isValidSpectrum)
         framesSinceLastInterim += 1
 
@@ -670,6 +700,7 @@ public final class LiveSpeechSegmenter {
         let remFlat = Array(speechFrameFlatness[splitExclusive...])
         let remTonal = Array(speechFrameTonal[splitExclusive...])
         let remSnr = Array(speechFrameSnr[splitExclusive...])
+        let remSpeechBand = Array(speechFrameSpeechBand[splitExclusive...])
         let remValid = Array(speechFrameValidSpec[splitExclusive...])
         clearSpeechBuffers()
         speechFrames = remFrames
@@ -678,6 +709,7 @@ public final class LiveSpeechSegmenter {
         speechFrameFlatness = remFlat
         speechFrameTonal = remTonal
         speechFrameSnr = remSnr
+        speechFrameSpeechBand = remSpeechBand
         speechFrameValidSpec = remValid
         inSpeech = true
     }
@@ -699,6 +731,7 @@ public final class LiveSpeechSegmenter {
         speechFrameFlatness.removeAll(keepingCapacity: true)
         speechFrameTonal.removeAll(keepingCapacity: true)
         speechFrameSnr.removeAll(keepingCapacity: true)
+        speechFrameSpeechBand.removeAll(keepingCapacity: true)
         speechFrameValidSpec.removeAll(keepingCapacity: true)
     }
 }

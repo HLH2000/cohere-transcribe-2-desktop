@@ -151,4 +151,79 @@ class SileroVadRealTest {
             }
         }
     }
+
+    @Test
+    fun sileroVadV3_rejectsBumperJingleRadioBgmAndSuddenRockTrailer() {
+        val modelFile = extractBundledSileroModel()
+        val sr = 16_000
+        val n = SileroVadEngine.FRAME_SAMPLES
+        val totalFrames = 125 // 4.0 seconds
+        val rng = Random(20261229)
+
+        fun nextGauss(): Double {
+            val u1 = kotlin.math.max(1e-7, rng.nextDouble())
+            val u2 = rng.nextDouble()
+            return kotlin.math.sqrt(-2.0 * kotlin.math.ln(u1)) * kotlin.math.cos(2.0 * kotlin.math.PI * u2)
+        }
+
+        val scenarios = listOf(
+            "Bloomberg-bumper-jingle" to { idx: Int ->
+                FloatArray(n) { i ->
+                    val t = (idx * n + i).toDouble() / sr
+                    (0.09 * (0.45 * kotlin.math.sin(2.0 * kotlin.math.PI * 130.0 * t) +
+                        0.35 * kotlin.math.sin(2.0 * kotlin.math.PI * 523.0 * t) +
+                        0.20 * kotlin.math.sin(2.0 * kotlin.math.PI * 1046.0 * t))).toFloat()
+                }
+            },
+            "Seiyuu-radio-BGM-bed" to { idx: Int ->
+                FloatArray(n) { i ->
+                    val t = (idx * n + i).toDouble() / sr
+                    (0.035 * (0.55 * kotlin.math.sin(2.0 * kotlin.math.PI * 110.0 * t) +
+                        0.25 * kotlin.math.sin(2.0 * kotlin.math.PI * 220.0 * t) +
+                        0.12 * kotlin.math.sin(2.0 * kotlin.math.PI * 440.0 * t) +
+                        0.08 * nextGauss())).toFloat()
+                }
+            },
+            "Anime-trailer-rock-bass" to { idx: Int ->
+                FloatArray(n) { i ->
+                    val t = (idx * n + i).toDouble() / sr
+                    (0.22 * (0.55 * kotlin.math.sin(2.0 * kotlin.math.PI * 95.0 * t) +
+                        0.20 * kotlin.math.sin(2.0 * kotlin.math.PI * 190.0 * t) +
+                        0.15 * kotlin.math.sin(2.0 * kotlin.math.PI * 4800.0 * t) +
+                        0.10 * nextGauss())).toFloat()
+                }
+            }
+        )
+
+        SileroVadEngine(modelFile).use { vad ->
+            for ((label, generator) in scenarios) {
+                vad.reset()
+                var maxRaw = 0f
+                val segmenter = LiveSpeechSegmenter(
+                    config = VadConfig(autoVadEnabled = true, enableInterim = false),
+                    speechProbProvider = { frame ->
+                        val p = vad.predictSpeechProbability(frame)
+                        if (p > maxRaw) maxRaw = p
+                        p
+                    }
+                )
+                val finals = mutableListOf<SegmenterEvent.FinalSegment>()
+                // Seed quiet studio noise floor before sudden audio event
+                repeat(25) {
+                    val q = FloatArray(n) { (nextGauss() * 0.002).toFloat() }
+                    segmenter.processSamples(q).filterIsInstance<SegmenterEvent.FinalSegment>().forEach(finals::add)
+                }
+                for (idx in 0 until totalFrames) {
+                    segmenter.processSamples(generator(idx)).filterIsInstance<SegmenterEvent.FinalSegment>().forEach(finals::add)
+                }
+                repeat(20) {
+                    val q = FloatArray(n) { (nextGauss() * 0.002).toFloat() }
+                    segmenter.processSamples(q).filterIsInstance<SegmenterEvent.FinalSegment>().forEach(finals::add)
+                }
+                segmenter.flush()?.let(finals::add)
+                println("Silero+AutoVADv3 [$label]: maxRaw=${"%.4f".format(maxRaw)}, finals=${finals.size}, regime=${segmenter.autoVadTelemetry().regime}")
+                assertTrue("$label must emit zero false FinalSegments, got ${finals.size}", finals.isEmpty())
+            }
+        }
+    }
 }
