@@ -3,12 +3,14 @@ import Foundation
 /// Vocabulary loader, v2 prompt builder, and byte-fallback UTF-8 decoder for Cohere Transcribe 2.0.
 public final class CohereTokenizer {
     public static let eosToken = "<|endoftext|>"
+    public static let noSpeechToken = "<|nospeech|>"
     private static let byteRegex = try! NSRegularExpression(pattern: "<0x([0-9A-Fa-f]{2})>", options: [])
 
     private let tokenToId: [String: Int]
     private let idToToken: [String]
     public let vocabSize: Int
     public let eosId: Int
+    public let noSpeechId: Int?
 
     public init(tokenToId: [String: Int], idToToken: [String]) throws {
         guard let eos = tokenToId[Self.eosToken] else {
@@ -22,6 +24,7 @@ public final class CohereTokenizer {
         self.idToToken = idToToken
         self.vocabSize = idToToken.count
         self.eosId = eos
+        self.noSpeechId = tokenToId[Self.noSpeechToken]
     }
 
     public func tokenId(_ token: String) throws -> Int {

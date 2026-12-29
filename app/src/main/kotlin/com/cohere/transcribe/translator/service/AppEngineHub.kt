@@ -447,7 +447,7 @@ class AppEngineHub(context: Context) {
                         isInterim = false
                     )
                     val ms = max(1L, (System.nanoTime() - t0) / 1_000_000L)
-                    val formatted = if (targetLanguage == TargetLanguage.ZH_TW && convertTw) {
+                    val formatted = if (targetLanguage == TargetLanguage.ZH_TW) {
                         openCcHelper.toTraditionalChinese(out.translatedText)
                     } else out.translatedText
                     formatted to ms
@@ -728,7 +728,7 @@ class AppEngineHub(context: Context) {
                     return TranslationOutput("", sourceLanguage.code, "MarianMT / Bergamot", 0f)
                 }
                 if (targetBase == "zh" && ScriptLanguageResolver.isPureChineseCandidate(cleanText, sourceLanguage)) {
-                    val result = if (targetLanguage == TargetLanguage.ZH_TW && convertTw) {
+                    val result = if (targetLanguage == TargetLanguage.ZH_TW) {
                         openCcHelper.toTraditionalChinese(cleanText)
                     } else {
                         cleanText
@@ -736,7 +736,7 @@ class AppEngineHub(context: Context) {
                     return TranslationOutput(
                         translatedText = result,
                         detectedSourceLanguageCode = "zh",
-                        usedBackendLabel = if (targetLanguage == TargetLanguage.ZH_TW && convertTw) "OpenCC 繁中轉換" else "原語言直出",
+                        usedBackendLabel = if (targetLanguage == TargetLanguage.ZH_TW) "OpenCC 繁中轉換" else "原語言直出",
                         detectedConfidence = if (sourceLanguage == CohereLanguage.ZH) 1.0f else 0.85f
                     )
                 }
@@ -767,7 +767,7 @@ class AppEngineHub(context: Context) {
                     return TranslationOutput("", sourceLanguage.code, qwenSnapshot.value.activeVariant?.shortBadgeZh ?: "Qwen3.5", 0f)
                 }
                 if (targetBase == "zh" && ScriptLanguageResolver.isPureChineseCandidate(cleanText, sourceLanguage)) {
-                    val result = if (targetLanguage == TargetLanguage.ZH_TW && convertTw) {
+                    val result = if (targetLanguage == TargetLanguage.ZH_TW) {
                         openCcHelper.toTraditionalChinese(cleanText)
                     } else {
                         cleanText
@@ -775,7 +775,7 @@ class AppEngineHub(context: Context) {
                     return TranslationOutput(
                         translatedText = result,
                         detectedSourceLanguageCode = "zh",
-                        usedBackendLabel = if (targetLanguage == TargetLanguage.ZH_TW && convertTw) "OpenCC 繁中轉換" else "原語言直出",
+                        usedBackendLabel = if (targetLanguage == TargetLanguage.ZH_TW) "OpenCC 繁中轉換" else "原語言直出",
                         detectedConfidence = if (sourceLanguage == CohereLanguage.ZH) 1.0f else 0.85f
                     )
                 }
@@ -800,7 +800,7 @@ class AppEngineHub(context: Context) {
                 val effectiveHintForQwen = resolveQwenSourceHint(cleanText, sourceLanguage, detected.code, detected.confidence)
                 val wrappedPartial: ((String) -> Unit)? = if (onPartialTranslation != null) {
                     { partial ->
-                        val formatted = if (targetLanguage == TargetLanguage.ZH_TW && convertTw) {
+                        val formatted = if (targetLanguage == TargetLanguage.ZH_TW) {
                             openCcHelper.toTraditionalChinese(partial)
                         } else {
                             partial
@@ -822,7 +822,7 @@ class AppEngineHub(context: Context) {
                     detectedConfidenceOverride = detected.confidence,
                     onPartialTranslation = wrappedPartial
                 )
-                if (targetLanguage == TargetLanguage.ZH_TW && convertTw) {
+                if (targetLanguage == TargetLanguage.ZH_TW) {
                     qwenOut.copy(translatedText = openCcHelper.toTraditionalChinese(qwenOut.translatedText))
                 } else {
                     qwenOut
@@ -837,7 +837,7 @@ class AppEngineHub(context: Context) {
                     apiKey = prefs.apiKey,
                     modelName = prefs.apiModel
                 )
-                if (targetLanguage == TargetLanguage.ZH_TW && convertTw) {
+                if (targetLanguage == TargetLanguage.ZH_TW) {
                     rawOut.copy(translatedText = openCcHelper.toTraditionalChinese(rawOut.translatedText))
                 } else {
                     rawOut
@@ -848,7 +848,7 @@ class AppEngineHub(context: Context) {
                     return TranslationOutput("", sourceLanguage.code, "Google 線上直譯", 0f)
                 }
                 if (targetBase == "zh" && ScriptLanguageResolver.isPureChineseCandidate(cleanText, sourceLanguage)) {
-                    val result = if (targetLanguage == TargetLanguage.ZH_TW && convertTw) {
+                    val result = if (targetLanguage == TargetLanguage.ZH_TW) {
                         openCcHelper.toTraditionalChinese(cleanText)
                     } else {
                         cleanText
@@ -856,7 +856,7 @@ class AppEngineHub(context: Context) {
                     return TranslationOutput(
                         translatedText = result,
                         detectedSourceLanguageCode = "zh",
-                        usedBackendLabel = if (targetLanguage == TargetLanguage.ZH_TW && convertTw) "OpenCC 繁中轉換" else "原語言直出",
+                        usedBackendLabel = if (targetLanguage == TargetLanguage.ZH_TW) "OpenCC 繁中轉換" else "原語言直出",
                         detectedConfidence = if (sourceLanguage == CohereLanguage.ZH) 1.0f else 0.85f
                     )
                 }
@@ -902,7 +902,7 @@ class AppEngineHub(context: Context) {
                             targetLanguage = targetLanguage,
                             isInterim = isInterim
                         )
-                        return if (targetLanguage == TargetLanguage.ZH_TW && convertTw) {
+                        return if (targetLanguage == TargetLanguage.ZH_TW) {
                             onlineOut.copy(translatedText = openCcHelper.toTraditionalChinese(onlineOut.translatedText))
                         } else {
                             onlineOut
@@ -954,7 +954,7 @@ class AppEngineHub(context: Context) {
                     )
                     val wrappedPartial: ((String) -> Unit)? = if (onPartialTranslation != null) {
                         { partial ->
-                            val formatted = if (targetLanguage == TargetLanguage.ZH_TW && convertTw) {
+                            val formatted = if (targetLanguage == TargetLanguage.ZH_TW) {
                                 openCcHelper.toTraditionalChinese(partial)
                             } else {
                                 partial
@@ -974,7 +974,7 @@ class AppEngineHub(context: Context) {
                         detectedConfidenceOverride = detectedForOffline.confidence,
                         onPartialTranslation = wrappedPartial
                     )
-                    val finalText = if (targetLanguage == TargetLanguage.ZH_TW && convertTw) {
+                    val finalText = if (targetLanguage == TargetLanguage.ZH_TW) {
                         openCcHelper.toTraditionalChinese(qwenOut.translatedText)
                     } else {
                         qwenOut.translatedText
@@ -1026,12 +1026,29 @@ class AppEngineHub(context: Context) {
         val currentEngine = engine ?: return null
         val useRepetitionGuard = prefs.enableRepetitionGuard || forceRepetitionGuard
         val useSanitizer = prefs.enableTranscriptSanitizer
+        val convertPartialTw = convertTraditional || prefs.targetLanguage == TargetLanguage.ZH_TW
+        val wrappedPartial: ((String) -> Unit)? = if (onPartialText != null) {
+            { partial ->
+                val outPartial = if (
+                    partial.isNotEmpty() &&
+                    convertPartialTw &&
+                    ScriptLanguageResolver.isPureChineseCandidate(partial, sourceLanguage)
+                ) {
+                    openCcHelper.toTraditionalChinese(partial)
+                } else {
+                    partial
+                }
+                onPartialText(outPartial)
+            }
+        } else {
+            null
+        }
         val asrResult = withContext(Dispatchers.Default) {
             currentEngine.transcribe(
                 audioSamples = samples,
                 language = sourceLanguage,
                 mode = transcriptMode,
-                onPartialText = onPartialText,
+                onPartialText = wrappedPartial,
                 isCancelled = isCancelled,
                 onFirstToken = onFirstToken,
                 onChunkProgress = onChunkProgress,
@@ -1046,7 +1063,7 @@ class AppEngineHub(context: Context) {
         }
         val displayTranscript = if (
             cleanRaw.isNotEmpty() &&
-            convertTraditional &&
+            convertPartialTw &&
             ScriptLanguageResolver.isPureChineseCandidate(cleanRaw, sourceLanguage)
         ) {
             openCcHelper.toTraditionalChinese(cleanRaw)

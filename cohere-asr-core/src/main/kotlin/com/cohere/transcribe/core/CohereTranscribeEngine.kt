@@ -111,7 +111,9 @@ data class TranscriptionResult(
     val featureTimeMs: Long = 0L,
     val encoderTimeMs: Long = 0L,
     val decoderTimeMs: Long = 0L,
-    val firstTokenLatencyMs: Long = 0L
+    val firstTokenLatencyMs: Long = 0L,
+    val avgLogProb: Float = 0f,
+    val noSpeechProb: Float = 0f
 )
 
 /**
@@ -266,7 +268,8 @@ class CohereTranscribeEngine(
         onFirstToken: ((firstTokenLatencyMs: Long) -> Unit)? = null,
         onChunkProgress: ((completedChunks: Int, totalChunks: Int) -> Unit)? = null,
         enableRepetitionGuard: Boolean = false,
-        maxTokensCap: Int? = null
+        maxTokensCap: Int? = null,
+        enableConfidenceGuard: Boolean = true
     ): TranscriptionResult = synchronized(lock) {
         check(!closed) { "CohereTranscribeEngine has already been closed" }
         val startNs = System.nanoTime()
@@ -290,12 +293,15 @@ class CohereTranscribeEngine(
 
         val promptIds = tokenizer.buildV2PromptIds(language, mode)
         val eosId = tokenizer.eosId
+        val noSpeechId = tokenizer.noSpeechId
         val chunkTexts = ArrayList<String>(chunks.size)
         var totalTokens = 0
         var featureTimeNs = 0L
         var encoderTimeNs = 0L
         var decoderTimeNs = 0L
         var firstTokenLatencyMs = 0L
+        var weightedLogProbSum = 0.0
+        var maxNoSpeechProb = 0f
 
         for ((chunkIdx, chunk) in chunks.withIndex()) {
             if (isCancelled?.invoke() == true) break
@@ -313,6 +319,7 @@ class CohereTranscribeEngine(
                 mel = mel,
                 promptIds = promptIds,
                 eosId = eosId,
+                noSpeechId = noSpeechId,
                 transcribeStartNs = startNs,
                 captureFirstToken = (firstTokenLatencyMs == 0L),
                 onFirstToken = { ttft ->
@@ -333,16 +340,29 @@ class CohereTranscribeEngine(
                 },
                 isCancelled = isCancelled,
                 enableRepetitionGuard = enableRepetitionGuard,
-                maxTokensCap = maxTokensCap
+                maxTokensCap = maxTokensCap,
+                enableConfidenceGuard = enableConfidenceGuard
             )
 
             encoderTimeNs += chunkMetrics.encoderTimeNs
             decoderTimeNs += chunkMetrics.decoderTimeNs
-            totalTokens += chunkMetrics.tokenIds.size
-            val decoded = tokenizer.decodeIds(chunkMetrics.tokenIds).trim()
-            if (decoded.isNotEmpty()) {
-                chunkTexts.add(decoded)
-                onPartialText?.invoke(chunkTexts.joinToString(" "))
+            if (chunkMetrics.noSpeechProb > maxNoSpeechProb) {
+                maxNoSpeechProb = chunkMetrics.noSpeechProb
+            }
+            val tokenCountChunk = chunkMetrics.tokenIds.size
+            val rejectedByConfidence = enableConfidenceGuard && shouldRejectChunk(
+                tokenCount = tokenCountChunk,
+                avgLogProb = chunkMetrics.avgLogProb,
+                noSpeechProb = chunkMetrics.noSpeechProb
+            )
+            if (!rejectedByConfidence && tokenCountChunk > 0) {
+                totalTokens += tokenCountChunk
+                weightedLogProbSum += chunkMetrics.avgLogProb.toDouble() * tokenCountChunk.toDouble()
+                val decoded = tokenizer.decodeIds(chunkMetrics.tokenIds).trim()
+                if (decoded.isNotEmpty()) {
+                    chunkTexts.add(decoded)
+                    onPartialText?.invoke(chunkTexts.joinToString(" "))
+                }
             }
             onChunkProgress?.invoke(chunkIdx + 1, chunks.size)
             // Allow cooperative cancellation between chunks
@@ -354,6 +374,7 @@ class CohereTranscribeEngine(
         val featureMs = featureTimeNs / 1_000_000L
         val encoderMs = if (encoderTimeNs > 0L) max(1L, encoderTimeNs / 1_000_000L) else 0L
         val decoderMs = if (decoderTimeNs > 0L) max(1L, decoderTimeNs / 1_000_000L) else 0L
+        val overallAvgLogProb = if (totalTokens > 0) (weightedLogProbSum / totalTokens).toFloat() else 0f
         return TranscriptionResult(
             text = chunkTexts.joinToString(" "),
             audioDurationSec = durationSec,
@@ -365,27 +386,39 @@ class CohereTranscribeEngine(
             featureTimeMs = featureMs,
             encoderTimeMs = encoderMs,
             decoderTimeMs = decoderMs,
-            firstTokenLatencyMs = firstTokenLatencyMs
+            firstTokenLatencyMs = firstTokenLatencyMs,
+            avgLogProb = overallAvgLogProb,
+            noSpeechProb = maxNoSpeechProb
         )
     }
+
+    private data class StepLogitStats(
+        val bestId: Int,
+        val bestLogProb: Float,
+        val noSpeechProb: Float
+    )
 
     private data class ChunkDecodeResult(
         val tokenIds: List<Int>,
         val encoderTimeNs: Long,
-        val decoderTimeNs: Long
+        val decoderTimeNs: Long,
+        val avgLogProb: Float,
+        val noSpeechProb: Float
     )
 
     private fun decodeChunk(
         mel: MelFeatures,
         promptIds: LongArray,
         eosId: Int,
+        noSpeechId: Int?,
         transcribeStartNs: Long,
         captureFirstToken: Boolean,
         onFirstToken: ((Long) -> Unit)?,
         onPartialTokens: ((List<Int>) -> Unit)?,
         isCancelled: (() -> Boolean)?,
         enableRepetitionGuard: Boolean,
-        maxTokensCap: Int? = null
+        maxTokensCap: Int? = null,
+        enableConfidenceGuard: Boolean = true
     ): ChunkDecodeResult {
         val melShape = longArrayOf(1L, mel.numMels.toLong(), mel.numFrames.toLong())
         var encResult: OrtSession.Result? = null
@@ -423,7 +456,6 @@ class CohereTranscribeEngine(
 
             // 2. Prefill decoder with 6-token Cohere v2 prompt and reusable zeroed self KV cache
             val decStartNs = System.nanoTime()
-            var nextId: Int
 
             val prefillTokens = OnnxTensor.createTensor(
                 env,
@@ -460,7 +492,22 @@ class CohereTranscribeEngine(
             val logitsShape = (prefillLogits.info as TensorInfo).shape
             val seqLen = logitsShape[1].toInt()
             val vocabSize = logitsShape[2].toInt()
-            nextId = argmaxAtLastPosition(prefillLogits.floatBuffer, seqLen - 1, vocabSize)
+            var stepStats = argmaxWithLogProb(prefillLogits.floatBuffer, seqLen - 1, vocabSize, noSpeechId)
+            val prefillNoSpeechProb = stepStats.noSpeechProb
+
+            // Abort immediately when the decoder predicts <|nospeech|> at step 0
+            if (noSpeechId != null && (stepStats.bestId == noSpeechId || (enableConfidenceGuard && prefillNoSpeechProb >= 0.60f))) {
+                decoderTimeNs = System.nanoTime() - decStartNs
+                return ChunkDecodeResult(
+                    tokenIds = emptyList(),
+                    encoderTimeNs = encoderTimeNs,
+                    decoderTimeNs = decoderTimeNs,
+                    avgLogProb = -5f,
+                    noSpeechProb = prefillNoSpeechProb
+                )
+            }
+
+            var nextId = stepStats.bestId
 
             // Token budget mirrors sherpa-onnx v2 decoder (optionally capped for ultra-fast interim snapshots)
             val rawBudget = max(32, (mel.numFrames / 100.0 * 12.0).toInt())
@@ -468,17 +515,19 @@ class CohereTranscribeEngine(
             val maxNewTokens = min(cappedBudget, maxSeqLen - promptIds.size).coerceAtLeast(1)
 
             val outputIds = ArrayList<Int>(min(maxNewTokens, 128))
+            var sumLogProb = 0.0
             var currentOffset = promptIds.size.toLong()
 
-            // 3. Greedy autoregressive decode loop (optional repetition guard)
+            // 3. Greedy autoregressive decode loop (optional repetition guard + confidence accumulation)
             for (step in 0 until maxNewTokens) {
-                if (nextId == eosId || isCancelled?.invoke() == true) break
+                if (nextId == eosId || (noSpeechId != null && nextId == noSpeechId) || isCancelled?.invoke() == true) break
                 if (!firstTokenRecorded) {
                     firstTokenRecorded = true
                     val ttftMs = max(1L, (System.nanoTime() - transcribeStartNs) / 1_000_000L)
                     onFirstToken?.invoke(ttftMs)
                 }
                 outputIds.add(nextId)
+                sumLogProb += stepStats.bestLogProb.toDouble()
 
                 if (enableRepetitionGuard) {
                     val trimLen = DecoderRepetitionGuard.detectLoopTrimLength(outputIds)
@@ -538,14 +587,18 @@ class CohereTranscribeEngine(
                 currentOffset++
 
                 val stepLogits = newResult.get(0) as OnnxTensor
-                nextId = argmaxAtLastPosition(stepLogits.floatBuffer, 0, vocabSize)
+                stepStats = argmaxWithLogProb(stepLogits.floatBuffer, 0, vocabSize, noSpeechId = null)
+                nextId = stepStats.bestId
             }
             decoderTimeNs = System.nanoTime() - decStartNs
+            val avgLogProb = if (outputIds.isNotEmpty()) (sumLogProb / outputIds.size).toFloat() else 0f
 
             return ChunkDecodeResult(
                 tokenIds = outputIds,
                 encoderTimeNs = encoderTimeNs,
-                decoderTimeNs = decoderTimeNs
+                decoderTimeNs = decoderTimeNs,
+                avgLogProb = avgLogProb,
+                noSpeechProb = prefillNoSpeechProb
             )
         } finally {
             runCatching { currentDecResult?.close() }
@@ -553,11 +606,12 @@ class CohereTranscribeEngine(
         }
     }
 
-    private fun argmaxAtLastPosition(
+    private fun argmaxWithLogProb(
         logitsBuffer: FloatBuffer,
         posIndex: Int,
-        vocabSize: Int
-    ): Int {
+        vocabSize: Int,
+        noSpeechId: Int?
+    ): StepLogitStats {
         val base = posIndex * vocabSize
         if (logitsScratch.size < vocabSize) {
             logitsScratch = FloatArray(vocabSize)
@@ -576,7 +630,19 @@ class CohereTranscribeEngine(
                 bestIdx = v
             }
         }
-        return bestIdx
+        var sumExp = 0.0
+        for (v in 0 until vocabSize) {
+            sumExp += kotlin.math.exp((scratch[v] - bestVal).toDouble())
+        }
+        val logSumExp = kotlin.math.ln(sumExp.coerceAtLeast(1e-12))
+        val bestLogProb = (-logSumExp).toFloat()
+        val noSpeechProb = if (noSpeechId != null && noSpeechId in 0 until vocabSize) {
+            val nsDiff = (scratch[noSpeechId] - bestVal).toDouble()
+            (kotlin.math.exp(nsDiff) / sumExp.coerceAtLeast(1e-12)).toFloat().coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+        return StepLogitStats(bestId = bestIdx, bestLogProb = bestLogProb, noSpeechProb = noSpeechProb)
     }
 
     internal fun isZeroCacheIntact(): Boolean = synchronized(lock) {
@@ -603,7 +669,8 @@ class CohereTranscribeEngine(
                 language = CohereLanguage.AUTO,
                 mode = TranscriptMode.CLEAN,
                 enableRepetitionGuard = false,
-                maxTokensCap = 1
+                maxTokensCap = 1,
+                enableConfidenceGuard = false
             )
         }
     }
@@ -614,6 +681,21 @@ class CohereTranscribeEngine(
             closed = true
             runCatching { decoderSession.close() }
             runCatching { encoderSession.close() }
+        }
+    }
+
+    companion object {
+        internal fun shouldRejectChunk(
+            tokenCount: Int,
+            avgLogProb: Float,
+            noSpeechProb: Float
+        ): Boolean {
+            if (tokenCount <= 0) return true
+            if (noSpeechProb >= 0.60f) return true
+            if (noSpeechProb >= 0.35f && avgLogProb < -0.95f) return true
+            if (avgLogProb < -1.35f) return true
+            if (tokenCount <= 3 && avgLogProb < -1.05f) return true
+            return false
         }
     }
 }

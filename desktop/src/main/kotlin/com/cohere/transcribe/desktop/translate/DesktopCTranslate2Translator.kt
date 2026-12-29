@@ -746,7 +746,7 @@ class DesktopCTranslate2Translator(
             .let { if (it == "cmn") "zh" else it }
 
         if (detection.baseCode == tgtBase) {
-            val outText = if (targetLanguage == TargetLanguage.ZH_TW && convertChineseToTraditional) {
+            val outText = if (targetLanguage == TargetLanguage.ZH_TW) {
                 OpenCcResourceLoader.toTraditional(clean)
             } else {
                 clean
@@ -782,7 +782,7 @@ class DesktopCTranslate2Translator(
                     maxDecodingLength = maxDecodeLen
                 )
             }
-            val finalText = if (targetLanguage == TargetLanguage.ZH_TW && convertChineseToTraditional) {
+            val finalText = if (targetLanguage == TargetLanguage.ZH_TW) {
                 OpenCcResourceLoader.toTraditional(out)
             } else out
             return@withContext TranslationOutput(
@@ -804,7 +804,8 @@ class DesktopCTranslate2Translator(
             preferredMode = preferredMode
         )
 
-        val cacheKey = "${detection.baseCode}|${targetLanguage.code}|$convertChineseToTraditional|$preferredMode|$clean"
+        val forceTwFlag = targetLanguage == TargetLanguage.ZH_TW || convertChineseToTraditional
+        val cacheKey = "${detection.baseCode}|${targetLanguage.code}|$forceTwFlag|$preferredMode|$clean"
         synchronized(cacheLock) {
             lruCache[cacheKey]?.let { return@withContext it }
         }
@@ -880,7 +881,7 @@ class DesktopCTranslate2Translator(
             }
         }
 
-        val postProcessed = if (targetLanguage == TargetLanguage.ZH_TW && convertChineseToTraditional) {
+        val postProcessed = if (targetLanguage == TargetLanguage.ZH_TW) {
             OpenCcResourceLoader.toTraditional(translated)
         } else {
             translated

@@ -2,6 +2,7 @@ package com.cohere.transcribe.desktop.service
 
 import com.cohere.transcribe.core.AutoVadNoiseLevel
 import com.cohere.transcribe.core.AutoVadPace
+import com.cohere.transcribe.core.AutoVadRegime
 import com.cohere.transcribe.core.CohereLanguage
 import com.cohere.transcribe.core.SegmenterEvent
 import com.cohere.transcribe.core.SileroVadEngine
@@ -280,10 +281,11 @@ class DesktopLiveController(
                         val tel = segmenter.autoVadTelemetry()
                         val lang = hub.uiLanguage.value.resolve()
                         val autoStatus = if (tel.enabled) {
-                            val noiseLabel = when (tel.noiseLevel) {
-                                AutoVadNoiseLevel.QUIET -> pickText(lang, "安靜", "Quiet", "静か", "조용함", "安静")
-                                AutoVadNoiseLevel.MODERATE -> pickText(lang, "中等", "Moderate", "標準", "보통", "中等")
-                                AutoVadNoiseLevel.BGM_NOISY -> pickText(lang, "BGM/吵雜", "BGM/Noisy", "BGM/騒音", "BGM/소음", "BGM/嘈杂")
+                            val regimeLabel = when (tel.regime) {
+                                AutoVadRegime.STUDIO_CLEAN -> pickText(lang, "棚內清晰", "Studio", "スタジオ", "스튜디오", "棚内清晰")
+                                AutoVadRegime.BGM_MUSIC -> pickText(lang, "BGM音樂", "BGM", "BGM", "BGM", "BGM音乐")
+                                AutoVadRegime.REVERB_CROWD -> pickText(lang, "混響人潮", "Reverb/Crowd", "残響/歓声", "잔향/군중", "混响人潮")
+                                AutoVadRegime.DYNAMIC_NOISY -> pickText(lang, "高動態噪音", "Dynamic", "高ダイナミック", "고다이나믹", "高动态噪音")
                             }
                             val paceLabel = when (tel.speechPace) {
                                 AutoVadPace.FAST -> pickText(lang, "快語速", "Fast", "早口", "빠름", "快语速")
@@ -294,11 +296,11 @@ class DesktopLiveController(
                             val interimTag = if (segmenter.dynamicInterimCooldownMs < 0) " • 省電模式" else ""
                             pickText(
                                 lang,
-                                "自動 VAD • $noiseLabel • $paceLabel • 閾值 $thText • ${tel.effectiveHangoverMs}ms$interimTag",
-                                "Auto-VAD • $noiseLabel • $paceLabel • th $thText • ${tel.effectiveHangoverMs}ms",
-                                "自動 VAD • $noiseLabel • $paceLabel • 閾値 $thText • ${tel.effectiveHangoverMs}ms",
-                                "자동 VAD • $noiseLabel • $paceLabel • 임계 $thText • ${tel.effectiveHangoverMs}ms",
-                                "自动 VAD • $noiseLabel • $paceLabel • 阈值 $thText • ${tel.effectiveHangoverMs}ms"
+                                "自動 VAD v3 • $regimeLabel • $paceLabel • 閾值 $thText • ${tel.effectiveHangoverMs}ms$interimTag",
+                                "Auto-VAD v3 • $regimeLabel • $paceLabel • th $thText • ${tel.effectiveHangoverMs}ms",
+                                "自動 VAD v3 • $regimeLabel • $paceLabel • 閾値 $thText • ${tel.effectiveHangoverMs}ms",
+                                "자동 VAD v3 • $regimeLabel • $paceLabel • 임계 $thText • ${tel.effectiveHangoverMs}ms",
+                                "自动 VAD v3 • $regimeLabel • $paceLabel • 阈值 $thText • ${tel.effectiveHangoverMs}ms"
                             )
                         } else {
                             ""
@@ -480,20 +482,28 @@ class DesktopLiveController(
             isCancelled = { stopFlag.get() || isPaused.get() || !finalChannel.isEmpty }
         ) ?: return
 
-        val interimText = asrOnly.displayTranscript
-        if (interimText.isBlank() || stopFlag.get() || isPaused.get() || !finalChannel.isEmpty) return
+        val filteredInterim = com.cohere.transcribe.core.TranscriptSanitizer.filterLiveTranscript(
+            raw = asrOnly.displayTranscript,
+            avgLogProb = asrOnly.asrResult.avgLogProb,
+            noSpeechProb = asrOnly.asrResult.noSpeechProb,
+            speechConfidence = snapshot.speechProb,
+            snrDb = activeSegmenter?.autoVadTelemetry()?.snrDb ?: 15f,
+            expectedSource = configuredSource,
+            lockedLanguage = synchronized(stickyLock) { stickyTracker.lockedLanguage }
+        )
+        if (filteredInterim.isBlank() || stopFlag.get() || isPaused.get() || !finalChannel.isEmpty) return
 
         hub.updateLiveOverlayState { cur ->
-            if (cur.interimOriginal == interimText) cur
+            if (cur.interimOriginal == filteredInterim) cur
             else cur.copy(
-                interimOriginal = interimText,
+                interimOriginal = filteredInterim,
                 statusText = hub.currentStrings().statusTranscribing
             )
         }
 
         if (canTranslate) {
             interimTranslationJob?.cancel()
-            val cleanRaw = asrOnly.cleanRawText
+            val cleanRaw = filteredInterim
             interimTranslationJob = scope.launch(Dispatchers.IO) {
                 try {
                     val out = hub.translateText(
@@ -533,6 +543,7 @@ class DesktopLiveController(
         val asrOnly = hub.transcribeOnly(
             samples = segment.samples,
             sourceLanguage = effectiveSource,
+            forceRepetitionGuard = true,
             onPartialText = { partial ->
                 val trimmed = partial.trim()
                 val nowNs = System.nanoTime()
@@ -557,7 +568,21 @@ class DesktopLiveController(
             else -> 950
         }
 
-        if (asrOnly.cleanRawText.isBlank()) {
+        val lockedLang = synchronized(stickyLock) { stickyTracker.lockedLanguage }
+        val filteredFinal = com.cohere.transcribe.core.TranscriptSanitizer.filterLiveTranscript(
+            raw = asrOnly.displayTranscript,
+            avgLogProb = asrOnly.asrResult.avgLogProb,
+            noSpeechProb = asrOnly.asrResult.noSpeechProb,
+            speechConfidence = segment.speechConfidence,
+            snrDb = segment.snrDb,
+            expectedSource = configuredSource,
+            lockedLanguage = lockedLang
+        )
+        if (filteredFinal.isBlank()) {
+            hub.updateLiveOverlayState { cur ->
+                if (cur.interimOriginal.isEmpty() && cur.interimTranslated.isEmpty()) cur
+                else cur.copy(interimOriginal = "", interimTranslated = "")
+            }
             if (hub.prefs.enableStickyAutoLanguage) {
                 val cleared = synchronized(stickyLock) {
                     val before = stickyTracker.lockedLanguage
@@ -574,7 +599,7 @@ class DesktopLiveController(
         // Immediately surface finalized original transcript while translation runs in parallel
         hub.updateLiveOverlayState {
             it.copy(
-                interimOriginal = asrOnly.displayTranscript,
+                interimOriginal = filteredFinal,
                 statusText = if (hub.prefs.autoTranslate) hub.currentStrings().statusTranslating else it.statusText
             )
         }
@@ -582,8 +607,8 @@ class DesktopLiveController(
         translationChannel.trySend(
             PendingTranslation(
                 asrResult = asrOnly.asrResult,
-                cleanRawText = asrOnly.cleanRawText,
-                displayTranscript = asrOnly.displayTranscript,
+                cleanRawText = filteredFinal,
+                displayTranscript = filteredFinal,
                 configuredSource = configuredSource,
                 readyNs = readyNs,
                 queueWaitMs = queueWaitMs,
@@ -606,11 +631,10 @@ class DesktopLiveController(
             var txError: String? = null
 
             if (hub.prefs.autoTranslate && !stopFlag.get()) {
-                // Display recognized original transcript immediately while online/local translation runs
+                // Keep any displayed interim translation visible while translating final text to avoid blank-then-pop flashing
                 hub.updateLiveOverlayState {
                     it.copy(
                         interimOriginal = pending.displayTranscript,
-                        interimTranslated = "",
                         statusText = hub.currentStrings().statusTranslating
                     )
                 }

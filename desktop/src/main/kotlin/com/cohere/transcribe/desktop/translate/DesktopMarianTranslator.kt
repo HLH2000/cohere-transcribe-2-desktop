@@ -846,7 +846,8 @@ class DesktopMarianTranslator(
         val srcBase = detection.baseCode
         val tgtBase = targetLanguage.code.lowercase().substringBefore('-').let { if (it == "cmn") "zh" else it }
 
-        val cacheKey = "$srcBase|${targetLanguage.code}|$convertChineseToTraditional|$clean"
+        val forceTwFlag = targetLanguage == TargetLanguage.ZH_TW || convertChineseToTraditional
+        val cacheKey = "$srcBase|${targetLanguage.code}|$forceTwFlag|$clean"
         synchronized(cacheLock) {
             lruCache[cacheKey]?.let { return@withContext it }
         }
@@ -857,7 +858,7 @@ class DesktopMarianTranslator(
         val out: TranslationOutput = when (plan) {
             MarianRoutePlan.SameLanguage -> {
                 val outText = when {
-                    targetLanguage == TargetLanguage.ZH_TW && convertChineseToTraditional ->
+                    targetLanguage == TargetLanguage.ZH_TW ->
                         OpenCcResourceLoader.toTraditional(clean)
                     targetLanguage == TargetLanguage.ZH_CN ->
                         TraditionalToSimplifiedMap.toSimplified(clean)
@@ -967,7 +968,7 @@ class DesktopMarianTranslator(
         convertChineseToTraditional: Boolean
     ): String {
         return when {
-            targetLanguage == TargetLanguage.ZH_TW && convertChineseToTraditional -> OpenCcResourceLoader.toTraditional(raw)
+            targetLanguage == TargetLanguage.ZH_TW -> OpenCcResourceLoader.toTraditional(raw)
             targetLanguage == TargetLanguage.ZH_CN -> TraditionalToSimplifiedMap.toSimplified(raw)
             else -> raw
         }

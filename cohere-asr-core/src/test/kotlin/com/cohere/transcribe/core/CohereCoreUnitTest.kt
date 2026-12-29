@@ -17,6 +17,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
+import kotlin.random.Random
 
 class CohereCoreUnitTest {
 
@@ -947,6 +948,219 @@ class CohereCoreUnitTest {
         }
         assertTrue("Expected throttled interims (<= 2 in 3.2s), got ${throttledInterims.size}", throttledInterims.size <= 2)
         assertTrue("Expected at least 1 interim in 3.2s with 1800ms cooldown", throttledInterims.isNotEmpty())
+    }
+
+    @Test
+    fun autoVadV3_fourYouTubeAcousticRegimesAndPreAsrGate() {
+        val sr = 16_000
+        val n = SileroVadEngine.FRAME_SAMPLES
+        val rng = Random(2026)
+
+        fun speechFormantFrame(frameIdx: Int, rmsScale: Float, modAmp: Float = 0.7f): FloatArray {
+            val env = 0.55f + modAmp * 0.45f * sin(2.0 * PI * 5.0 * frameIdx * n / sr).toFloat()
+            return FloatArray(n) { i ->
+                val t = (frameIdx * n + i).toDouble() / sr
+                val wave = 0.50 * sin(2.0 * PI * 520.0 * t) +
+                    0.35 * sin(2.0 * PI * 1180.0 * t) +
+                    0.15 * sin(2.0 * PI * 2150.0 * t)
+                (wave * rmsScale * env).toFloat()
+            }
+        }
+
+        fun applauseNoiseFrame(rmsScale: Float): FloatArray {
+            return FloatArray(n) { (rng.nextFloat() * 2f - 1f) * rmsScale }
+        }
+
+        fun churchBellFrame(frameIdx: Int, rmsScale: Float): FloatArray {
+            return FloatArray(n) { i ->
+                val t = (frameIdx * n + i).toDouble() / sr
+                (sin(2.0 * PI * 520.0 * t) * rmsScale).toFloat()
+            }
+        }
+
+        fun bgmMusicFrame(frameIdx: Int, rmsScale: Float): FloatArray {
+            return FloatArray(n) { i ->
+                val t = (frameIdx * n + i).toDouble() / sr
+                val wave = 0.50 * sin(2.0 * PI * 120.0 * t) +
+                    0.30 * sin(2.0 * PI * 240.0 * t) +
+                    0.20 * sin(2.0 * PI * 4500.0 * t)
+                (wave * rmsScale).toFloat()
+            }
+        }
+
+        // 1. CNN studio clean fast speech -> accepted promptly
+        var p = 0.02f
+        val cnnSeg = LiveSpeechSegmenter(
+            config = VadConfig(autoVadEnabled = true, enableInterim = false),
+            speechProbProvider = { p }
+        )
+        repeat(40) { cnnSeg.processSamples(FloatArray(n) { (rng.nextFloat() * 2f - 1f) * 0.0008f }) }
+        val cnnEvents = mutableListOf<SegmenterEvent>()
+        p = 0.90f
+        for (idx in 0 until 26) cnnEvents.addAll(cnnSeg.processSamples(speechFormantFrame(idx, 0.08f)))
+        p = 0.02f
+        repeat(15) { cnnEvents.addAll(cnnSeg.processSamples(FloatArray(n))) }
+        val cnnFinals = cnnEvents.filterIsInstance<SegmenterEvent.FinalSegment>()
+        assertTrue("CNN clean speech must emit segment", cnnFinals.isNotEmpty())
+        assertTrue("CNN speech SNR should be high", cnnFinals.first().snrDb > 12f)
+        assertEquals(AutoVadRegime.STUDIO_CLEAN, cnnSeg.autoVadTelemetry().regime)
+
+        // 2. TeNY Japanese Vlog: BGM-only steady harmonic bed with Silero=0.56 -> suppressed
+        p = 0.22f
+        val bgmSeg = LiveSpeechSegmenter(
+            config = VadConfig(autoVadEnabled = true, enableInterim = false),
+            speechProbProvider = { p }
+        )
+        for (idx in 0 until 120) bgmSeg.processSamples(bgmMusicFrame(idx, 0.035f))
+        val bgmEvents = mutableListOf<SegmenterEvent>()
+        p = 0.56f
+        for (idx in 120 until 170) bgmEvents.addAll(bgmSeg.processSamples(bgmMusicFrame(idx, 0.036f)))
+        p = 0.20f
+        for (idx in 170 until 200) bgmEvents.addAll(bgmSeg.processSamples(bgmMusicFrame(idx, 0.035f)))
+        assertTrue("BGM-only montage must produce zero false segments", bgmEvents.filterIsInstance<SegmenterEvent.FinalSegment>().isEmpty())
+
+        // Speech overlaid (+8 dB SNR with 5 Hz syllabic modulation) over BGM -> accepted
+        p = 0.90f
+        val overlayEvents = mutableListOf<SegmenterEvent>()
+        for (idx in 0 until 32) {
+            val bgm = bgmMusicFrame(idx, 0.035f)
+            val sp = speechFormantFrame(idx, 0.14f)
+            val mix = FloatArray(n) { bgm[it] + sp[it] }
+            overlayEvents.addAll(bgmSeg.processSamples(mix))
+        }
+        p = 0.20f
+        for (idx in 32 until 60) overlayEvents.addAll(bgmSeg.processSamples(bgmMusicFrame(idx, 0.035f)))
+        assertTrue("Speech over BGM must still be captured", overlayEvents.filterIsInstance<SegmenterEvent.FinalSegment>().isNotEmpty())
+
+        // 3. Vatican outdoor applause (broadband noise, Silero=0.60) & church bell (narrowband 520Hz, Silero=0.62) -> rejected
+        p = 0.05f
+        val vaticanSeg = LiveSpeechSegmenter(
+            config = VadConfig(autoVadEnabled = true, enableInterim = false),
+            speechProbProvider = { p }
+        )
+        repeat(30) { vaticanSeg.processSamples(applauseNoiseFrame(0.015f)) }
+        val applauseEvents = mutableListOf<SegmenterEvent>()
+        p = 0.60f
+        repeat(45) { applauseEvents.addAll(vaticanSeg.processSamples(applauseNoiseFrame(0.09f))) }
+        p = 0.04f
+        repeat(25) { applauseEvents.addAll(vaticanSeg.processSamples(applauseNoiseFrame(0.01f))) }
+        assertTrue("Broadband applause must produce zero false segments", applauseEvents.filterIsInstance<SegmenterEvent.FinalSegment>().isEmpty())
+
+        vaticanSeg.reset()
+        p = 0.05f
+        repeat(20) { vaticanSeg.processSamples(applauseNoiseFrame(0.004f)) }
+        val bellEvents = mutableListOf<SegmenterEvent>()
+        p = 0.62f
+        for (idx in 0 until 45) bellEvents.addAll(vaticanSeg.processSamples(churchBellFrame(idx, 0.08f)))
+        p = 0.04f
+        repeat(25) { bellEvents.addAll(vaticanSeg.processSamples(FloatArray(n))) }
+        assertTrue("Pure tonal church bell must produce zero false segments", bellEvents.filterIsInstance<SegmenterEvent.FinalSegment>().isEmpty())
+
+        // 4. AP Press Conference quiet off-mic reporter (RMS ~0.010, +6 dB SNR, Silero=0.40) -> boosted & captured; 1-frame click rejected
+        val analyzer = AcousticSpeechAnalyzer(sr, n)
+        repeat(15) {
+            val quiet = applauseNoiseFrame(0.004f)
+            val m = analyzer.analyzeFrame(quiet, n, EnergyVadDetector.computeRms(quiet, n))
+            analyzer.updateAmbientStats(m, 0.03f, isSpeechActive = false)
+        }
+        val reporterFrame = speechFormantFrame(2, 0.016f, modAmp = 0.1f)
+        val repMetrics = analyzer.analyzeFrame(reporterFrame, n, EnergyVadDetector.computeRms(reporterFrame, n))
+        val boosted = analyzer.fuseSpeechProbability(0.40f, repMetrics, autoVadEnabled = true)
+        assertTrue("Quiet clear off-mic reporter speech should be boosted above 0.40, got $boosted", boosted > 0.45f)
+
+        val apSeg = LiveSpeechSegmenter(
+            config = VadConfig(autoVadEnabled = true, enableInterim = false),
+            speechProbProvider = { p }
+        )
+        p = 0.03f
+        repeat(25) { apSeg.processSamples(FloatArray(n) { 0.002f * sin(2.0 * PI * 80.0 * it / sr).toFloat() }) }
+        p = 0.90f
+        val shutterEvents = apSeg.processSamples(applauseNoiseFrame(0.25f)).toMutableList() // single-frame shutter click
+        p = 0.03f
+        repeat(15) { shutterEvents.addAll(apSeg.processSamples(FloatArray(n))) }
+        assertTrue("Single-frame shutter click must be rejected", shutterEvents.filterIsInstance<SegmenterEvent.FinalSegment>().isEmpty())
+    }
+
+    @Test
+    fun hallucinationFilter_blocksGhostSentencesNoiseTagsAndCrossScriptArtifacts() {
+        // Tier-1 unconditional watermarks & subtitle credits
+        assertEquals("", TranscriptSanitizer.filterLiveTranscript("Subtitles by Amara.org community"))
+        assertEquals("", TranscriptSanitizer.filterLiveTranscript("字幕由XX字幕組製作"))
+        assertEquals("", TranscriptSanitizer.filterLiveTranscript("MBC 뉴스"))
+
+        // Non-speech bracket / music tags
+        assertEquals("", TranscriptSanitizer.filterLiveTranscript("[Music]"))
+        assertEquals("", TranscriptSanitizer.filterLiveTranscript("(拍手)"))
+        assertEquals("", TranscriptSanitizer.filterLiveTranscript("♪ ♫ ♪"))
+
+        // Severe repetition loops
+        assertEquals("", TranscriptSanitizer.filterLiveTranscript("ああああああ"))
+        assertEquals("", TranscriptSanitizer.filterLiveTranscript("uh uh uh uh uh"))
+
+        // Tier-2 YouTube outro ghosts: blocked on noisy/low-confidence segments, kept on clean studio speech
+        assertEquals(
+            "",
+            TranscriptSanitizer.filterLiveTranscript(
+                "ご視聴ありがとうございました。",
+                avgLogProb = -0.65f,
+                snrDb = 4.0f
+            )
+        )
+        assertEquals(
+            "",
+            TranscriptSanitizer.filterLiveTranscript(
+                "Thank you for watching!",
+                avgLogProb = -0.2f,
+                snrDb = 5.0f
+            )
+        )
+        assertEquals(
+            "Thank you for watching!",
+            TranscriptSanitizer.filterLiveTranscript(
+                "Thank you for watching!",
+                avgLogProb = -0.10f,
+                noSpeechProb = 0.02f,
+                speechConfidence = 0.95f,
+                snrDb = 20.0f
+            )
+        )
+
+        // Vatican applause cross-script ghost ("الله" on Italian speech)
+        assertEquals(
+            "",
+            TranscriptSanitizer.filterLiveTranscript(
+                "الله",
+                avgLogProb = -0.70f,
+                snrDb = 5.0f,
+                expectedSource = CohereLanguage.IT
+            )
+        )
+        // Genuine Arabic input when expectedSource is AR stays untouched
+        assertEquals(
+            "الله أكبر",
+            TranscriptSanitizer.filterLiveTranscript(
+                "الله أكبر",
+                avgLogProb = -0.20f,
+                snrDb = 18.0f,
+                expectedSource = CohereLanguage.AR
+            )
+        )
+
+        // Confidence rejection helper
+        assertTrue(CohereTranscribeEngine.shouldRejectChunk(tokenCount = 4, avgLogProb = -0.2f, noSpeechProb = 0.65f))
+        assertTrue(CohereTranscribeEngine.shouldRejectChunk(tokenCount = 2, avgLogProb = -1.15f, noSpeechProb = 0.1f))
+        assertFalse(CohereTranscribeEngine.shouldRejectChunk(tokenCount = 8, avgLogProb = -0.35f, noSpeechProb = 0.05f))
+
+        // Spurious inter-CJK space collapsing before OpenCC conversion
+        assertEquals("这个软件的视频", TraditionalChineseConverter.collapseCjkInternalSpaces("这 个 软 件 的 视 频"))
+        assertEquals("Hello 世界", TraditionalChineseConverter.collapseCjkInternalSpaces("Hello 世界"))
+        val stChars = javaClass.classLoader!!.getResourceAsStream("opencc/STCharacters.txt")!!
+        val stPhrases = javaClass.classLoader!!.getResourceAsStream("opencc/STPhrases.txt")!!
+        val twVariants = javaClass.classLoader!!.getResourceAsStream("opencc/TWVariants.txt")
+        val twPhrases = javaClass.classLoader!!.getResourceAsStream("opencc/TWPhrases.txt")
+        val converter = TraditionalChineseConverter.fromOpenCcStreams(stChars, stPhrases, twVariants, twPhrases)
+        assertEquals("這個軟體的影片", converter.convert("这 个 软 件 的 视 频"))
+        assertEquals("Hello 世界", converter.convert("Hello 世界"))
     }
 
     private fun createPcm16Wav(sampleRate: Int, channels: Int, durationSamples: Int): ByteArray {

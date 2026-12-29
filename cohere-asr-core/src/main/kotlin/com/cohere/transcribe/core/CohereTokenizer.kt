@@ -16,6 +16,7 @@ class CohereTokenizer(
     val vocabSize: Int get() = idToToken.size
     val eosId: Int = tokenToId[EOS_TOKEN]
         ?: error("Missing required EOS token '$EOS_TOKEN' in tokens.txt")
+    val noSpeechId: Int? = tokenToId[NO_SPEECH_TOKEN]
 
     fun tokenId(token: String): Int {
         return tokenToId[token]
@@ -84,6 +85,7 @@ class CohereTokenizer(
 
     companion object {
         const val EOS_TOKEN = "<|endoftext|>"
+        const val NO_SPEECH_TOKEN = "<|nospeech|>"
         private val BYTE_TOKEN_REGEX = Regex("<0x([0-9A-Fa-f]{2})>")
 
         fun fromFile(tokensFile: File): CohereTokenizer {

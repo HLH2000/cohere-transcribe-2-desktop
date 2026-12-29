@@ -491,13 +491,13 @@ public final class IOSTranslationRouter {
 
         // Pure-Chinese OpenCC shortcut (protects Japanese kanji sentences!)
         if targetBase == "zh" && ScriptLanguageResolver.isPureChineseCandidate(cleanText, sourceHint: req.sourceLanguage) {
-            let converted = (req.targetLanguage == .zhTW && req.convertChineseToTraditional)
+            let converted = (req.targetLanguage == .zhTW)
                 ? OpenCcBundleLoader.shared.toTraditional(cleanText)
                 : cleanText
             return TranslationOutput(
                 translatedText: converted,
                 detectedSourceLanguageCode: "zh",
-                usedBackendLabel: (req.targetLanguage == .zhTW && req.convertChineseToTraditional) ? "OpenCC 繁中轉換" : "原語言直出",
+                usedBackendLabel: (req.targetLanguage == .zhTW) ? "OpenCC 繁中轉換" : "原語言直出",
                 detectedConfidence: req.sourceLanguage == .zh ? 1.0 : 0.85
             )
         }
@@ -540,7 +540,7 @@ public final class IOSTranslationRouter {
             }
 
         case .localQwen:
-            let convertTw = (req.targetLanguage == .zhTW && req.convertChineseToTraditional)
+            let convertTw = (req.targetLanguage == .zhTW)
             let partialHandler: (@Sendable (String) -> Void)?
             if let onPartial = req.onPartialTranslation {
                 partialHandler = { @Sendable (partial: String) in
@@ -678,7 +678,7 @@ public final class IOSTranslationRouter {
     }
 
     private func postProcessZhTw(_ out: TranslationOutput, req: RouteRequest) -> TranslationOutput {
-        guard req.targetLanguage == .zhTW && req.convertChineseToTraditional else { return out }
+        guard req.targetLanguage == .zhTW else { return out }
         return TranslationOutput(
             translatedText: OpenCcBundleLoader.shared.toTraditional(out.translatedText),
             detectedSourceLanguageCode: out.detectedSourceLanguageCode,

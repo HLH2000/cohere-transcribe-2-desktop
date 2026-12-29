@@ -284,4 +284,55 @@ class DesktopV3FeaturesTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun v33FixedOverlayHeightInvarianceAndZhTwForcedConversion() = runTest {
+        val h0 = com.cohere.transcribe.desktop.ui.computeFixedOverlayHeightDp(
+            clampedHistory = 0, showOriginal = false, fontSizeSp = 20f, hasWarningBanner = false
+        )
+        val h1 = com.cohere.transcribe.desktop.ui.computeFixedOverlayHeightDp(
+            clampedHistory = 1, showOriginal = false, fontSizeSp = 20f, hasWarningBanner = false
+        )
+        val h2 = com.cohere.transcribe.desktop.ui.computeFixedOverlayHeightDp(
+            clampedHistory = 2, showOriginal = false, fontSizeSp = 20f, hasWarningBanner = false
+        )
+        val h2Orig = com.cohere.transcribe.desktop.ui.computeFixedOverlayHeightDp(
+            clampedHistory = 2, showOriginal = true, fontSizeSp = 20f, hasWarningBanner = false
+        )
+        val h2OrigWarn = com.cohere.transcribe.desktop.ui.computeFixedOverlayHeightDp(
+            clampedHistory = 2, showOriginal = true, fontSizeSp = 20f, hasWarningBanner = true
+        )
+        val h2LargerFont = com.cohere.transcribe.desktop.ui.computeFixedOverlayHeightDp(
+            clampedHistory = 2, showOriginal = true, fontSizeSp = 26f, hasWarningBanner = false
+        )
+        assertTrue("Expected monotonic height across history 0->1->2 ($h0, $h1, $h2)", h0 < h1 && h1 < h2)
+        assertTrue("Expected showOriginal to increase height", h2 < h2Orig)
+        assertTrue("Expected warning banner to increase height", h2Orig < h2OrigWarn)
+        assertTrue("Expected larger font size to increase height", h2Orig < h2LargerFont)
+
+        // Strict determinism (zero drift across calls)
+        assertEquals(
+            h2Orig,
+            com.cohere.transcribe.desktop.ui.computeFixedOverlayHeightDp(2, true, 20f, false),
+            0.001f
+        )
+
+        // ZH_TW must ALWAYS convert to Taiwan Traditional Chinese even if convertChineseToTraditional = false
+        val router = com.cohere.transcribe.desktop.translate.DesktopTranslationRouter()
+        try {
+            val out = router.translate(
+                com.cohere.transcribe.desktop.translate.DesktopTranslationRouter.RouteRequest(
+                    text = "这 个 软 件 的 视 频 很 流 畅",
+                    sourceLanguage = com.cohere.transcribe.core.CohereLanguage.AUTO,
+                    targetLanguage = com.cohere.transcribe.desktop.translate.TargetLanguage.ZH_TW,
+                    backend = DesktopTranslatorBackend.GOOGLE_DIRECT,
+                    convertChineseToTraditional = false
+                )
+            )
+            assertEquals("OpenCC 繁中轉換", out.usedBackendLabel)
+            assertEquals("這個軟體的影片很流暢", out.translatedText)
+        } finally {
+            router.close()
+        }
+    }
 }

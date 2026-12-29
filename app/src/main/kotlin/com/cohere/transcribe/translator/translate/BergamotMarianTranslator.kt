@@ -469,7 +469,7 @@ class BergamotMarianTranslator(private val context: Context) : Closeable {
         val route = BergamotLanguageRouter.planRoute(srcTag, tgtTag)
 
         if (route is BergamotRoute.SameLanguage) {
-            val result = if (targetLanguage == TargetLanguage.ZH_TW && convertTraditional) {
+            val result = if (targetLanguage == TargetLanguage.ZH_TW) {
                 toTraditionalFn(cleanText)
             } else {
                 cleanText
@@ -477,12 +477,13 @@ class BergamotMarianTranslator(private val context: Context) : Closeable {
             return@withContext TranslationOutput(
                 translatedText = result,
                 detectedSourceLanguageCode = detectedCode,
-                usedBackendLabel = if (targetLanguage == TargetLanguage.ZH_TW && convertTraditional) "OpenCC 繁中轉換" else "原語言直出",
+                usedBackendLabel = if (targetLanguage == TargetLanguage.ZH_TW) "OpenCC 繁中轉換" else "原語言直出",
                 detectedConfidence = detectedConfidence
             )
         }
 
-        val cacheKey = "$srcTag|$tgtTag|${if (convertTraditional) 1 else 0}|$cleanText"
+        val forceTwFlag = targetLanguage == TargetLanguage.ZH_TW || convertTraditional
+        val cacheKey = "$srcTag|$tgtTag|${if (forceTwFlag) 1 else 0}|$cleanText"
         synchronized(cacheLock) {
             lruCache[cacheKey]?.let { return@withContext it }
         }
@@ -573,7 +574,7 @@ class BergamotMarianTranslator(private val context: Context) : Closeable {
             BergamotRoute.SameLanguage -> error("unreachable")
         }
 
-        val finalText = if (targetLanguage == TargetLanguage.ZH_TW && convertTraditional) {
+        val finalText = if (targetLanguage == TargetLanguage.ZH_TW) {
             toTraditionalFn(rawOut.trim())
         } else {
             rawOut.trim()

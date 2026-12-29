@@ -61,11 +61,152 @@ object DecoderRepetitionGuard {
  */
 object TranscriptSanitizer {
     private val whitespaceRegex = Regex("\\s+")
+    private val nonSpeechTagRegex = Regex(
+        """^\s*([\[(（【].{0,24}[\])）】]|[♪♫♬♩🎵🎶\s.,!?;:…~\-—_]+)+\s*$"""
+    )
+    private val charRepeatRegex = Regex("""(.)\1{4,}""")
+    private val stripPunctRegex = Regex("""[\p{P}\p{S}\s]+""")
+
+    private val unconditionalGhostSubstrings = listOf(
+        "amara.org",
+        "subtitles by",
+        "captioned by",
+        "transcribed by",
+        "字幕由",
+        "字幕組",
+        "字幕组",
+        "字幕制作",
+        "字幕製作",
+        "字幕志願者",
+        "字幕志愿者",
+        "優優獨播劇場",
+        "优优独播剧场",
+        "明鏡與點點",
+        "明镜与点点",
+        "mbc 뉴스",
+        "sous-titres",
+        "untertitel"
+    )
+
+    private val uncertainGhostExactPhrases = setOf(
+        "thank you for watching",
+        "thanks for watching",
+        "please subscribe",
+        "like and subscribe",
+        "see you next time",
+        "thank you",
+        "thanks",
+        "bye",
+        "you",
+        "uh",
+        "um",
+        "hmm",
+        "ご視聴ありがとうございました",
+        "ご視聴ありがとうございます",
+        "チャンネル登録よろしくお願いします",
+        "チャンネル登録お願いします",
+        "最後までご視聴いただきありがとうございます",
+        "お疲れ様でした",
+        "お願いします",
+        "謝謝收看",
+        "感謝收看",
+        "謝謝觀看",
+        "感謝觀看",
+        "謝謝大家的觀看",
+        "谢谢收看",
+        "感谢收看",
+        "谢谢观看",
+        "感谢观看",
+        "請訂閱",
+        "欢迎订阅",
+        "歡迎訂閱",
+        "请订阅",
+        "嗯",
+        "啊",
+        "哦",
+        "好",
+        "の",
+        "ん"
+    )
 
     fun clean(raw: String): String {
         val collapsed = raw.trim().replace(whitespaceRegex, " ")
         if (collapsed.isEmpty()) return ""
         return if (collapsed.any { it.isLetterOrDigit() }) collapsed else ""
+    }
+
+    /**
+     * Filters non-speech tags, severe repetition loops, multilingual ASR hallucination ghosts,
+     * short low-confidence strays, and sudden cross-script phantom artifacts (e.g. lone Arabic
+     * emitted on Italian/English applause) before display or translation.
+     */
+    fun filterLiveTranscript(
+        raw: String,
+        avgLogProb: Float = 0f,
+        noSpeechProb: Float = 0f,
+        speechConfidence: Float = 1f,
+        snrDb: Float = 15f,
+        expectedSource: CohereLanguage = CohereLanguage.AUTO,
+        lockedLanguage: CohereLanguage? = null
+    ): String {
+        val collapsed = raw.trim().replace(whitespaceRegex, " ")
+        if (collapsed.isEmpty()) return ""
+        if (nonSpeechTagRegex.matches(collapsed)) return ""
+        val cleaned = clean(collapsed)
+        if (cleaned.isEmpty()) return ""
+
+        val lower = cleaned.lowercase()
+        val stripped = lower.replace(stripPunctRegex, "")
+        if (stripped.isEmpty()) return ""
+
+        // 1. Severe text-level repetition loop (e.g. "あああああ", "uh uh uh uh")
+        val noSpace = lower.replace(" ", "")
+        if (noSpace.length >= 5) {
+            val repeatMatch = charRepeatRegex.find(noSpace)
+            if (repeatMatch != null && repeatMatch.value.length.toFloat() / noSpace.length >= 0.70f) {
+                return ""
+            }
+        }
+        val words = lower.split(' ').filter { it.any(Char::isLetterOrDigit) }
+        if (words.size >= 4) {
+            val topFreq = words.groupingBy { it }.eachCount().values.maxOrNull() ?: 0
+            if (topFreq >= 4 && topFreq.toFloat() / words.size >= 0.75f) {
+                return ""
+            }
+        }
+
+        // 2. Tier-1 unconditional watermark / subtitle-credit ghosts
+        if (unconditionalGhostSubstrings.any { lower.contains(it) }) {
+            return ""
+        }
+
+        // 3. Tier-2 YouTube outro / filler ghosts on noisy or uncertain segments
+        val isUncertain = snrDb < 8.5f || avgLogProb < -0.50f || noSpeechProb >= 0.12f || speechConfidence < 0.75f
+        val normalizedPhrase = lower.replace(Regex("""[\p{P}\p{S}]+"""), " ").trim().replace(whitespaceRegex, " ")
+        if (isUncertain && (normalizedPhrase in uncertainGhostExactPhrases || stripped in uncertainGhostExactPhrases)) {
+            return ""
+        }
+
+        // 4. Short 1-2 char stray artifacts on noisy / low-confidence segments
+        if (stripped.length <= 2 && (avgLogProb < -0.75f || snrDb < 6.0f || noSpeechProb >= 0.20f)) {
+            return ""
+        }
+
+        // 5. Sudden cross-script phantom guard (e.g. lone Arabic "الله" hallucinated on applause)
+        val referenceLang = if (expectedSource != CohereLanguage.AUTO) expectedSource else lockedLanguage
+        if (referenceLang != null && stripped.length <= 6) {
+            val isCrossScriptUncertain = avgLogProb < -0.55f || snrDb < 8.0f || speechConfidence < 0.80f
+            if (isCrossScriptUncertain) {
+                val unexpectedArabic = referenceLang != CohereLanguage.AR && ScriptLanguageResolver.containsArabic(cleaned)
+                val unexpectedGreek = referenceLang != CohereLanguage.EL && ScriptLanguageResolver.containsGreek(cleaned)
+                val unexpectedHangul = referenceLang != CohereLanguage.KO && ScriptLanguageResolver.containsHangul(cleaned)
+                if (unexpectedArabic || unexpectedGreek || unexpectedHangul) {
+                    return ""
+                }
+            }
+        }
+
+        return cleaned
     }
 }
 

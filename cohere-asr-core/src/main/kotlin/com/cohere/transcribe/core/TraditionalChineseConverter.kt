@@ -14,7 +14,8 @@ class TraditionalChineseConverter private constructor(
 ) {
     fun convert(input: String): String {
         if (input.isEmpty()) return input
-        val stage1 = applyTrie(input, stage1Trie)
+        val normalized = collapseCjkInternalSpaces(input)
+        val stage1 = applyTrie(normalized, stage1Trie)
         return if (stage2Trie != null) applyTrie(stage1, stage2Trie) else stage1
     }
 
@@ -67,6 +68,40 @@ class TraditionalChineseConverter private constructor(
     }
 
     companion object {
+        /**
+         * Strips spurious spaces strictly between adjacent CJK Unified Ideographs (e.g. from OPUS-MT),
+         * while preserving all spaces adjacent to Latin, digits, or punctuation (e.g. "Hello 世界").
+         */
+        fun collapseCjkInternalSpaces(text: String): String {
+            if (!text.contains(' ')) return text
+            val len = text.length
+            val out = StringBuilder(len)
+            var i = 0
+            while (i < len) {
+                val ch = text[i]
+                if (ch == ' ') {
+                    var j = i
+                    while (j < len && text[j] == ' ') j++
+                    val prevIsCjk = out.isNotEmpty() && isCjkIdeograph(out.codePointBefore(out.length))
+                    val nextIsCjk = j < len && isCjkIdeograph(text.codePointAt(j))
+                    if (prevIsCjk && nextIsCjk) {
+                        i = j
+                        continue
+                    }
+                }
+                val cp = text.codePointAt(i)
+                out.appendCodePoint(cp)
+                i += Character.charCount(cp)
+            }
+            return out.toString()
+        }
+
+        private fun isCjkIdeograph(cp: Int): Boolean {
+            return (cp in 0x3400..0x4DBF) ||
+                (cp in 0x4E00..0x9FFF) ||
+                (cp in 0xF900..0xFAFF)
+        }
+
         /**
          * Builds a converter from OpenCC dictionary streams.
          * Dictionary precedence within a stage: later streams override earlier entries

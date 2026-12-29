@@ -1159,12 +1159,29 @@ class DesktopEngineHub(
         lastAsrUsedMs = System.currentTimeMillis()
         val useRepGuard = prefs.enableRepetitionGuard || forceRepetitionGuard
         val useSanitizer = prefs.enableTranscriptSanitizer
+        val convertPartialTw = convertTraditional || prefs.targetLanguage == TargetLanguage.ZH_TW
+        val wrappedPartial: ((String) -> Unit)? = if (onPartialText != null) {
+            { partial ->
+                val outPartial = if (
+                    partial.isNotEmpty() &&
+                    convertPartialTw &&
+                    ScriptLanguageResolver.isPureChineseCandidate(partial, sourceLanguage)
+                ) {
+                    OpenCcResourceLoader.toTraditional(partial)
+                } else {
+                    partial
+                }
+                onPartialText(outPartial)
+            }
+        } else {
+            null
+        }
         val asrResult = withContext(Dispatchers.Default) {
             currentEngine.transcribe(
                 audioSamples = samples,
                 language = sourceLanguage,
                 mode = transcriptMode,
-                onPartialText = onPartialText,
+                onPartialText = wrappedPartial,
                 isCancelled = isCancelled,
                 onFirstToken = onFirstToken,
                 onChunkProgress = onChunkProgress,
@@ -1175,7 +1192,7 @@ class DesktopEngineHub(
         val cleanRaw = if (useSanitizer) TranscriptSanitizer.clean(asrResult.text) else asrResult.text.trim()
         val displayTranscript = if (
             cleanRaw.isNotEmpty() &&
-            convertTraditional &&
+            convertPartialTw &&
             ScriptLanguageResolver.isPureChineseCandidate(cleanRaw, sourceLanguage)
         ) {
             OpenCcResourceLoader.toTraditional(cleanRaw)

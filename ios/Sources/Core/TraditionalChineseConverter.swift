@@ -35,11 +35,46 @@ public final class TraditionalChineseConverter {
 
     public func convert(_ input: String) -> String {
         guard !input.isEmpty else { return input }
-        let stage1 = applyTrie(input, root: stage1Trie)
+        let normalized = Self.collapseCjkInternalSpaces(input)
+        let stage1 = applyTrie(normalized, root: stage1Trie)
         if let stage2Trie {
             return applyTrie(stage1, root: stage2Trie)
         }
         return stage1
+    }
+
+    /// Strips spurious spaces strictly between adjacent CJK Unified Ideographs (e.g. from OPUS-MT),
+    /// while preserving all spaces adjacent to Latin, digits, or punctuation (e.g. "Hello 世界").
+    public static func collapseCjkInternalSpaces(_ text: String) -> String {
+        guard text.contains(" ") else { return text }
+        let scalars = Array(text.unicodeScalars)
+        var out = String.UnicodeScalarView()
+        out.reserveCapacity(scalars.count)
+        let count = scalars.count
+        var i = 0
+        while i < count {
+            let s = scalars[i]
+            if s.value == 0x20 {
+                var j = i
+                while j < count && scalars[j].value == 0x20 { j += 1 }
+                let prevIsCjk = !out.isEmpty && isCjkIdeograph(out.last!)
+                let nextIsCjk = j < count && isCjkIdeograph(scalars[j])
+                if prevIsCjk && nextIsCjk {
+                    i = j
+                    continue
+                }
+            }
+            out.append(s)
+            i += 1
+        }
+        return String(out)
+    }
+
+    private static func isCjkIdeograph(_ s: UnicodeScalar) -> Bool {
+        let v = s.value
+        return (v >= 0x3400 && v <= 0x4DBF) ||
+            (v >= 0x4E00 && v <= 0x9FFF) ||
+            (v >= 0xF900 && v <= 0xFAFF)
     }
 
     private func applyTrie(_ text: String, root: TrieNode) -> String {

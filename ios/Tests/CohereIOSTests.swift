@@ -588,4 +588,71 @@ final class CohereIOSTests: XCTestCase {
         XCTAssertEqual(hub.prefs.overlayHistoryLines, 1)
         XCTAssertEqual(hub.prefs.pipAspectPreset, .slimWide)
     }
+
+    func testV33AcousticAnalyzerHallucinationAndCjkSpaceCollapse() throws {
+        let sr = 16_000
+        let n = 512
+
+        func speechFrame(_ idx: Int, rmsScale: Float) -> [Float] {
+            let env: Float = 0.55 + 0.45 * sin(2.0 * Float.pi * 5.0 * Float(idx * n) / Float(sr))
+            return (0..<n).map { i in
+                let t = Double(idx * n + i) / Double(sr)
+                let wave = 0.50 * sin(2.0 * Double.pi * 520.0 * t)
+                    + 0.35 * sin(2.0 * Double.pi * 1180.0 * t)
+                    + 0.15 * sin(2.0 * Double.pi * 2150.0 * t)
+                return Float(wave) * rmsScale * env
+            }
+        }
+
+        // Deterministic pseudo-noise generator for applause rejection test
+        var seed: UInt64 = 20261229
+        func nextNoise() -> Float {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            let val = Double((seed >> 33) & 0xFFFF) / 32768.0 - 1.0
+            return Float(val)
+        }
+
+        // 1. Applause broadband burst rejected by Auto-VAD v3
+        var p: Float = 0.05
+        let vatSeg = LiveSpeechSegmenter(config: VadConfig(autoVadEnabled: true, enableInterim: false), speechProbProvider: { _ in p })
+        for _ in 0..<25 { _ = vatSeg.processSamples((0..<n).map { _ in nextNoise() * 0.015 }) }
+        var applauseEvents: [SegmenterEvent] = []
+        p = 0.60
+        for _ in 0..<45 { applauseEvents.append(contentsOf: vatSeg.processSamples((0..<n).map { _ in nextNoise() * 0.09 })) }
+        p = 0.04
+        for _ in 0..<25 { applauseEvents.append(contentsOf: vatSeg.processSamples((0..<n).map { _ in nextNoise() * 0.01 })) }
+        let applauseFinals = applauseEvents.filter { if case .finalSegment = $0 { return true }; return false }
+        XCTAssertTrue(applauseFinals.isEmpty, "Broadband applause must be rejected")
+
+        // 2. Clean speech accepted
+        vatSeg.reset()
+        p = 0.02
+        for _ in 0..<30 { _ = vatSeg.processSamples((0..<n).map { _ in nextNoise() * 0.0008 }) }
+        var speechEvents: [SegmenterEvent] = []
+        p = 0.90
+        for idx in 0..<26 { speechEvents.append(contentsOf: vatSeg.processSamples(speechFrame(idx, rmsScale: 0.08))) }
+        p = 0.02
+        for _ in 0..<18 { speechEvents.append(contentsOf: vatSeg.processSamples(Array(repeating: 0, count: n))) }
+        let speechFinals = speechEvents.filter { if case .finalSegment = $0 { return true }; return false }
+        XCTAssertFalse(speechFinals.isEmpty, "Clean speech must emit final segment")
+
+        // 3. Hallucination / ghost filter + confidence guard
+        XCTAssertEqual(TranscriptSanitizer.filterLiveTranscript("Subtitles by Amara.org"), "")
+        XCTAssertEqual(TranscriptSanitizer.filterLiveTranscript("[Music]"), "")
+        XCTAssertEqual(TranscriptSanitizer.filterLiveTranscript("ああああああ"), "")
+        XCTAssertEqual(TranscriptSanitizer.filterLiveTranscript("ご視聴ありがとうございました。", avgLogProb: -0.65, snrDb: 4.0), "")
+        XCTAssertEqual(TranscriptSanitizer.filterLiveTranscript("الله", avgLogProb: -0.70, snrDb: 5.0, expectedSource: .it), "")
+        XCTAssertEqual(
+            TranscriptSanitizer.filterLiveTranscript("Thank you for watching!", avgLogProb: -0.10, noSpeechProb: 0.02, speechConfidence: 0.95, snrDb: 20.0),
+            "Thank you for watching!"
+        )
+        XCTAssertTrue(CohereTranscribeEngine.shouldRejectChunk(tokenCount: 4, avgLogProb: -0.2, noSpeechProb: 0.65))
+        XCTAssertFalse(CohereTranscribeEngine.shouldRejectChunk(tokenCount: 8, avgLogProb: -0.35, noSpeechProb: 0.05))
+
+        // 4. Inter-CJK space collapse before OpenCC
+        XCTAssertEqual(TraditionalChineseConverter.collapseCjkInternalSpaces("这 个 软 件 的 视 频"), "这个软件的视频")
+        XCTAssertEqual(TraditionalChineseConverter.collapseCjkInternalSpaces("Hello 世界"), "Hello 世界")
+        let conv = try OpenCcBundleLoader.shared.converter(in: Bundle(for: OpenCcBundleLoader.self))
+        XCTAssertEqual(conv.convert("这 个 软 件 的 视 频"), "這個軟體的影片")
+    }
 }

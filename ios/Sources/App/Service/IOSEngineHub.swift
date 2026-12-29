@@ -516,8 +516,11 @@ public final class IOSEngineHub: ObservableObject {
                         language: sourceLang,
                         mode: transcriptMode,
                         onPartialText: { partial in
+                            let localized = ((convertZhTw || targetLang == .zhTW) && ScriptLanguageResolver.isPureChineseCandidate(partial, sourceHint: sourceLang))
+                                ? OpenCcBundleLoader.shared.toTraditional(partial)
+                                : partial
                             Task { @MainActor [weak self] in
-                                self?.mediaResultOriginal = partial
+                                self?.mediaResultOriginal = localized
                             }
                         },
                         isCancelled: { Task.isCancelled },

@@ -84,6 +84,38 @@ public struct TranscriptionResult: Sendable {
     public let encoderTimeMs: Int64
     public let decoderTimeMs: Int64
     public let firstTokenLatencyMs: Int64
+    public let avgLogProb: Float
+    public let noSpeechProb: Float
+
+    public init(
+        text: String,
+        audioDurationSec: Double,
+        inferenceTimeMs: Int64,
+        rtf: Double,
+        chunkCount: Int,
+        tokenCount: Int,
+        modelInfo: ModelMetadataInfo,
+        featureTimeMs: Int64,
+        encoderTimeMs: Int64,
+        decoderTimeMs: Int64,
+        firstTokenLatencyMs: Int64,
+        avgLogProb: Float = 0,
+        noSpeechProb: Float = 0
+    ) {
+        self.text = text
+        self.audioDurationSec = audioDurationSec
+        self.inferenceTimeMs = inferenceTimeMs
+        self.rtf = rtf
+        self.chunkCount = chunkCount
+        self.tokenCount = tokenCount
+        self.modelInfo = modelInfo
+        self.featureTimeMs = featureTimeMs
+        self.encoderTimeMs = encoderTimeMs
+        self.decoderTimeMs = decoderTimeMs
+        self.firstTokenLatencyMs = firstTokenLatencyMs
+        self.avgLogProb = avgLogProb
+        self.noSpeechProb = noSpeechProb
+    }
 }
 
 /// Thread-safe on-device inference engine for Cohere Transcribe 2.0 (Nano 450M & Full 2.1B ONNX).
@@ -237,7 +269,8 @@ public final class CohereTranscribeEngine {
         onFirstToken: ((Int64) -> Void)? = nil,
         onChunkProgress: ((Int, Int) -> Void)? = nil,
         enableRepetitionGuard: Bool = false,
-        maxTokensCap: Int? = nil
+        maxTokensCap: Int? = nil,
+        enableConfidenceGuard: Bool = true
     ) throws -> TranscriptionResult {
         lock.lock()
         defer { lock.unlock() }
@@ -270,12 +303,15 @@ public final class CohereTranscribeEngine {
 
         let promptIds = try tokenizer.buildV2PromptIds(language: language, mode: mode)
         let eosId = tokenizer.eosId
+        let noSpeechId = tokenizer.noSpeechId
         var chunkTexts: [String] = []
         var totalTokens = 0
         var featureTimeNs: UInt64 = 0
         var encoderTimeNs: UInt64 = 0
         var decoderTimeNs: UInt64 = 0
         var firstTokenLatencyMs: Int64 = 0
+        var weightedLogProbSum: Double = 0
+        var maxNoSpeechProb: Float = 0
 
         for (chunkIdx, chunk) in chunks.enumerated() {
             if isCancelled?() == true { break }
@@ -294,6 +330,7 @@ public final class CohereTranscribeEngine {
                 mel: mel,
                 promptIds: promptIds,
                 eosId: eosId,
+                noSpeechId: noSpeechId,
                 transcribeStartNs: startNs,
                 captureFirstToken: firstTokenLatencyMs == 0,
                 onFirstToken: { ttft in
@@ -312,16 +349,28 @@ public final class CohereTranscribeEngine {
                 },
                 isCancelled: isCancelled,
                 enableRepetitionGuard: enableRepetitionGuard,
-                maxTokensCap: maxTokensCap
+                maxTokensCap: maxTokensCap,
+                enableConfidenceGuard: enableConfidenceGuard
             )
 
             encoderTimeNs += metrics.encoderNs
             decoderTimeNs += metrics.decoderNs
-            totalTokens += metrics.tokenIds.count
-            let decoded = tokenizer.decodeIds(metrics.tokenIds).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !decoded.isEmpty {
-                chunkTexts.append(decoded)
-                onPartialText?(chunkTexts.joined(separator: " "))
+            if metrics.noSpeechProb > maxNoSpeechProb {
+                maxNoSpeechProb = metrics.noSpeechProb
+            }
+            let rejected = enableConfidenceGuard && Self.shouldRejectChunk(
+                tokenCount: metrics.tokenIds.count,
+                avgLogProb: metrics.avgLogProb,
+                noSpeechProb: metrics.noSpeechProb
+            )
+            if !rejected && !metrics.tokenIds.isEmpty {
+                totalTokens += metrics.tokenIds.count
+                weightedLogProbSum += Double(metrics.avgLogProb) * Double(metrics.tokenIds.count)
+                let decoded = tokenizer.decodeIds(metrics.tokenIds).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !decoded.isEmpty {
+                    chunkTexts.append(decoded)
+                    onPartialText?(chunkTexts.joined(separator: " "))
+                }
             }
             onChunkProgress?(chunkIdx + 1, chunks.count)
             if chunkIdx < chunks.count - 1 && isCancelled?() == true { break }
@@ -332,6 +381,7 @@ public final class CohereTranscribeEngine {
         let featureMs = Int64(featureTimeNs / 1_000_000)
         let encoderMs = encoderTimeNs > 0 ? max(Int64(1), Int64(encoderTimeNs / 1_000_000)) : 0
         let decoderMs = decoderTimeNs > 0 ? max(Int64(1), Int64(decoderTimeNs / 1_000_000)) : 0
+        let overallAvgLogProb: Float = totalTokens > 0 ? Float(weightedLogProbSum / Double(totalTokens)) : 0
 
         return TranscriptionResult(
             text: chunkTexts.joined(separator: " "),
@@ -344,7 +394,9 @@ public final class CohereTranscribeEngine {
             featureTimeMs: featureMs,
             encoderTimeMs: encoderMs,
             decoderTimeMs: decoderMs,
-            firstTokenLatencyMs: firstTokenLatencyMs
+            firstTokenLatencyMs: firstTokenLatencyMs,
+            avgLogProb: overallAvgLogProb,
+            noSpeechProb: maxNoSpeechProb
         )
     }
 
@@ -352,14 +404,16 @@ public final class CohereTranscribeEngine {
         mel: MelFeatures,
         promptIds: [Int64],
         eosId: Int,
+        noSpeechId: Int?,
         transcribeStartNs: UInt64,
         captureFirstToken: Bool,
         onFirstToken: ((Int64) -> Void)?,
         onPartialTokens: (([Int]) -> Void)?,
         isCancelled: (() -> Bool)?,
         enableRepetitionGuard: Bool,
-        maxTokensCap: Int?
-    ) throws -> (tokenIds: [Int], encoderNs: UInt64, decoderNs: UInt64) {
+        maxTokensCap: Int?,
+        enableConfidenceGuard: Bool
+    ) throws -> (tokenIds: [Int], encoderNs: UInt64, decoderNs: UInt64, avgLogProb: Float, noSpeechProb: Float) {
         let encStart = DispatchTime.now().uptimeNanoseconds
         let melData = mel.data.withUnsafeBufferPointer { Data(buffer: $0) }
         let melTensor = try CohereOrtTensor(
@@ -411,24 +465,34 @@ public final class CohereTranscribeEngine {
         }
         let seqLen = logitsShape[1].intValue
         let vocabSize = logitsShape[2].intValue
-        var nextId = argmax(ptr: prefillPtr, position: max(0, seqLen - 1), vocabSize: vocabSize)
+        var stats = argmaxWithLogProb(ptr: prefillPtr, position: max(0, seqLen - 1), vocabSize: vocabSize, noSpeechId: noSpeechId)
+        let prefillNoSpeechProb = stats.noSpeechProb
+
+        if let noSpeechId, (stats.bestId == noSpeechId || (enableConfidenceGuard && prefillNoSpeechProb >= 0.60)) {
+            let decoderNs = DispatchTime.now().uptimeNanoseconds - decStart
+            return ([], encoderNs, decoderNs, -5.0, prefillNoSpeechProb)
+        }
+
+        var nextId = stats.bestId
 
         let rawBudget = max(32, Int(Double(mel.numFrames) / 100.0 * 12.0))
         let cappedBudget = maxTokensCap.map { min(rawBudget, max(8, $0)) } ?? rawBudget
         let maxNewTokens = max(1, min(cappedBudget, maxSeqLen - promptIds.count))
         var outputIds: [Int] = []
         outputIds.reserveCapacity(min(maxNewTokens, 128))
+        var sumLogProb: Double = 0
         var currentOffset = Int64(promptIds.count)
         var firstTokenRecorded = !captureFirstToken
 
         for _ in 0..<maxNewTokens {
-            if nextId == eosId || isCancelled?() == true { break }
+            if nextId == eosId || (noSpeechId != nil && nextId == noSpeechId) || isCancelled?() == true { break }
             if !firstTokenRecorded {
                 firstTokenRecorded = true
                 let ttftMs = max(Int64(1), Int64((DispatchTime.now().uptimeNanoseconds - transcribeStartNs) / 1_000_000))
                 onFirstToken?(ttftMs)
             }
             outputIds.append(nextId)
+            sumLogProb += Double(stats.bestLogProb)
 
             if enableRepetitionGuard, let trimLen = DecoderRepetitionGuard.detectLoopTrimLength(tokenIds: outputIds) {
                 if outputIds.count > trimLen {
@@ -469,20 +533,54 @@ public final class CohereTranscribeEngine {
             currentOffset += 1
 
             guard let stepPtr = currentOutputs[0].floatBytes else { break }
-            nextId = argmax(ptr: stepPtr, position: 0, vocabSize: vocabSize)
+            stats = argmaxWithLogProb(ptr: stepPtr, position: 0, vocabSize: vocabSize, noSpeechId: nil)
+            nextId = stats.bestId
         }
 
         let decoderNs = DispatchTime.now().uptimeNanoseconds - decStart
-        return (outputIds, encoderNs, decoderNs)
+        let avgLogProb: Float = outputIds.isEmpty ? 0 : Float(sumLogProb / Double(outputIds.count))
+        return (outputIds, encoderNs, decoderNs, avgLogProb, prefillNoSpeechProb)
     }
 
-    private func argmax(ptr: UnsafePointer<Float>, position: Int, vocabSize: Int) -> Int {
-        guard vocabSize > 0 else { return 0 }
+    private func argmaxWithLogProb(
+        ptr: UnsafePointer<Float>,
+        position: Int,
+        vocabSize: Int,
+        noSpeechId: Int?
+    ) -> (bestId: Int, bestLogProb: Float, noSpeechProb: Float) {
+        guard vocabSize > 0 else { return (0, 0, 0) }
         let basePtr = ptr.advanced(by: position * vocabSize)
         var maxVal: Float = -Float.infinity
         var maxIdx: vDSP_Length = 0
         vDSP_maxvi(basePtr, 1, &maxVal, &maxIdx, vDSP_Length(vocabSize))
-        return Int(maxIdx)
+
+        var sumExp: Double = 0
+        for i in 0..<vocabSize {
+            sumExp += exp(Double(basePtr[i] - maxVal))
+        }
+        let safeSum = max(1e-12, sumExp)
+        let bestLogProb = Float(-log(safeSum))
+        let noSpeechProb: Float
+        if let noSpeechId, noSpeechId >= 0 && noSpeechId < vocabSize {
+            let diff = Double(basePtr[noSpeechId] - maxVal)
+            noSpeechProb = min(1, max(0, Float(exp(diff) / safeSum)))
+        } else {
+            noSpeechProb = 0
+        }
+        return (Int(maxIdx), bestLogProb, noSpeechProb)
+    }
+
+    public static func shouldRejectChunk(
+        tokenCount: Int,
+        avgLogProb: Float,
+        noSpeechProb: Float
+    ) -> Bool {
+        if tokenCount <= 0 { return true }
+        if noSpeechProb >= 0.60 { return true }
+        if noSpeechProb >= 0.35 && avgLogProb < -0.95 { return true }
+        if avgLogProb < -1.35 { return true }
+        if tokenCount <= 3 && avgLogProb < -1.05 { return true }
+        return false
     }
 
     public func close() {

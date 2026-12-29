@@ -648,7 +648,8 @@ public final class IOSMarianOnnxTranslator: ObservableObject {
         let srcBase = detected.code
         let tgtBase = Self.normalizeBase(targetLanguage.code)
 
-        let cacheKey = "\(srcBase)\u{1F}\(targetLanguage.code)\u{1F}\(convertChineseToTraditional)\u{1F}\(clean)"
+        let forceTwFlag = targetLanguage == .zhTW || convertChineseToTraditional
+        let cacheKey = "\(srcBase)\u{1F}\(targetLanguage.code)\u{1F}\(forceTwFlag)\u{1F}\(clean)"
         if let cached = getCache(cacheKey) {
             return cached
         }
@@ -660,7 +661,7 @@ public final class IOSMarianOnnxTranslator: ObservableObject {
             guard let self else { throw CancellationError() }
             switch plan {
             case .sameLanguage:
-                let outText = (targetLanguage == .zhTW && convertChineseToTraditional)
+                let outText = (targetLanguage == .zhTW)
                     ? OpenCcBundleLoader.shared.toTraditional(clean)
                     : clean
                 return TranslationOutput(
@@ -680,7 +681,7 @@ public final class IOSMarianOnnxTranslator: ObservableObject {
             case .direct(let pack, let prefixTag):
                 let session = try self.getOrLoadSession(pack: pack, numThreads: numThreads)
                 let rawOut = try self.runChunked(session: session, text: clean, prefixTag: prefixTag, targetBase: tgtBase, isInterim: isInterim)
-                let finalText = (targetLanguage == .zhTW && convertChineseToTraditional)
+                let finalText = (targetLanguage == .zhTW)
                     ? OpenCcBundleLoader.shared.toTraditional(rawOut)
                     : rawOut
                 return TranslationOutput(
@@ -698,7 +699,7 @@ public final class IOSMarianOnnxTranslator: ObservableObject {
                 }
                 let s2 = try self.getOrLoadSession(pack: secondPack, numThreads: numThreads)
                 let rawOut = try self.runChunked(session: s2, text: enPivot, prefixTag: secondPrefixTag, targetBase: tgtBase, isInterim: isInterim)
-                let finalText = (targetLanguage == .zhTW && convertChineseToTraditional)
+                let finalText = (targetLanguage == .zhTW)
                     ? OpenCcBundleLoader.shared.toTraditional(rawOut)
                     : rawOut
                 return TranslationOutput(

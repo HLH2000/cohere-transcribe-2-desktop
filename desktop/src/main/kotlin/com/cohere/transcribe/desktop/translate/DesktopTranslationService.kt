@@ -633,7 +633,7 @@ class DesktopTranslationRouter(
 
         // OpenCC shortcut ONLY when text is genuinely pure Chinese (never swallows Japanese kanji)
         if (targetBase == "zh" && ScriptLanguageResolver.isPureChineseCandidate(cleanText, req.sourceLanguage)) {
-            val converted = if (req.targetLanguage == TargetLanguage.ZH_TW && req.convertChineseToTraditional) {
+            val converted = if (req.targetLanguage == TargetLanguage.ZH_TW) {
                 OpenCcResourceLoader.toTraditional(cleanText)
             } else {
                 cleanText
@@ -641,7 +641,7 @@ class DesktopTranslationRouter(
             return TranslationOutput(
                 translatedText = converted,
                 detectedSourceLanguageCode = "zh",
-                usedBackendLabel = if (req.targetLanguage == TargetLanguage.ZH_TW && req.convertChineseToTraditional) {
+                usedBackendLabel = if (req.targetLanguage == TargetLanguage.ZH_TW) {
                     "OpenCC 繁中轉換"
                 } else {
                     "原語言直出"
@@ -972,7 +972,7 @@ class DesktopTranslationRouter(
     }
 
     private fun postProcessZhTw(out: TranslationOutput, req: RouteRequest): TranslationOutput {
-        return if (req.targetLanguage == TargetLanguage.ZH_TW && req.convertChineseToTraditional) {
+        return if (req.targetLanguage == TargetLanguage.ZH_TW) {
             out.copy(translatedText = OpenCcResourceLoader.toTraditional(out.translatedText))
         } else {
             out

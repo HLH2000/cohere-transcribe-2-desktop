@@ -250,11 +250,12 @@ public final class IOSLiveController {
                 let lang = self.hub.prefs.resolvedUiLanguage
                 let autoStatus: String
                 if tel.enabled {
-                    let noiseLabel: String
-                    switch tel.noiseLevel {
-                    case .quiet: noiseLabel = iosPickText(lang, zhTW: "安靜", en: "Quiet", ja: "静か", ko: "조용함", zhCN: "安静")
-                    case .moderate: noiseLabel = iosPickText(lang, zhTW: "中等", en: "Moderate", ja: "標準", ko: "보통", zhCN: "中等")
-                    case .bgmNoisy: noiseLabel = iosPickText(lang, zhTW: "BGM/吵雜", en: "BGM/Noisy", ja: "BGM/騒音", ko: "BGM/소음", zhCN: "BGM/嘈杂")
+                    let regimeLabel: String
+                    switch tel.regime {
+                    case .studioClean: regimeLabel = iosPickText(lang, zhTW: "棚內清晰", en: "Studio", ja: "スタジオ", ko: "스튜디오", zhCN: "棚内清晰")
+                    case .bgmMusic: regimeLabel = iosPickText(lang, zhTW: "BGM音樂", en: "BGM", ja: "BGM", ko: "BGM", zhCN: "BGM音乐")
+                    case .reverbCrowd: regimeLabel = iosPickText(lang, zhTW: "混響人潮", en: "Reverb/Crowd", ja: "残響/歓声", ko: "잔향/군중", zhCN: "混响人潮")
+                    case .dynamicNoisy: regimeLabel = iosPickText(lang, zhTW: "高動態噪音", en: "Dynamic", ja: "高ダイナミック", ko: "고다이나믹", zhCN: "高动态噪音")
                     }
                     let paceLabel: String
                     switch tel.speechPace {
@@ -265,11 +266,11 @@ public final class IOSLiveController {
                     let thText = String(format: "%.2f", tel.effectiveStartThreshold)
                     autoStatus = iosPickText(
                         lang,
-                        zhTW: "自動 VAD • \(noiseLabel) • \(paceLabel) • 閾值 \(thText) • \(tel.effectiveHangoverMs)ms",
-                        en: "Auto-VAD • \(noiseLabel) • \(paceLabel) • th \(thText) • \(tel.effectiveHangoverMs)ms",
-                        ja: "自動 VAD • \(noiseLabel) • \(paceLabel) • 閾値 \(thText) • \(tel.effectiveHangoverMs)ms",
-                        ko: "자동 VAD • \(noiseLabel) • \(paceLabel) • 임계 \(thText) • \(tel.effectiveHangoverMs)ms",
-                        zhCN: "自动 VAD • \(noiseLabel) • \(paceLabel) • 阈值 \(thText) • \(tel.effectiveHangoverMs)ms"
+                        zhTW: "自動 VAD v3 • \(regimeLabel) • \(paceLabel) • 閾值 \(thText) • \(tel.effectiveHangoverMs)ms",
+                        en: "Auto-VAD v3 • \(regimeLabel) • \(paceLabel) • th \(thText) • \(tel.effectiveHangoverMs)ms",
+                        ja: "自動 VAD v3 • \(regimeLabel) • \(paceLabel) • 閾値 \(thText) • \(tel.effectiveHangoverMs)ms",
+                        ko: "자동 VAD v3 • \(regimeLabel) • \(paceLabel) • 임계 \(thText) • \(tel.effectiveHangoverMs)ms",
+                        zhCN: "自动 VAD v3 • \(regimeLabel) • \(paceLabel) • 阈值 \(thText) • \(tel.effectiveHangoverMs)ms"
                     )
                 } else {
                     autoStatus = ""
@@ -366,7 +367,25 @@ public final class IOSLiveController {
             maxTokensCap: 24
         ) else { return }
 
-        let display = sanitizer ? TranscriptSanitizer.clean(res.text) : res.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetLang = hub.prefs.targetLanguage
+        let convertZhTw = hub.prefs.convertChineseToTraditional
+        let convertPartialTw = convertZhTw || targetLang == .zhTW
+        let rawInterimDisplay = sanitizer ? TranscriptSanitizer.clean(res.text) : res.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let localizedInterim = (convertPartialTw && ScriptLanguageResolver.isPureChineseCandidate(rawInterimDisplay, sourceHint: configured))
+            ? OpenCcBundleLoader.shared.toTraditional(rawInterimDisplay)
+            : rawInterimDisplay
+        stateLock.lock()
+        let lockedForInterim = stickyTracker.lockedLanguage
+        stateLock.unlock()
+        let display = TranscriptSanitizer.filterLiveTranscript(
+            localizedInterim,
+            avgLogProb: res.avgLogProb,
+            noSpeechProb: res.noSpeechProb,
+            speechConfidence: res.noSpeechProb > 0.3 ? 0.5 : 0.85,
+            snrDb: activeSegmenter?.autoVadTelemetry().snrDb ?? 15,
+            expectedSource: configured,
+            lockedLanguage: lockedForInterim
+        )
         guard !display.isEmpty else { return }
 
         let backend = hub.prefs.translatorBackend
@@ -374,8 +393,6 @@ public final class IOSLiveController {
             && backend != .customApi
             && backend != .localQwen
             && (backend != .marianMt || hub.marianTranslator.hasAnyInstalledPack)
-        let targetLang = hub.prefs.targetLanguage
-        let convertZhTw = hub.prefs.convertChineseToTraditional
         let qwenVariant = hub.prefs.selectedQwenVariant
         let qwenUseMetal = hub.prefs.qwenUseMetal
 
@@ -448,11 +465,11 @@ public final class IOSLiveController {
         let stickyEnabled = hub.prefs.enableStickyAutoLanguage
         let effective = resolveEffectiveSource(configured: configured, stickyEnabled: stickyEnabled)
         let transcriptMode = hub.prefs.transcriptMode
-        let repGuard = hub.prefs.enableRepetitionGuard
         let sanitizer = hub.prefs.enableTranscriptSanitizer
         let autoTranslate = hub.prefs.autoTranslate
         let targetLang = hub.prefs.targetLanguage
         let convertZhTw = hub.prefs.convertChineseToTraditional
+        let convertPartialTw = convertZhTw || targetLang == .zhTW
         let backend = hub.prefs.translatorBackend
         let apiEndpoint = hub.prefs.apiEndpoint
         let apiKey = hub.prefs.apiKey
@@ -461,6 +478,8 @@ public final class IOSLiveController {
         let qwenVariant = hub.prefs.selectedQwenVariant
         let qwenUseMetal = hub.prefs.qwenUseMetal
         let captureMode = activeMode
+        let segConf = activeSegmenter?.lastEmittedSpeechConfidence ?? 1.0
+        let segSnr = activeSegmenter?.lastEmittedSnrDb ?? 15.0
 
         var lastPartialNs: UInt64 = 0
         guard let asrRes = try? engine.transcribe(
@@ -469,12 +488,15 @@ public final class IOSLiveController {
             mode: transcriptMode,
             onPartialText: { [weak self] partial in
                 let now = DispatchTime.now().uptimeNanoseconds
-                let trimmed = partial.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty && now - lastPartialNs >= 150_000_000 {
+                let trimmedRaw = partial.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmedRaw.isEmpty && now - lastPartialNs >= 150_000_000 {
                     lastPartialNs = now
+                    let localized = (convertPartialTw && ScriptLanguageResolver.isPureChineseCandidate(trimmedRaw, sourceHint: configured))
+                        ? OpenCcBundleLoader.shared.toTraditional(trimmedRaw)
+                        : trimmedRaw
                     Task { @MainActor [weak self] in
                         guard let self, self.hub.liveState.isRunning else { return }
-                        self.hub.liveState.interimOriginal = trimmed
+                        self.hub.liveState.interimOriginal = localized
                     }
                 }
             },
@@ -490,15 +512,33 @@ public final class IOSLiveController {
                     self?.hub.liveState.latestTtftMs = ttft
                 }
             },
-            enableRepetitionGuard: repGuard
+            enableRepetitionGuard: true
         ) else { return }
 
         stateLock.lock()
         asrRtfEma = min(5.0, max(0.05, 0.65 * asrRtfEma + 0.35 * asrRes.rtf))
+        let lockedLang = stickyTracker.lockedLanguage
         stateLock.unlock()
 
-        let display = sanitizer ? TranscriptSanitizer.clean(asrRes.text) : asrRes.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawFinal = sanitizer ? TranscriptSanitizer.clean(asrRes.text) : asrRes.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let localizedFinal = (convertPartialTw && ScriptLanguageResolver.isPureChineseCandidate(rawFinal, sourceHint: configured))
+            ? OpenCcBundleLoader.shared.toTraditional(rawFinal)
+            : rawFinal
+        let display = TranscriptSanitizer.filterLiveTranscript(
+            localizedFinal,
+            avgLogProb: asrRes.avgLogProb,
+            noSpeechProb: asrRes.noSpeechProb,
+            speechConfidence: segConf,
+            snrDb: segSnr,
+            expectedSource: configured,
+            lockedLanguage: lockedLang
+        )
         if display.isEmpty {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.hub.liveState.interimOriginal = ""
+                self.hub.liveState.interimTranslated = ""
+            }
             if stickyEnabled {
                 stateLock.lock()
                 stickyTracker.onEmptyOrBlankResult()

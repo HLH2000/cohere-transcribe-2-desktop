@@ -1017,7 +1017,8 @@ class DesktopLocalOnnxTranslator(
         }
 
         val activeId = _snapshot.value.activeVariant?.id.orEmpty()
-        val cacheKey = "$activeId|${sourceLanguage.code}|${targetLanguage.code}|$convertChineseToTraditional|$clean"
+        val forceTwFlag = targetLanguage == TargetLanguage.ZH_TW || convertChineseToTraditional
+        val cacheKey = "$activeId|${sourceLanguage.code}|${targetLanguage.code}|$forceTwFlag|$clean"
         synchronized(cacheLock) {
             lruCache[cacheKey]?.let { return@withContext it }
         }

@@ -16,11 +16,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
@@ -28,9 +29,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -41,14 +40,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -64,7 +59,6 @@ import com.cohere.transcribe.desktop.platform.NativeWindowBridge
 import com.cohere.transcribe.desktop.service.LiveOverlayState
 import java.awt.MouseInfo
 import java.awt.Toolkit
-import java.util.concurrent.atomic.AtomicInteger
 import javax.swing.JComponent
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -161,42 +155,34 @@ internal fun resolveOverlayStack(
 }
 
 /**
- * Measures child content with `maxHeight = Constraints.Infinity` so Compose Desktop's window
- * bounds never clamp the measured height of multi-line vertically stacked subtitles.
+ * Deterministic fixed overlay height derived strictly from user layout settings.
+ * Keeping the transparent AWT/Skiko window size invariant across live subtitle text updates
+ * guarantees zero surface recreation flicker and zero box-size jumping.
  */
-@Composable
-private fun UnconstrainedHeightBox(
-    modifier: Modifier = Modifier,
-    onIntrinsicHeightPx: (Int) -> Unit,
-    content: @Composable () -> Unit
-) {
-    val lastPx = remember { AtomicInteger(0) }
-    val flushHeight = {
-        val px = lastPx.get()
-        if (px > 0) onIntrinsicHeightPx(px)
-    }
-    SideEffect { flushHeight() }
-    Layout(
-        content = content,
-        modifier = modifier.onGloballyPositioned { flushHeight() }
-    ) { measurables, constraints ->
-        val childConstraints = constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity)
-        val placeables = measurables.map { it.measure(childConstraints) }
-        val maxChildW = placeables.maxOfOrNull { it.width } ?: constraints.minWidth
-        val maxChildH = placeables.maxOfOrNull { it.height } ?: constraints.minHeight
-        lastPx.set(maxChildH)
-        val layoutW = maxChildW.coerceIn(constraints.minWidth, constraints.maxWidth)
-        val layoutH = maxChildH.coerceIn(constraints.minHeight, constraints.maxHeight)
-        layout(layoutW, layoutH) {
-            placeables.forEach { it.placeRelative(0, 0) }
-        }
-    }
+internal fun computeFixedOverlayHeightDp(
+    clampedHistory: Int,
+    showOriginal: Boolean,
+    fontSizeSp: Float,
+    hasWarningBanner: Boolean
+): Float {
+    val safeHistory = clampedHistory.coerceIn(0, 2)
+    val headerAndPaddingDp = 46f
+    val prev2LineH = if (safeHistory >= 2) (fontSizeSp * 0.96f).coerceAtLeast(16f) + 3f else 0f
+    val prev1OrigLineH = if (safeHistory >= 1 && showOriginal) (fontSizeSp * 0.84f).coerceAtLeast(14f) + 1f else 0f
+    val prev1TransLineH = if (safeHistory >= 1) (fontSizeSp * 1.06f).coerceAtLeast(18f) * 2f + 3f else 0f
+    val dividerH = if (safeHistory >= 1) 7f else 0f
+    val currentOrigH = if (showOriginal) (fontSizeSp * 0.96f).coerceAtLeast(16f) * 2f + 2f else 0f
+    val currentTransLines = if (!showOriginal && safeHistory == 0) 3f else 2f
+    val currentTransH = (fontSizeSp + 6f) * currentTransLines + 4f
+    val warningBannerH = if (hasWarningBanner) 32f else 0f
+    return (headerAndPaddingDp + prev2LineH + prev1OrigLineH + prev1TransLineH + dividerH + currentOrigH + currentTransH + warningBannerH)
+        .coerceIn(88f, 480f)
 }
 
 /**
  * Undecorated, fully transparent, always-on-top floating bilingual subtitle window.
- * Stacks 1–3 sentences strictly vertically top-to-bottom (matching Android) with smooth
- * GPU-composited upward slide-in transitions and unconstrained dynamic window height.
+ * Locks AWT window geometry strictly to user layout settings with fixed vertical slots
+ * for flicker-free top-to-bottom 1–3 sentence streaming subtitles.
  */
 @Composable
 fun DesktopFloatingOverlayWindow(
@@ -224,20 +210,33 @@ fun DesktopFloatingOverlayWindow(
     val density = LocalDensity.current
     val screen = remember { Toolkit.getDefaultToolkit().screenSize }
     val clampedHistory = historyLines.coerceIn(0, 2)
+    val hasWarningBanner = state.errorMessage != null || state.drmSilenceWarning
     val targetWidth = when (widthPreset) {
         "compact" -> (screen.width * 0.44f).coerceIn(440f, 660f)
         "ultra_wide" -> (screen.width * 0.80f).coerceIn(820f, 1320f)
         else -> (screen.width * 0.60f).coerceIn(620f, 980f)
     }
-    var measuredHeightDp by remember { mutableFloatStateOf(112f + clampedHistory * 42f) }
+    val fixedHeightDp = computeFixedOverlayHeightDp(
+        clampedHistory = clampedHistory,
+        showOriginal = showOriginal,
+        fontSizeSp = fontSizeSp,
+        hasWarningBanner = hasWarningBanner
+    )
+    val prev2SlotH = if (clampedHistory >= 2) (fontSizeSp * 0.96f).coerceAtLeast(16f).dp else 0.dp
+    val prev1OrigSlotH = if (clampedHistory >= 1 && showOriginal) (fontSizeSp * 0.84f).coerceAtLeast(14f).dp else 0.dp
+    val prev1TransSlotH = if (clampedHistory >= 1) ((fontSizeSp * 1.06f).coerceAtLeast(18f) * 2f).dp else 0.dp
+    val currentOrigSlotH = if (showOriginal) ((fontSizeSp * 0.96f).coerceAtLeast(16f) * 2f + 2f).dp else 0.dp
+    val currentTransMaxLines = if (!showOriginal && clampedHistory == 0) 3 else 2
+    val currentTransSlotH = ((fontSizeSp + 6f) * currentTransMaxLines + 4f).dp
+
     val defaultX = ((screen.width - targetWidth) / 2f).coerceAtLeast(16f)
-    val defaultY = (screen.height - measuredHeightDp - 88f).coerceAtLeast(40f)
+    val defaultY = (screen.height - fixedHeightDp - 88f).coerceAtLeast(40f)
     val clampedX = if (savedPosX >= 0) savedPosX.toFloat().coerceIn(0f, (screen.width - targetWidth).coerceAtLeast(0f)) else defaultX
-    val clampedY = if (savedPosY >= 0) savedPosY.toFloat().coerceIn(0f, (screen.height - measuredHeightDp).coerceAtLeast(0f)) else defaultY
+    val clampedY = if (savedPosY >= 0) savedPosY.toFloat().coerceIn(0f, (screen.height - fixedHeightDp).coerceAtLeast(0f)) else defaultY
 
     val windowState = rememberWindowState(
         position = WindowPosition(clampedX.dp, clampedY.dp),
-        size = DpSize(targetWidth.dp, measuredHeightDp.dp)
+        size = DpSize(targetWidth.dp, fixedHeightDp.dp)
     )
 
     Window(
@@ -262,35 +261,36 @@ fun DesktopFloatingOverlayWindow(
             }
         }
 
-        // Sync BOTH windowState and AWT window bounds in lockstep so resizing never snaps back
-        // and bottom-anchored overlays expand upward cleanly as stacked lines grow.
-        LaunchedEffect(targetWidth, measuredHeightDp, savedPosX, savedPosY) {
-            val nextH = (measuredHeightDp + 4f).coerceIn(64f, 540f)
+        // Update AWT window geometry ONLY when the user explicitly changes layout settings or warning banner state.
+        // Never resize during live subtitle updates (prevents Skiko/AWT transparent surface teardown flicker).
+        LaunchedEffect(targetWidth, fixedHeightDp, savedPosX, savedPosY) {
             val prevW = window.width.toFloat()
             val prevH = window.height.toFloat()
-            val sizeChanged = abs(prevW - targetWidth) >= 2f || abs(prevH - nextH) >= 2f
+            val sizeChanged = abs(prevW - targetWidth) >= 2f || abs(prevH - fixedHeightDp) >= 2f
             val curLoc = runCatching { window.locationOnScreen }.getOrNull()
             val (nextX, nextY) = when {
                 savedPosX < 0 || savedPosY < 0 -> {
                     ((screen.width - targetWidth) / 2f).coerceAtLeast(16f) to
-                        (screen.height - nextH - 88f).coerceAtLeast(40f)
+                        (screen.height - fixedHeightDp - 88f).coerceAtLeast(40f)
                 }
                 curLoc != null && prevH > 0f && curLoc.y + prevH / 2f > screen.height / 2f -> {
                     val anchorBottom = curLoc.y + prevH
                     curLoc.x.toFloat().coerceIn(0f, (screen.width - targetWidth).coerceAtLeast(0f)) to
-                        (anchorBottom - nextH).coerceIn(0f, (screen.height - nextH).coerceAtLeast(0f))
+                        (anchorBottom - fixedHeightDp).coerceIn(0f, (screen.height - fixedHeightDp).coerceAtLeast(0f))
                 }
                 else -> {
                     savedPosX.toFloat().coerceIn(0f, (screen.width - targetWidth).coerceAtLeast(0f)) to
-                        savedPosY.toFloat().coerceIn(0f, (screen.height - nextH).coerceAtLeast(0f))
+                        savedPosY.toFloat().coerceIn(0f, (screen.height - fixedHeightDp).coerceAtLeast(0f))
                 }
             }
-            windowState.size = DpSize(targetWidth.dp, nextH.dp)
+            windowState.size = DpSize(targetWidth.dp, fixedHeightDp.dp)
             windowState.position = WindowPosition(nextX.dp, nextY.dp)
             if (sizeChanged) {
-                window.setSize(targetWidth.roundToInt(), nextH.roundToInt())
+                window.setSize(targetWidth.roundToInt(), fixedHeightDp.roundToInt())
             }
-            window.setLocation(nextX.roundToInt(), nextY.roundToInt())
+            if (curLoc == null || abs(curLoc.x - nextX) >= 2f || abs(curLoc.y - nextY) >= 2f) {
+                window.setLocation(nextX.roundToInt(), nextY.roundToInt())
+            }
         }
 
         LaunchedEffect(window, clickThrough, state.isRunning) {
@@ -300,7 +300,7 @@ fun DesktopFloatingOverlayWindow(
         val hoverSource = remember { MutableInteractionSource() }
         val isHovered by hoverSource.collectIsHoveredAsState()
         val headerAlpha by animateFloatAsState(
-            targetValue = if (isHovered || state.isPaused || state.errorMessage != null || state.drmSilenceWarning) 1.0f else 0.58f
+            targetValue = if (isHovered || state.isPaused || hasWarningBanner) 1.0f else 0.58f
         )
 
         var dragOffsetX by remember { mutableStateOf(0) }
@@ -311,11 +311,11 @@ fun DesktopFloatingOverlayWindow(
         LaunchedEffect(latestLineId) {
             if (latestLineId.isNotBlank()) {
                 slideAnim.snapTo(1f)
-                slideAnim.animateTo(0f, tween(220, easing = FastOutSlowInEasing))
+                slideAnim.animateTo(0f, tween(180, easing = FastOutSlowInEasing))
             }
         }
-        val slideOffsetPx = slideAnim.value * 14f * density.density
-        val slideAlphaFactor = 1f - slideAnim.value * 0.45f
+        val slideOffsetPx = slideAnim.value * 8f * density.density
+        val slideAlphaFactor = 1f - slideAnim.value * 0.16f
 
         val stack = remember(state, clampedHistory, showOriginal, strings.statusSubtitlesPaused, strings.statusStandby) {
             resolveOverlayStack(
@@ -327,215 +327,197 @@ fun DesktopFloatingOverlayWindow(
             )
         }
 
-        UnconstrainedHeightBox(
+        Surface(
             modifier = Modifier
-                .fillMaxWidth()
-                .background(Color.Transparent),
-            onIntrinsicHeightPx = { hPx ->
-                val hDp = (hPx / density.density).coerceIn(60f, 536f)
-                if (abs(hDp - measuredHeightDp) >= 2f) {
-                    measuredHeightDp = hDp
-                }
-            }
-        ) {
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .wrapContentHeight()
-                    .onSizeChanged { sz ->
-                        if (sz.height > 0) {
-                            val hDp = (sz.height / density.density).coerceIn(60f, 536f)
-                            if (abs(hDp - measuredHeightDp) >= 2f) {
-                                measuredHeightDp = hDp
+                .fillMaxSize()
+                .hoverable(hoverSource)
+                .pointerInput(Unit) {
+                    detectDragGestures(
+                        onDragStart = {
+                            val mouse = MouseInfo.getPointerInfo()?.location
+                            val loc = window.locationOnScreen
+                            if (mouse != null) {
+                                dragOffsetX = mouse.x - loc.x
+                                dragOffsetY = mouse.y - loc.y
                             }
-                        }
-                    }
-                    .hoverable(hoverSource)
-                    .pointerInput(Unit) {
-                        detectDragGestures(
-                            onDragStart = {
-                                val mouse = MouseInfo.getPointerInfo()?.location
+                        },
+                        onDrag = { _, _ ->
+                            val mouse = MouseInfo.getPointerInfo()?.location
+                            if (mouse != null) {
+                                val nextX = mouse.x - dragOffsetX
+                                val nextY = mouse.y - dragOffsetY
+                                window.setLocation(nextX, nextY)
+                            }
+                        },
+                        onDragEnd = {
+                            runCatching {
                                 val loc = window.locationOnScreen
-                                if (mouse != null) {
-                                    dragOffsetX = mouse.x - loc.x
-                                    dragOffsetY = mouse.y - loc.y
-                                }
-                            },
-                            onDrag = { _, _ ->
-                                val mouse = MouseInfo.getPointerInfo()?.location
-                                if (mouse != null) {
-                                    val nextX = mouse.x - dragOffsetX
-                                    val nextY = mouse.y - dragOffsetY
-                                    window.setLocation(nextX, nextY)
-                                }
-                            },
-                            onDragEnd = {
-                                runCatching {
-                                    val loc = window.locationOnScreen
-                                    val sx = loc.x.coerceAtLeast(0)
-                                    val sy = loc.y.coerceAtLeast(0)
-                                    windowState.position = WindowPosition(sx.dp, sy.dp)
-                                    onPositionSaved(sx, sy)
-                                }
+                                val sx = loc.x.coerceAtLeast(0)
+                                val sy = loc.y.coerceAtLeast(0)
+                                windowState.position = WindowPosition(sx.dp, sy.dp)
+                                onPositionSaved(sx, sy)
                             }
-                        )
-                    },
-                shape = RoundedCornerShape(14.dp),
-                color = Color(0xDC0A1120),
-                contentColor = Color.White,
-                border = BorderStroke(1.dp, Color(0x36FFFFFF)),
-                shadowElevation = 0.dp
+                        }
+                    )
+                },
+            shape = RoundedCornerShape(14.dp),
+            color = Color(0xDC0A1120),
+            contentColor = Color.White,
+            border = BorderStroke(1.dp, Color(0x36FFFFFF)),
+            shadowElevation = 0.dp
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp, vertical = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 9.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                // Ultra-minimal auto-dimming micro-header
+                Row(
+                    modifier = Modifier.fillMaxWidth().height(22.dp).alpha(headerAlpha),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Ultra-minimal auto-dimming micro-header
-                    Row(
-                        modifier = Modifier.fillMaxWidth().alpha(headerAlpha),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        val dotColor = when {
-                            state.isPaused -> Color(0xFFF59E0B)
-                            state.isVadSpeaking -> Color(0xFF10B981)
-                            else -> Color(0xFF64748B)
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(dotColor)
-                        )
-                        Spacer(Modifier.width(7.dp))
-                        Text(
-                            text = when {
-                                state.isPaused -> strings.statusPaused
-                                state.latestLatencyMs > 0L -> LatencyFormatter.formatMs(state.latestLatencyMs)
-                                else -> strings.statusListening
-                            },
-                            color = Color(0xFFE2E8F0),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium
-                        )
+                    val dotColor = when {
+                        state.isPaused -> Color(0xFFF59E0B)
+                        state.isVadSpeaking -> Color(0xFF10B981)
+                        else -> Color(0xFF64748B)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(dotColor)
+                    )
+                    Spacer(Modifier.width(7.dp))
+                    Text(
+                        text = when {
+                            state.isPaused -> strings.statusPaused
+                            state.latestLatencyMs > 0L -> LatencyFormatter.formatMs(state.latestLatencyMs)
+                            else -> strings.statusListening
+                        },
+                        color = Color(0xFFE2E8F0),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
+                    )
 
-                        if (state.stickyAutoLangCode.isNotBlank()) {
-                            Spacer(Modifier.width(6.dp))
-                            OverlayPill(
-                                text = state.stickyAutoLangCode.uppercase(),
-                                bgColor = Color(0x383B82F6),
-                                textColor = Color(0xFFBFDBFE),
-                                onClick = null
-                            )
-                        }
-
+                    if (state.stickyAutoLangCode.isNotBlank()) {
                         Spacer(Modifier.width(6.dp))
                         OverlayPill(
-                            text = if (state.captureSource == LiveCaptureSource.SYSTEM_PLAYBACK) {
-                                strings.overlaySourceSystem
-                            } else {
-                                strings.overlaySourceMic
-                            },
-                            bgColor = Color(0x2D5EEAD4),
-                            textColor = Color(0xFF5EEAD4),
-                            onClick = onToggleCaptureSource
-                        )
-
-                        if (state.noHistoryMode) {
-                            Spacer(Modifier.width(6.dp))
-                            OverlayPill(
-                                text = pickText(lang, "無紀錄", "Incognito", "履歴オフ", "기록안함", "无记录"),
-                                bgColor = Color(0x38F59E0B),
-                                textColor = Color(0xFFFDE68A),
-                                onClick = null
-                            )
-                        }
-
-                        Spacer(Modifier.weight(1f))
-
-                        OverlayPill(
-                            text = when (clampedHistory) {
-                                0 -> pickText(lang, "1句", "1L", "1行", "1줄", "1句")
-                                1 -> pickText(lang, "2句", "2L", "2行", "2줄", "2句")
-                                else -> pickText(lang, "3句", "3L", "3行", "3줄", "3句")
-                            },
-                            bgColor = Color(0x2B93C5FD),
+                            text = state.stickyAutoLangCode.uppercase(),
+                            bgColor = Color(0x383B82F6),
                             textColor = Color(0xFFBFDBFE),
-                            onClick = onCycleHistoryLines
+                            onClick = null
                         )
-                        Spacer(Modifier.width(4.dp))
+                    }
+
+                    Spacer(Modifier.width(6.dp))
+                    OverlayPill(
+                        text = if (state.captureSource == LiveCaptureSource.SYSTEM_PLAYBACK) {
+                            strings.overlaySourceSystem
+                        } else {
+                            strings.overlaySourceMic
+                        },
+                        bgColor = Color(0x2D5EEAD4),
+                        textColor = Color(0xFF5EEAD4),
+                        onClick = onToggleCaptureSource
+                    )
+
+                    if (state.noHistoryMode) {
+                        Spacer(Modifier.width(6.dp))
                         OverlayPill(
-                            text = when (widthPreset) {
-                                "compact" -> pickText(lang, "窄", "S", "狭", "좁", "窄")
-                                "ultra_wide" -> pickText(lang, "超寬", "L", "広", "넓", "超宽")
-                                else -> pickText(lang, "寬", "M", "標", "중", "宽")
-                            },
-                            bgColor = Color(0x28FFFFFF),
-                            textColor = Color(0xFFE2E8F0),
-                            onClick = onCycleWidthPreset
+                            text = pickText(lang, "無紀錄", "Incognito", "履歴オフ", "기록안함", "无记录"),
+                            bgColor = Color(0x38F59E0B),
+                            textColor = Color(0xFFFDE68A),
+                            onClick = null
                         )
-                        Spacer(Modifier.width(4.dp))
-                        if (DesktopPlatform.currentOs == DesktopOs.WINDOWS || DesktopPlatform.currentOs == DesktopOs.MACOS) {
-                            OverlayIconButton(
-                                text = if (clickThrough) strings.overlayLock else strings.overlayPass,
-                                tint = if (clickThrough) Color(0xFFFDE68A) else Color(0xFFCBD5E1),
-                                onClick = onToggleClickThrough
+                    }
+
+                    Spacer(Modifier.weight(1f))
+
+                    OverlayPill(
+                        text = when (clampedHistory) {
+                            0 -> pickText(lang, "1句", "1L", "1行", "1줄", "1句")
+                            1 -> pickText(lang, "2句", "2L", "2行", "2줄", "2句")
+                            else -> pickText(lang, "3句", "3L", "3行", "3줄", "3句")
+                        },
+                        bgColor = Color(0x2B93C5FD),
+                        textColor = Color(0xFFBFDBFE),
+                        onClick = onCycleHistoryLines
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    OverlayPill(
+                        text = when (widthPreset) {
+                            "compact" -> pickText(lang, "窄", "S", "狭", "좁", "窄")
+                            "ultra_wide" -> pickText(lang, "超寬", "L", "広", "넓", "超宽")
+                            else -> pickText(lang, "寬", "M", "標", "중", "宽")
+                        },
+                        bgColor = Color(0x28FFFFFF),
+                        textColor = Color(0xFFE2E8F0),
+                        onClick = onCycleWidthPreset
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    if (DesktopPlatform.currentOs == DesktopOs.WINDOWS || DesktopPlatform.currentOs == DesktopOs.MACOS) {
+                        OverlayIconButton(
+                            text = if (clickThrough) strings.overlayLock else strings.overlayPass,
+                            tint = if (clickThrough) Color(0xFFFDE68A) else Color(0xFFCBD5E1),
+                            onClick = onToggleClickThrough
+                        )
+                    }
+                    OverlayIconButton(
+                        text = strings.overlayOrig,
+                        tint = if (showOriginal) Color(0xFF93C5FD) else Color(0xFF94A3B8),
+                        onClick = onToggleOriginal
+                    )
+                    OverlayIconButton(
+                        text = "−",
+                        tint = Color(0xFFE2E8F0),
+                        onClick = { onFontSizeChanged((fontSizeSp - 2f).coerceIn(14f, 34f)) }
+                    )
+                    OverlayIconButton(
+                        text = "+",
+                        tint = Color(0xFFE2E8F0),
+                        onClick = { onFontSizeChanged((fontSizeSp + 2f).coerceIn(14f, 34f)) }
+                    )
+                    OverlayIconButton(
+                        text = if (state.isPaused) "▸" else "❚❚",
+                        tint = Color(0xFFF1F5F9),
+                        onClick = onTogglePause
+                    )
+                    OverlayIconButton(
+                        text = "✕",
+                        tint = Color(0xFFFCA5A5),
+                        onClick = onClose
+                    )
+                }
+
+                // Fixed vertical history slots (prev2 -> prev1 -> hairline -> current)
+                if (clampedHistory >= 2) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().height(prev2SlotH),
+                        contentAlignment = Alignment.BottomStart
+                    ) {
+                        if (stack.prev2Text.isNotBlank()) {
+                            Text(
+                                text = stack.prev2Text,
+                                color = Color(0x94CBD5E1),
+                                fontSize = (fontSizeSp * 0.72f).coerceAtLeast(11.5f).sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .graphicsLayer {
+                                        translationY = slideOffsetPx
+                                    }
                             )
                         }
-                        OverlayIconButton(
-                            text = strings.overlayOrig,
-                            tint = if (showOriginal) Color(0xFF93C5FD) else Color(0xFF94A3B8),
-                            onClick = onToggleOriginal
-                        )
-                        OverlayIconButton(
-                            text = "−",
-                            tint = Color(0xFFE2E8F0),
-                            onClick = { onFontSizeChanged((fontSizeSp - 2f).coerceIn(14f, 34f)) }
-                        )
-                        OverlayIconButton(
-                            text = "+",
-                            tint = Color(0xFFE2E8F0),
-                            onClick = { onFontSizeChanged((fontSizeSp + 2f).coerceIn(14f, 34f)) }
-                        )
-                        OverlayIconButton(
-                            text = if (state.isPaused) "▸" else "❚❚",
-                            tint = Color(0xFFF1F5F9),
-                            onClick = onTogglePause
-                        )
-                        OverlayIconButton(
-                            text = "✕",
-                            tint = Color(0xFFFCA5A5),
-                            onClick = onClose
-                        )
                     }
+                }
 
-                    // Strict top-to-bottom vertical history stack (prev2 -> prev1 -> hairline -> current)
-                    if (clampedHistory >= 2 && stack.prev2Text.isNotBlank()) {
-                        Text(
-                            text = stack.prev2Text,
-                            color = Color(0x94CBD5E1),
-                            fontSize = (fontSizeSp * 0.72f).coerceAtLeast(11.5f).sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .graphicsLayer {
-                                    translationY = slideOffsetPx
-                                    alpha = slideAlphaFactor
-                                }
-                        )
-                    }
-
-                    if (clampedHistory >= 1 && stack.prev1Text.isNotBlank()) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .graphicsLayer {
-                                    translationY = slideOffsetPx
-                                    alpha = slideAlphaFactor
-                                },
-                            verticalArrangement = Arrangement.spacedBy(1.dp)
+                if (clampedHistory >= 1) {
+                    if (showOriginal) {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().height(prev1OrigSlotH),
+                            contentAlignment = Alignment.BottomStart
                         ) {
                             if (stack.prev1Orig.isNotBlank()) {
                                 Text(
@@ -543,41 +525,50 @@ fun DesktopFloatingOverlayWindow(
                                     color = Color(0x9994A3B8),
                                     fontSize = (fontSizeSp * 0.60f).coerceAtLeast(10.5f).sp,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.fillMaxWidth()
                                 )
                             }
+                        }
+                    }
+                    Box(
+                        modifier = Modifier.fillMaxWidth().height(prev1TransSlotH),
+                        contentAlignment = Alignment.BottomStart
+                    ) {
+                        if (stack.prev1Text.isNotBlank()) {
                             Text(
                                 text = stack.prev1Text,
                                 color = Color(0xD4E2E8F0),
                                 fontSize = (fontSizeSp * 0.80f).coerceAtLeast(12.5f).sp,
                                 lineHeight = (fontSizeSp * 0.98f).coerceAtLeast(16f).sp,
                                 maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .graphicsLayer {
+                                        translationY = slideOffsetPx
+                                    }
                             )
                         }
                     }
-
-                    if (stack.showDivider) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().height(5.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
                         HorizontalDivider(
                             thickness = 0.5.dp,
-                            color = Color(0x28FFFFFF),
-                            modifier = Modifier.padding(vertical = 2.dp)
+                            color = if (stack.showDivider) Color(0x2CFFFFFF) else Color(0x14FFFFFF)
                         )
                     }
+                }
 
-                    // Current sentence (anchored cleanly at the bottom)
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .graphicsLayer {
-                                if (!stack.isStreaming) {
-                                    translationY = slideOffsetPx
-                                    alpha = slideAlphaFactor
-                                }
-                            },
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                // Current sentence (fixed slots so blank/1-line/2-line transitions never bounce the frame)
+                if (showOriginal) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().height(currentOrigSlotH),
+                        contentAlignment = Alignment.BottomStart
                     ) {
-                        if (showOriginal && stack.currentOrig.isNotBlank()) {
+                        if (stack.currentOrig.isNotBlank()) {
                             Text(
                                 text = stack.currentOrig,
                                 color = Color(0xFFCBD5E1),
@@ -585,46 +576,68 @@ fun DesktopFloatingOverlayWindow(
                                 fontStyle = if (state.interimOriginal.isNotBlank()) FontStyle.Italic else FontStyle.Normal,
                                 softWrap = true,
                                 maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        if (stack.currentTrans.isNotBlank()) {
-                            Text(
-                                text = stack.currentTrans,
-                                color = when {
-                                    state.errorMessage != null && state.latestTranslated.isBlank() -> Color(0xFFFCA5A5)
-                                    state.interimTranslated.isNotBlank() -> Color(0xFFE2E8F0)
-                                    else -> Color.White
-                                },
-                                fontSize = fontSizeSp.sp,
-                                fontWeight = FontWeight.Medium,
-                                lineHeight = (fontSizeSp + 6f).sp,
-                                softWrap = true,
-                                maxLines = 3,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.fillMaxWidth()
                             )
                         }
                     }
+                }
 
-                    when {
-                        state.errorMessage != null -> {
-                            Text(
-                                text = "⚠ ${state.errorMessage}",
-                                color = Color(0xFFFCA5A5),
-                                fontSize = 11.sp,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        state.drmSilenceWarning -> {
-                            Text(
-                                text = DesktopPlatform.silenceWarningText(strings),
-                                color = Color(0xFFFDE68A),
-                                fontSize = 11.sp,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.clickable { onSwitchToMicrophone() }
-                            )
+                Box(
+                    modifier = Modifier.fillMaxWidth().height(currentTransSlotH),
+                    contentAlignment = Alignment.BottomStart
+                ) {
+                    if (stack.currentTrans.isNotBlank()) {
+                        Text(
+                            text = stack.currentTrans,
+                            color = when {
+                                state.errorMessage != null && state.latestTranslated.isBlank() -> Color(0xFFFCA5A5)
+                                state.interimTranslated.isNotBlank() -> Color(0xFFE2E8F0)
+                                else -> Color.White
+                            },
+                            fontSize = fontSizeSp.sp,
+                            fontWeight = FontWeight.Medium,
+                            lineHeight = (fontSizeSp + 6f).sp,
+                            softWrap = true,
+                            maxLines = currentTransMaxLines,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .graphicsLayer {
+                                    if (!stack.isStreaming) {
+                                        translationY = slideOffsetPx
+                                        alpha = slideAlphaFactor
+                                    }
+                                }
+                        )
+                    }
+                }
+
+                if (hasWarningBanner) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().height(28.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        when {
+                            state.errorMessage != null -> {
+                                Text(
+                                    text = "⚠ ${state.errorMessage}",
+                                    color = Color(0xFFFCA5A5),
+                                    fontSize = 11.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            state.drmSilenceWarning -> {
+                                Text(
+                                    text = DesktopPlatform.silenceWarningText(strings),
+                                    color = Color(0xFFFDE68A),
+                                    fontSize = 11.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.clickable { onSwitchToMicrophone() }
+                                )
+                            }
                         }
                     }
                 }

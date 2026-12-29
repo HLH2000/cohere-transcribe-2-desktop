@@ -673,7 +673,7 @@ class DesktopEmbeddedGgufTranslator(
         val targetBase = targetLanguage.code.lowercase(Locale.ROOT).substringBefore('-')
             .let { if (it == "cmn") "zh" else it }
         if (detection.baseCode == targetBase) {
-            val outText = if (targetLanguage == TargetLanguage.ZH_TW && convertChineseToTraditional) {
+            val outText = if (targetLanguage == TargetLanguage.ZH_TW) {
                 OpenCcResourceLoader.toTraditional(clean)
             } else {
                 clean
@@ -770,7 +770,7 @@ class DesktopEmbeddedGgufTranslator(
         }
 
         var cleaned = cleanGgufOutput(rawTranslated)
-        if (targetLanguage == TargetLanguage.ZH_TW && convertChineseToTraditional) {
+        if (targetLanguage == TargetLanguage.ZH_TW) {
             cleaned = OpenCcResourceLoader.toTraditional(cleaned)
         }
         touchLastUsed()

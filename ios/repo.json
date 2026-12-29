@@ -16,6 +16,15 @@
       "tintColor": "#38BDF8",
       "versions": [
         {
+          "version": "3.3.0",
+          "buildVersion": "8",
+          "date": "2026-12-29",
+          "localizedDescription": "全平台同步 v3.3.0：Auto-VAD v3 多訊號演算法（最小統計底噪追蹤、FFT 頻譜平坦度／音調／音節調變貝氏對數勝算融合、4 種環境自動辨識與 ASR 前品質閘門）、<|nospeech|> 與信心度拒識、多語系鬼句／跨文字幻覺過濾、繁體中文強制 OpenCC 轉換（含串流預覽與 CJK 多餘空白摺疊）。",
+          "downloadURL": "https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/download/v3.3.0-ios/CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa",
+          "size": 16020000,
+          "minOSVersion": "18.0"
+        },
+        {
           "version": "3.2.0",
           "buildVersion": "7",
           "date": "2026-12-28",
@@ -88,6 +97,15 @@
       "iconURL": "https://raw.githubusercontent.com/HLH2000/cohere-transcribe-2-desktop/main/ios/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
       "tintColor": "#10B981",
       "versions": [
+        {
+          "version": "3.3.0",
+          "buildVersion": "8",
+          "date": "2026-12-29",
+          "localizedDescription": "全平台同步 v3.3.0：Auto-VAD v3 多訊號演算法（最小統計底噪追蹤、FFT 頻譜平坦度／音調／音節調變貝氏融合與 ASR 前品質閘門）、<|nospeech|> 拒識、多語系鬼句／跨文字幻覺過濾與繁體中文強制 OpenCC 一致化。",
+          "downloadURL": "https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/download/v3.3.0-ios/CohereTranscribe2-iOS-iPadOS-SingleApp-NoExt-unsigned.ipa",
+          "size": 15970000,
+          "minOSVersion": "18.0"
+        },
         {
           "version": "3.2.0",
           "buildVersion": "7",
