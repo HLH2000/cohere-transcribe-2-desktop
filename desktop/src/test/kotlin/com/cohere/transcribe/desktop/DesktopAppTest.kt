@@ -324,4 +324,56 @@ class DesktopAppTest {
             wavFile.delete()
         }
     }
+
+    @Test
+    fun v34DirectRoutesAndAsrModePersistence() {
+        val ct2Pool = setOf(
+            com.cohere.transcribe.desktop.translate.Ct2ModelPack.OPUS_JA_EN,
+            com.cohere.transcribe.desktop.translate.Ct2ModelPack.OPUS_EN_ZH,
+            com.cohere.transcribe.desktop.translate.Ct2ModelPack.OPUS_JA_ZH
+        )
+        val ct2Route = com.cohere.transcribe.desktop.translate.DesktopCTranslate2Translator.planRoute(
+            sourceBaseCode = "ja",
+            targetBaseCode = "zh",
+            installed = ct2Pool,
+            preferredMode = "opus_mt"
+        )
+        assertTrue("Expected direct ja->zh route, got $ct2Route", ct2Route is com.cohere.transcribe.desktop.translate.Ct2RoutePlan.Direct)
+        assertEquals(
+            com.cohere.transcribe.desktop.translate.Ct2ModelPack.OPUS_JA_ZH,
+            (ct2Route as com.cohere.transcribe.desktop.translate.Ct2RoutePlan.Direct).pack
+        )
+        assertEquals(17, com.cohere.transcribe.desktop.translate.Ct2ModelPack.opusQuickPacks.size)
+
+        val marianPool = setOf(
+            com.cohere.transcribe.desktop.translate.MarianModelPack.ZH_EN,
+            com.cohere.transcribe.desktop.translate.MarianModelPack.EN_MUL,
+            com.cohere.transcribe.desktop.translate.MarianModelPack.OPUS_TC_BIG_ZH_JA
+        )
+        val marianRoute = com.cohere.transcribe.desktop.translate.DesktopMarianTranslator.planRoute(
+            sourceBase = "zh",
+            targetBase = "ja",
+            targetLanguage = TargetLanguage.JA,
+            installedPacks = marianPool
+        )
+        assertTrue("Expected direct zh->ja MarianMT route, got $marianRoute", marianRoute is com.cohere.transcribe.desktop.translate.MarianRoutePlan.Direct)
+        assertEquals(
+            com.cohere.transcribe.desktop.translate.MarianModelPack.OPUS_TC_BIG_ZH_JA,
+            (marianRoute as com.cohere.transcribe.desktop.translate.MarianRoutePlan.Direct).pack
+        )
+
+        val tmpFile = Files.createTempFile("desktop_v34_prefs_", ".json").toFile()
+        tmpFile.delete()
+        try {
+            val prefs = DesktopPreferences(tmpFile)
+            assertEquals(com.cohere.transcribe.core.AsrExecutionMode.DUAL_MODEL, prefs.asrExecutionMode)
+            prefs.asrExecutionMode = com.cohere.transcribe.core.AsrExecutionMode.FAST_STREAMING
+            assertEquals(
+                com.cohere.transcribe.core.AsrExecutionMode.FAST_STREAMING,
+                DesktopPreferences(tmpFile).asrExecutionMode
+            )
+        } finally {
+            tmpFile.delete()
+        }
+    }
 }

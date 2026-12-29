@@ -235,7 +235,8 @@ class DesktopGoogleDirectTranslator {
         text: String,
         sourceCodeHint: String,
         targetLanguage: TargetLanguage,
-        isInterim: Boolean = false
+        isInterim: Boolean = false,
+        bypassCache: Boolean = false
     ): TranslationOutput = withContext(Dispatchers.IO) {
         val cleanText = text.trim()
         if (cleanText.isEmpty()) {
@@ -244,8 +245,10 @@ class DesktopGoogleDirectTranslator {
 
         val initialSl = normalizeSlParam(sourceCodeHint)
         val cacheKey = Triple(cleanText, initialSl, targetLanguage.code)
-        synchronized(cacheLock) {
-            lruCache[cacheKey]?.let { return@withContext it }
+        if (!bypassCache) {
+            synchronized(cacheLock) {
+                lruCache[cacheKey]?.let { return@withContext it }
+            }
         }
 
         val client = if (isInterim) interimClient else baseClient
@@ -296,10 +299,12 @@ class DesktopGoogleDirectTranslator {
             usedBackendLabel = "Google 線上直譯",
             detectedConfidence = if (detectedSource != "auto") 0.95f else 0.7f
         )
-        synchronized(cacheLock) {
-            lruCache[cacheKey] = output
-            if (usedSl != initialSl) {
-                lruCache[Triple(cleanText, usedSl, targetLanguage.code)] = output
+        if (!bypassCache) {
+            synchronized(cacheLock) {
+                lruCache[cacheKey] = output
+                if (usedSl != initialSl) {
+                    lruCache[Triple(cleanText, usedSl, targetLanguage.code)] = output
+                }
             }
         }
         output
@@ -619,7 +624,8 @@ class DesktopTranslationRouter(
         val isInterim: Boolean = false,
         val lowLatencyMode: Boolean = false,
         val bypassOnlineCooldown: Boolean = false,
-        val numThreads: Int = DesktopPlatform.cpuCores.coerceIn(4, 8)
+        val numThreads: Int = DesktopPlatform.cpuCores.coerceIn(4, 8),
+        val bypassCache: Boolean = false
     )
 
     suspend fun translate(req: RouteRequest): TranslationOutput {
@@ -673,7 +679,8 @@ class DesktopTranslationRouter(
                     numThreads = req.numThreads,
                     customGgufPath = req.customGgufPath,
                     convertChineseToTraditional = req.convertChineseToTraditional,
-                    isInterim = req.isInterim
+                    isInterim = req.isInterim,
+                    bypassCache = req.bypassCache
                 )
                 postProcessZhTw(out, req)
             }
@@ -687,7 +694,8 @@ class DesktopTranslationRouter(
                     convertChineseToTraditional = req.convertChineseToTraditional,
                     isInterim = req.isInterim,
                     lowLatencyMode = req.lowLatencyMode,
-                    numThreads = req.numThreads
+                    numThreads = req.numThreads,
+                    bypassCache = req.bypassCache
                 )
                 postProcessZhTw(out, req)
             }
@@ -699,7 +707,8 @@ class DesktopTranslationRouter(
                         targetLanguage = req.targetLanguage,
                         convertChineseToTraditional = req.convertChineseToTraditional,
                         isInterim = req.isInterim,
-                        numThreads = req.numThreads
+                        numThreads = req.numThreads,
+                        bypassCache = req.bypassCache
                     )
                     postProcessZhTw(out, req)
                 } catch (ce: CancellationException) {
@@ -712,7 +721,8 @@ class DesktopTranslationRouter(
                             sourceLanguage = req.sourceLanguage,
                             targetLanguage = req.targetLanguage,
                             convertChineseToTraditional = req.convertChineseToTraditional,
-                            isInterim = req.isInterim
+                            isInterim = req.isInterim,
+                            bypassCache = req.bypassCache
                         )
                         return postProcessZhTw(
                             fallback.copy(usedBackendLabel = "${fallback.usedBackendLabel}（MarianMT 備援）"),
@@ -728,7 +738,8 @@ class DesktopTranslationRouter(
                     sourceLanguage = req.sourceLanguage,
                     targetLanguage = req.targetLanguage,
                     convertChineseToTraditional = req.convertChineseToTraditional,
-                    isInterim = req.isInterim
+                    isInterim = req.isInterim,
+                    bypassCache = req.bypassCache
                 )
                 postProcessZhTw(out, req)
             }

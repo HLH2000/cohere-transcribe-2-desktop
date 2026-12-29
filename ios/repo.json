@@ -16,6 +16,15 @@
       "tintColor": "#38BDF8",
       "versions": [
         {
+          "version": "3.4.0",
+          "buildVersion": "9",
+          "date": "2026-12-29",
+          "localizedDescription": "全平台同步 v3.4.0：雙模型 ASR（SenseVoice-Small INT8 228 MB 快速出句 + LocalAgreement-2 穩定草稿 + Cohere 2.0 背景原地精修）、中→日單跳直譯（opus-mt-tc-big-zh-ja）、非取消式分句預先翻譯快取、端到端無快取實測 Benchmark（音檔 + VAD + ASR + MT），並保留跨階段並行管線（實測證明同模型雙開 A2/B2 會拖慢單句延遲 +14%～+82%，因此不予啟用）。",
+          "downloadURL": "https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/download/v3.4.0-ios/CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa",
+          "size": 16650000,
+          "minOSVersion": "18.0"
+        },
+        {
           "version": "3.3.0",
           "buildVersion": "8",
           "date": "2026-12-29",
@@ -97,6 +106,15 @@
       "iconURL": "https://raw.githubusercontent.com/HLH2000/cohere-transcribe-2-desktop/main/ios/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
       "tintColor": "#10B981",
       "versions": [
+        {
+          "version": "3.4.0",
+          "buildVersion": "9",
+          "date": "2026-12-29",
+          "localizedDescription": "全平台同步 v3.4.0：雙模型 ASR（SenseVoice-Small INT8 228 MB 快速出句 + LocalAgreement-2 穩定草稿 + Cohere 2.0 背景原地精修）、中→日單跳直譯（opus-mt-tc-big-zh-ja）、非取消式分句預先翻譯快取與端到端無快取實測 Benchmark。",
+          "downloadURL": "https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/download/v3.4.0-ios/CohereTranscribe2-iOS-iPadOS-SingleApp-NoExt-unsigned.ipa",
+          "size": 16250000,
+          "minOSVersion": "18.0"
+        },
         {
           "version": "3.3.0",
           "buildVersion": "8",

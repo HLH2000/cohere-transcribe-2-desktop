@@ -155,6 +155,9 @@ data class MainUiState(
     val onboardingDismissed: Boolean = false,
     val benchmarkReport: AndroidBenchmarkReport? = null,
     val isBenchmarkRunning: Boolean = false,
+    val benchAudioPreset: String = "auto",
+    val asrExecutionMode: com.cohere.transcribe.core.AsrExecutionMode = com.cohere.transcribe.core.AsrExecutionMode.DUAL_MODEL,
+    val senseVoiceState: com.cohere.transcribe.translator.service.AppEngineHub.AndroidSenseVoiceState = com.cohere.transcribe.translator.service.AppEngineHub.AndroidSenseVoiceState(),
     val history: List<HistoryItem> = emptyList()
 )
 
@@ -214,6 +217,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             enableStrictVadFilter = prefs.enableStrictVadFilter,
             noHistoryMode = prefs.noHistoryMode,
             onboardingDismissed = prefs.onboardingDismissed,
+            asrExecutionMode = prefs.asrExecutionMode,
             statusMessage = AppStrings.forLanguage(prefs.uiLanguage.resolve()).pleaseLoadModelFirst,
             availableStorageBytes = downloadManager.getAvailableStorageBytes(appContext.filesDir)
         )
@@ -251,6 +255,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             hub.isBenchmarkRunning.collect { running ->
                 _uiState.update { it.copy(isBenchmarkRunning = running) }
+            }
+        }
+        viewModelScope.launch {
+            hub.senseVoiceState.collect { sv ->
+                _uiState.update { it.copy(senseVoiceState = sv) }
             }
         }
 
@@ -1656,9 +1665,66 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setAsrExecutionMode(mode: com.cohere.transcribe.core.AsrExecutionMode) {
+        prefs.asrExecutionMode = mode
+        _uiState.update {
+            it.copy(
+                asrExecutionMode = mode,
+                statusMessage = "已切換辨識架構：${mode.name}"
+            )
+        }
+    }
+
+    fun setBenchAudioPreset(preset: String) {
+        _uiState.update { it.copy(benchAudioPreset = preset) }
+    }
+
+    fun downloadSenseVoice() {
+        viewModelScope.launch {
+            val res = hub.downloadSenseVoice()
+            _uiState.update {
+                it.copy(
+                    statusMessage = if (res.isSuccess) "SenseVoice-Small INT8 已下載完成" else "下載失敗：${res.exceptionOrNull()?.message}"
+                )
+            }
+        }
+    }
+
+    fun cancelSenseVoiceDownload() {
+        hub.cancelSenseVoiceDownload()
+    }
+
+    fun loadSenseVoice() {
+        viewModelScope.launch {
+            val res = hub.loadSenseVoice()
+            _uiState.update {
+                it.copy(
+                    statusMessage = if (res.isSuccess) "SenseVoice-Small INT8 已載入" else "載入失敗：${res.exceptionOrNull()?.message}"
+                )
+            }
+        }
+    }
+
+    fun unloadSenseVoice() {
+        viewModelScope.launch {
+            hub.unloadSenseVoice()
+            _uiState.update { it.copy(statusMessage = "已卸載 SenseVoice-Small INT8 釋放記憶體") }
+        }
+    }
+
+    fun deleteSenseVoice() {
+        viewModelScope.launch {
+            hub.deleteSenseVoice()
+            _uiState.update { it.copy(statusMessage = "已刪除 SenseVoice-Small INT8 模型") }
+        }
+    }
+
     fun runTranslationBenchmark() {
         viewModelScope.launch {
-            val report = hub.runTranslationBenchmark(_uiState.value.targetLanguage)
+            val report = hub.runTranslationBenchmark(
+                targetLanguage = _uiState.value.targetLanguage,
+                audioPreset = _uiState.value.benchAudioPreset
+            )
             _uiState.update { it.copy(statusMessage = report.recommendationReason) }
         }
     }

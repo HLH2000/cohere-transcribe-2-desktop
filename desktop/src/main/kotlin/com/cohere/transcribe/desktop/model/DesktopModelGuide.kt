@@ -126,18 +126,18 @@ object DesktopModelGuideCatalog {
             badge = pickText(lang, "預設極速", "Default Fast", "既定・高速", "기본 고속", "默认极速"),
             supportedMainstreamLanguages = pickText(
                 lang,
-                "繁／簡中文、英文、日文、韓文、法文、西班牙文、義大利文、葡萄牙文、阿拉伯文（16 組雙向專包 + 英文高速樞紐）",
-                "Chinese (ZH), EN, JA, KO, FR, ES, IT, PT, AR (16 dedicated packs + instant EN pivot)",
-                "中国語・英語・日本語・韓国語・仏・西・伊・葡・阿（16パック＋英語高速中継）",
-                "중국어, 영어, 일본어, 한국어, 프랑스어, 스페인어, 이탈리아어, 포르투갈어, 아랍어 (16개 팩 + 영어 고속 피벗)",
-                "繁／简中文、英文、日文、韩文、法文、西班牙文、意大利文、葡萄牙文、阿拉伯文（16 组双向专包 + 英文高速枢纽）"
+                "繁／簡中文、英文、日文、韓文、法文、西班牙文、義大利文、葡萄牙文、阿拉伯文（17 組專包，含日→中／中→日單跳直譯）",
+                "Chinese (ZH), EN, JA, KO, FR, ES, IT, PT, AR (17 dedicated packs incl. direct JA→ZH & ZH→JA)",
+                "中国語・英語・日本語・韓国語・仏・西・伊・葡・阿（17パック、日中・中日直訳対応）",
+                "중국어, 영어, 일본어, 한국어, 프랑스어, 스페인어, 이탈리아어, 포르투갈어, 아랍어 (17개 팩, 일→중/중→일 직역 포함)",
+                "繁／简中文、英文、日文、韩文、法文、西班牙文、意大利文、葡萄牙文、阿拉伯文（17 组专包，含日→中/中→日单跳直译）"
             ),
             hardwarePath = "C++ INT8 (CPU • 0 MB VRAM)",
             speedRating = "★★★★★",
             qualityRating = "★★★★☆",
             memoryFootprint = "RAM ~150–450 MB (2-slot LRU)",
             recommendedFor = pickText(lang, "即時影片／直播字幕首選！延遲最低且不佔顯存", "Best default for live video/stream subtitles; lowest latency, 0 MB VRAM", "ライブ動画・配信字幕の最適解！超低遅延・VRAM 0 MB", "실시간 영상/방송 자막 1순위! 최저 지연, VRAM 0 MB", "实时视频/直播字幕首选！延迟最低且零显存占用"),
-            expertNote = pickText(lang, "v3.0 升級雙槽位常駐快取，日/韓經英文中轉中文免重讀磁碟。強制一鍵全裝 16 組語言包即可離線覆蓋主流語系。", "v3.0 keeps 2 pivot packs hot in RAM so JA/KO→EN→ZH skips disk reloads. One-click full bundle installs all 16 packs.", "v3.0 の 2 スロット常駐キャッシュで日→英→中などの再読込がゼロに。全 16 パック一括導入を推奨。", "v3.0 2슬롯 캐시로 피벗 번역 시 디스크 재로드를 제거했습니다. 16개 일괄 설치로 즉시 사용 가능합니다.", "v3.0 升级双槽位常驻缓存，日中/韩中转免重读磁盘。建议一键全装全部 16 组语言包。")
+            expertNote = pickText(lang, "v3.4 新增單跳日→中專包（免經英文中轉，延遲大幅下降）並保留雙槽位常駐快取。一鍵全裝 17 組語言包即可離線覆蓋主流語系。", "v3.4 adds direct single-hop JA→ZH (skips English pivot) alongside 2-slot hot cache. One-click installs all 17 packs.", "v3.4 は直訳 JA→ZH パックを追加し英語中継を省略。全 17 パック一括導入を推奨。", "v3.4에서 직역 JA→ZH 팩이 추가되어 영어 피벗 없이 빠르게 번역합니다. 17개 일괄 설치를 권장합니다.", "v3.4 新增单跳日→中专包（免英文中转，延迟大幅降低）并保留双槽位常驻缓存。一键全装 17 组语言包。")
         )
         DesktopGuideEngineId.M2M100_CT2 -> ModelGuideSpec(
             id = id.id,

@@ -5,6 +5,7 @@ NS_ASSUME_NONNULL_BEGIN
 typedef NS_ENUM(NSInteger, CohereOrtElementType) {
     CohereOrtElementTypeUnknown = 0,
     CohereOrtElementTypeFloat32 = 1,
+    CohereOrtElementTypeInt32 = 6,
     CohereOrtElementTypeInt64 = 7,
     CohereOrtElementTypeBool = 9
 };
@@ -21,12 +22,18 @@ typedef NS_ENUM(NSInteger, CohereOrtProvider) {
 @property (nonatomic, readonly) NSArray<NSNumber *> *shape;
 @property (nonatomic, readonly) NSInteger elementCount;
 @property (nonatomic, readonly, nullable) const float *floatBytes;
+@property (nonatomic, readonly, nullable) const int32_t *int32Bytes;
 @property (nonatomic, readonly, nullable) const int64_t *int64Bytes;
 
 + (nullable instancetype)tensorWithFloatData:(NSData *)data
                                        shape:(NSArray<NSNumber *> *)shape
                                        error:(NSError * _Nullable * _Nullable)error
     NS_SWIFT_NAME(init(floatData:shape:));
+
++ (nullable instancetype)tensorWithInt32Data:(NSData *)data
+                                       shape:(NSArray<NSNumber *> *)shape
+                                       error:(NSError * _Nullable * _Nullable)error
+    NS_SWIFT_NAME(init(int32Data:shape:));
 
 + (nullable instancetype)tensorWithInt64Data:(NSData *)data
                                        shape:(NSArray<NSNumber *> *)shape
@@ -45,6 +52,7 @@ typedef NS_ENUM(NSInteger, CohereOrtProvider) {
 @property (nonatomic, readonly) NSArray<NSString *> *inputNames;
 @property (nonatomic, readonly) NSArray<NSString *> *outputNames;
 @property (nonatomic, readonly) NSDictionary<NSString *, NSArray<NSNumber *> *> *inputShapesByName;
+@property (nonatomic, readonly) NSDictionary<NSString *, NSString *> *customMetadata;
 @property (nonatomic, readonly) NSString *activeProviderLabel;
 
 - (nullable instancetype)initWithModelPath:(NSString *)modelPath

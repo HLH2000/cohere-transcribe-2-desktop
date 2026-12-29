@@ -189,6 +189,11 @@ public final class IOSPreferences: ObservableObject {
         }
     }
 
+    // v3.4.0 Dual-Model ASR execution mode
+    @Published public var asrExecutionMode: IOSAsrExecutionMode {
+        didSet { defaults.set(asrExecutionMode.rawValue, forKey: "asr_execution_mode") }
+    }
+
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         let defaultThreads = min(6, max(2, ProcessInfo.processInfo.activeProcessorCount))
@@ -226,6 +231,7 @@ public final class IOSPreferences: ObservableObject {
         self.autoVadEnabled = defaults.object(forKey: "auto_vad_enabled") as? Bool ?? true
         let storedLines = defaults.object(forKey: "overlay_history_lines") as? Int ?? 1
         self.overlayHistoryLines = min(2, max(0, storedLines))
+        self.asrExecutionMode = IOSAsrExecutionMode.fromId(defaults.string(forKey: "asr_execution_mode") ?? "dual_model")
     }
 
     public func currentVadConfig() -> VadConfig {

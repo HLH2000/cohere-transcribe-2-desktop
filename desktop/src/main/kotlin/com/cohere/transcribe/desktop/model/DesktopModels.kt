@@ -265,3 +265,56 @@ fun DesktopModelVariant.subtitle(lang: com.cohere.transcribe.core.ResolvedUiLang
     DesktopModelVariant.COHERE_2_FULL_INT8 -> com.cohere.transcribe.core.pickText(lang, "最高辨識精準度 • 桌面記憶體充裕推薦（約 2.9 GB）", "Highest accuracy • Recommended for 16GB+ RAM (~2.9 GB)", "最高精度 • 大容量メモリ環境向け（約 2.9 GB）", "최고 정확도 • 16GB+ RAM 데스크톱 권장 (약 2.9 GB)", "最高识别准确度 • 桌面内存充裕推荐（约 2.9 GB）")
     DesktopModelVariant.CUSTOM_LOCAL -> com.cohere.transcribe.core.pickText(lang, "匯入已下載的 Cohere Transcribe 2.0 ONNX 模型目錄", "Import an existing Cohere Transcribe 2.0 ONNX folder", "ダウンロード済み ONNX モデルフォルダをインポート", "다운로드한 Cohere 2.0 ONNX 모델 폴더 가져오기", "导入已下载的 Cohere Transcribe 2.0 ONNX 模型目录")
 }
+
+/**
+ * Curated ultra-fast non-autoregressive SenseVoice-Small INT8 pack (5 langs: zh/en/ja/ko/yue).
+ */
+enum class SenseVoiceModelPack(
+    val id: String,
+    val totalApproxBytes: Long,
+    val files: List<DesktopModelFileSpec>
+) {
+    SENSEVOICE_SMALL_INT8(
+        id = "sensevoice-small-int8",
+        totalApproxBytes = 239_572_000L,
+        files = listOf(
+            DesktopModelFileSpec(
+                fileName = "model.int8.onnx",
+                url = "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/model.int8.onnx",
+                expectedSizeBytes = 239_256_000L
+            ),
+            DesktopModelFileSpec(
+                fileName = "tokens.txt",
+                url = "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/tokens.txt",
+                expectedSizeBytes = 316_000L
+            )
+        )
+    );
+
+    fun directory(rootDir: File = DesktopPlatform.modelsRootDir()): File =
+        File(rootDir, id).apply { mkdirs() }
+
+    fun isDownloaded(rootDir: File = DesktopPlatform.modelsRootDir()): Boolean {
+        val dir = File(rootDir, id)
+        return com.cohere.transcribe.core.SenseVoiceModelPaths.resolveFromDirectory(dir) != null &&
+            files.all { spec ->
+                val f = File(dir, spec.fileName)
+                f.isFile && f.length() >= (spec.expectedSizeBytes * 95L / 100L)
+            }
+    }
+
+    fun resolvePaths(rootDir: File = DesktopPlatform.modelsRootDir()): com.cohere.transcribe.core.SenseVoiceModelPaths? =
+        com.cohere.transcribe.core.SenseVoiceModelPaths.resolveFromDirectory(File(rootDir, id))
+}
+
+fun com.cohere.transcribe.core.AsrExecutionMode.displayName(lang: com.cohere.transcribe.core.ResolvedUiLanguage): String = when (this) {
+    com.cohere.transcribe.core.AsrExecutionMode.DUAL_MODEL -> com.cohere.transcribe.core.pickText(lang, "雙模型穩定出句 (SenseVoice + Cohere)", "Dual-Model Stable (SenseVoice + Cohere)", "デュアルモデル安定 (SenseVoice + Cohere)", "이중 모델 안정화 (SenseVoice + Cohere)", "双模型稳定出句 (SenseVoice + Cohere)")
+    com.cohere.transcribe.core.AsrExecutionMode.FAST_STREAMING -> com.cohere.transcribe.core.pickText(lang, "極速串流 (SenseVoice 228MB)", "Fast Streaming (SenseVoice 228MB)", "超高速ストリーミング (SenseVoice)", "초고속 스트리밍 (SenseVoice)", "极速流式 (SenseVoice 228MB)")
+    com.cohere.transcribe.core.AsrExecutionMode.COHERE_ONLY -> com.cohere.transcribe.core.pickText(lang, "高精度單模 (Cohere 2.0)", "Precision Single (Cohere 2.0)", "高精度単体 (Cohere 2.0)", "고정밀 단일 (Cohere 2.0)", "高精度单模 (Cohere 2.0)")
+}
+
+fun com.cohere.transcribe.core.AsrExecutionMode.subtitle(lang: com.cohere.transcribe.core.ResolvedUiLanguage): String = when (this) {
+    com.cohere.transcribe.core.AsrExecutionMode.DUAL_MODEL -> com.cohere.transcribe.core.pickText(lang, "SenseVoice 80–185ms 秒出穩定草稿與首句，Cohere 背景非阻塞精修同格取代（中／英／日／韓）", "SenseVoice delivers 80–185ms stable drafts & fast commits; Cohere refines in-place asynchronously", "SenseVoice が即時下書きを出し、Cohere がバックグラウンドで同枠を高精度に更新", "SenseVoice가 즉시 초안을 표시하고 Cohere가 백그라운드에서 같은 줄을 정밀 보정", "SenseVoice 秒出稳定草稿与首句，Cohere 后台非阻塞精修同格替换")
+    com.cohere.transcribe.core.AsrExecutionMode.FAST_STREAMING -> com.cohere.transcribe.core.pickText(lang, "僅用 SenseVoice-Small INT8（RTF ~0.06，最低耗電），適合中／英／日／韓／粵即時串流", "SenseVoice-Small INT8 only (RTF ~0.06, lowest CPU/battery) for ZH/EN/JA/KO/YUE", "SenseVoice-Small のみ（RTF 約 0.06、最軽量）日中英韓広東語向け", "SenseVoice-Small 단독 (RTF 약 0.06, 최저 부하) 중/영/일/한/광둥어", "仅用 SenseVoice-Small INT8（RTF ~0.06，最低负载），支持中/英/日/韩/粤")
+    com.cohere.transcribe.core.AsrExecutionMode.COHERE_ONLY -> com.cohere.transcribe.core.pickText(lang, "完整 14 語自動偵測與最高標點專有名詞精準度，記憶體佔用最低", "Full 14-language support with best punctuation/proper nouns and single-model RAM", "14 言語完全対応・最高精度・単一モデル省メモリ", "14개 언어 전체 지원 · 최고 정확도 · 단일 모델 메모리 절약", "完整 14 语自动检测与最高标点专名精度，内存占用最低")
+}

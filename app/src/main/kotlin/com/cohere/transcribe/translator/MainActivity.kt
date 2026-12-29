@@ -141,8 +141,8 @@ class MainActivity : ComponentActivity() {
     private fun maybeHandleSystemAudioSwitchIntent(incoming: Intent?) {
         if (incoming?.getBooleanExtra(EXTRA_REQUEST_SYSTEM_AUDIO_SWITCH, false) != true) return
         incoming.removeExtra(EXTRA_REQUEST_SYSTEM_AUDIO_SWITCH)
-        if (viewModel.uiState.value.activeLoadedVariant == null) {
-            viewModel.reportUiError("請先在「模型與效能」下載並載入 Cohere Transcribe 2.0 模型")
+        if (viewModel.uiState.value.activeLoadedVariant == null && !viewModel.uiState.value.senseVoiceState.isLoaded) {
+            viewModel.reportUiError("請先在「模型與效能」下載並載入 Cohere Transcribe 2.0 或 SenseVoice-Small 模型")
             return
         }
         viewModel.setLiveCaptureSource(LiveCaptureSource.SYSTEM_PLAYBACK)
@@ -189,8 +189,8 @@ class MainActivity : ComponentActivity() {
             startService(stopIntent)
             return
         }
-        if (state.activeLoadedVariant == null) {
-            viewModel.reportUiError("請先在「模型與效能」下載並載入 Cohere Transcribe 2.0 模型")
+        if (state.activeLoadedVariant == null && !state.senseVoiceState.isLoaded) {
+            viewModel.reportUiError("請先在「模型與效能」下載並載入 Cohere Transcribe 2.0 或 SenseVoice-Small 模型")
             return
         }
         if (!Settings.canDrawOverlays(this)) {

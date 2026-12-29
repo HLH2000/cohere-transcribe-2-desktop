@@ -128,15 +128,16 @@ jobs:
               SHA256SUMS.txt \
               --repo "${{ github.repository }}" \
               --latest=false \
-              --title "Cohere Transcribe 2.0 Android ${RELEASE_TAG} (Unified v3.3.0 / Auto-VAD v3 + 防鬼句 + 繁中一致化)" \
+              --title "Cohere Transcribe 2.0 Android ${RELEASE_TAG} (Unified v3.4.0 / 雙模型 SenseVoice + Cohere + 分句預譯 + E2E 無快取實測)" \
               --notes "Ready-to-install signed **Android arm64-v8a** Release APK (16 KB page aligned, \`minSdk 28\`, \`targetSdk 35\`).
 
           - **Direct install**: Download \`${APK_NAME}\` directly on your Android phone/tablet and install (allow *Install unknown apps* if prompted).
           - **In-place upgrade compatible**: Signed with the project release keystore.
-          - **v3.3.0 Highlights**:
-            - **Auto-VAD v3 Multi-Signal Algorithm**: Zero-alloc 512-pt Hann FFT \`AcousticSpeechAnalyzer\` with Minimum-Statistics noise floor, Bayesian log-odds fusion (rejects applause, church bells, and stationary BGM while boosting quiet off-mic reporters), 4-regime classifier (\`STUDIO_CLEAN\`, \`BGM_MUSIC\`, \`REVERB_CROWD\`, \`DYNAMIC_NOISY\`), and pre-ASR segment speech gate.
-            - **Anti-Ghost-Sentence & Anti-Noise Defense**: \`<|nospeech|>\` early abort & mean log-prob confidence rejection in Cohere ASR, forced repetition guard on finals, and multi-tier multilingual hallucination / cross-script artifact filter before display or translation.
-            - **100% Consistent Traditional Chinese (\`zh-TW\`)**: Unconditional OpenCC conversion whenever target is \`zh-TW\`, streaming \`onPartialText\` conversion, normalized cache keys, and spurious inter-CJK space collapsing.
+          - **v3.4.0 Highlights**:
+            - **Dual-Model Stabilized ASR**: Optional **SenseVoice-Small INT8** (~228 MB) fast lane + \`LocalAgreement-2\` stabilization emits instant drafts, while **Cohere Transcribe 2.0** refines the exact same line in-place asynchronously (zero duplicate rows).
+            - **Non-Canceling Incremental Clause Translation**: Stops brutally canceling in-flight interim translation on \`FinalSegment\`, caching finished leading clauses so finalized subtitles reuse them immediately (33.8% measured speedup on multi-clause EN→ZH).
+            - **True E2E Cache-Bypassed Benchmark**: Fixes the repeated \`1ms\` cache-hit bug with bundled \`en/ja/zh\` WAV fixtures, real Silero VAD + ASR (SenseVoice / Cohere / Dual-Model) + \`bypassCache = true\` MT & E2E timing.
+            - **Empirical Parallel-Sentence A/B Finding**: Same-model dual-slot (\`A2\`/\`B2\`) and zero-RAM split (\`A3\`) worsened continuous single-sentence latency by +14% to +82% on 4 vCPU, so live subtitles use cross-stage Dual-Model pipelining (\`SV N+1 || Cohere N || MT N-1\`).
           - **Integrity check**: Verify against attached \`SHA256SUMS.txt\`."
           fi
 

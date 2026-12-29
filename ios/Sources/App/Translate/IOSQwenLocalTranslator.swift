@@ -477,6 +477,7 @@ public final class IOSQwenLocalTranslator: NSObject, ObservableObject {
         isInterim: Bool,
         numThreads: Int,
         useMetal: Bool,
+        bypassCache: Bool = false,
         onPartial: (@Sendable (String) -> Void)? = nil
     ) async throws -> TranslationOutput {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -486,7 +487,7 @@ public final class IOSQwenLocalTranslator: NSObject, ObservableObject {
 
         let detected = IOSOfflineLanguageDetector.detectBaseCode(clean, configuredSource: sourceLanguage)
         let cacheKey = "\(preferredVariant.rawValue)|\(detected.code)|\(targetLanguage.code)|\(clean)"
-        if let cached = getCache(cacheKey) {
+        if !bypassCache, let cached = getCache(cacheKey) {
             onPartial?(cached.translatedText)
             return cached
         }
@@ -589,7 +590,7 @@ public final class IOSQwenLocalTranslator: NSObject, ObservableObject {
                         usedBackendLabel: "\(variant.shortBadgeZh) (\(session.backendLabel))",
                         detectedConfidence: detected.confidence
                     )
-                    if !isInterim {
+                    if !bypassCache && !isInterim {
                         self.putCache(cacheKey, result)
                     }
                     continuation.resume(returning: result)

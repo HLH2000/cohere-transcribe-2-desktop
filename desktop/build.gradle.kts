@@ -109,7 +109,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Msi, TargetFormat.Exe, TargetFormat.Dmg)
             packageName = "CohereTranscribe2"
-            packageVersion = "3.3.0"
+            packageVersion = "3.4.0"
             description = "Cohere Transcribe 2.0 Desktop Real-time Speech Recognition and Bilingual Subtitles"
             vendor = "Cohere Transcribe Local"
             appResourcesRootDir.set(project.layout.projectDirectory.dir("appResources"))

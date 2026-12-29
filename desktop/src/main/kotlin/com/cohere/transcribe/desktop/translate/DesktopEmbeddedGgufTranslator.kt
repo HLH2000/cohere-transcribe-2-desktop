@@ -662,7 +662,8 @@ class DesktopEmbeddedGgufTranslator(
         customGgufPath: String = "",
         convertChineseToTraditional: Boolean = true,
         isInterim: Boolean = false,
-        overrideBaseUrl: String? = null
+        overrideBaseUrl: String? = null,
+        bypassCache: Boolean = false
     ): TranslationOutput = withContext(Dispatchers.IO) {
         val clean = text.trim()
         if (clean.isEmpty()) {
@@ -688,10 +689,12 @@ class DesktopEmbeddedGgufTranslator(
 
         val family = variant.resolvedFamily(customGgufPath)
         val cacheKey = "${variant.id}|${customGgufPath}|${targetLanguage.code}|${if (isInterim) "i" else "f"}|$clean"
-        synchronized(cacheLock) {
-            lruCache[cacheKey]?.let {
-                touchLastUsed()
-                return@withContext it
+        if (!bypassCache) {
+            synchronized(cacheLock) {
+                lruCache[cacheKey]?.let {
+                    touchLastUsed()
+                    return@withContext it
+                }
             }
         }
 
@@ -780,7 +783,7 @@ class DesktopEmbeddedGgufTranslator(
             usedBackendLabel = backendLabel,
             detectedConfidence = detection.confidence
         )
-        if (cleaned.isNotBlank()) {
+        if (cleaned.isNotBlank() && !bypassCache) {
             synchronized(cacheLock) {
                 lruCache[cacheKey] = output
             }

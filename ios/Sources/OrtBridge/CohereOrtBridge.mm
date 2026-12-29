@@ -137,6 +137,20 @@ static OrtMemoryInfo *CohereGetCpuMemoryInfo(NSError **error) {
     return static_cast<const float *>(ptr);
 }
 
+- (const int32_t *)int32Bytes {
+    if (!_value || _elementType != CohereOrtElementTypeInt32) {
+        return nullptr;
+    }
+    const OrtApi *api = CohereGetOrtApi();
+    void *ptr = nullptr;
+    OrtStatus *status = api->GetTensorMutableData(_value, &ptr);
+    if (status != nullptr) {
+        api->ReleaseStatus(status);
+        return nullptr;
+    }
+    return static_cast<const int32_t *>(ptr);
+}
+
 - (const int64_t *)int64Bytes {
     if (!_value || _elementType != CohereOrtElementTypeInt64) {
         return nullptr;
@@ -223,6 +237,17 @@ static OrtMemoryInfo *CohereGetCpuMemoryInfo(NSError **error) {
                              error:error];
 }
 
++ (nullable instancetype)tensorWithInt32Data:(NSData *)data
+                                       shape:(NSArray<NSNumber *> *)shape
+                                       error:(NSError **)error {
+    return [self tensorWithRawData:data
+                             shape:shape
+                       onnxTypeInt:ONNX_TENSOR_ELEMENT_DATA_TYPE_INT32
+                       elementType:CohereOrtElementTypeInt32
+                       elementSize:sizeof(int32_t)
+                             error:error];
+}
+
 + (nullable instancetype)tensorWithInt64Data:(NSData *)data
                                        shape:(NSArray<NSNumber *> *)shape
                                        error:(NSError **)error {
@@ -285,6 +310,9 @@ static OrtMemoryInfo *CohereGetCpuMemoryInfo(NSError **error) {
         case ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT:
             _elementType = CohereOrtElementTypeFloat32;
             break;
+        case ONNX_TENSOR_ELEMENT_DATA_TYPE_INT32:
+            _elementType = CohereOrtElementTypeInt32;
+            break;
         case ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64:
             _elementType = CohereOrtElementTypeInt64;
             break;
@@ -320,6 +348,7 @@ static OrtMemoryInfo *CohereGetCpuMemoryInfo(NSError **error) {
     NSArray<NSString *> *_inputNames;
     NSArray<NSString *> *_outputNames;
     NSDictionary<NSString *, NSArray<NSNumber *> *> *_inputShapesByName;
+    NSDictionary<NSString *, NSString *> *_customMetadata;
     NSString *_activeProviderLabel;
 }
 
@@ -342,6 +371,10 @@ static OrtMemoryInfo *CohereGetCpuMemoryInfo(NSError **error) {
 
 - (NSDictionary<NSString *, NSArray<NSNumber *> *> *)inputShapesByName {
     return _inputShapesByName;
+}
+
+- (NSDictionary<NSString *, NSString *> *)customMetadata {
+    return _customMetadata ?: @{};
 }
 
 - (NSString *)activeProviderLabel {
@@ -531,6 +564,36 @@ static OrtSessionOptions *CohereBuildOptions(NSInteger numThreads,
     _inputNames = [inNames copy];
     _outputNames = [outNames copy];
     _inputShapesByName = [inShapes copy];
+
+    NSMutableDictionary<NSString *, NSString *> *metaDict = [NSMutableDictionary dictionary];
+    OrtModelMetadata *modelMeta = nullptr;
+    if (CohereCheckStatus(api->SessionGetModelMetadata(_session, &modelMeta), nullptr) && modelMeta != nullptr) {
+        char **metaKeys = nullptr;
+        int64_t numKeys = 0;
+        if (CohereCheckStatus(api->ModelMetadataGetCustomMetadataMapKeys(modelMeta, allocator, &metaKeys, &numKeys), nullptr) && metaKeys != nullptr) {
+            for (int64_t k = 0; k < numKeys; ++k) {
+                char *keyStr = metaKeys[k];
+                if (keyStr != nullptr) {
+                    NSString *nsKey = [NSString stringWithUTF8String:keyStr];
+                    char *valStr = nullptr;
+                    if (CohereCheckStatus(api->ModelMetadataLookupCustomMetadataMap(modelMeta, allocator, keyStr, &valStr), nullptr) && valStr != nullptr) {
+                        NSString *nsVal = [NSString stringWithUTF8String:valStr];
+                        if (nsKey && nsVal) {
+                            metaDict[nsKey] = nsVal;
+                        }
+                        OrtStatus *freeVal = api->AllocatorFree(allocator, valStr);
+                        if (freeVal) api->ReleaseStatus(freeVal);
+                    }
+                    OrtStatus *freeKey = api->AllocatorFree(allocator, keyStr);
+                    if (freeKey) api->ReleaseStatus(freeKey);
+                }
+            }
+            OrtStatus *freeKeysArr = api->AllocatorFree(allocator, metaKeys);
+            if (freeKeysArr) api->ReleaseStatus(freeKeysArr);
+        }
+        api->ReleaseModelMetadata(modelMeta);
+    }
+    _customMetadata = [metaDict copy];
     return YES;
 }
 

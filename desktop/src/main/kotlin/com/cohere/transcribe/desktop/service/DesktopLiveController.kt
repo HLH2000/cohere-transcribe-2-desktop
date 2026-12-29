@@ -17,6 +17,8 @@ import com.cohere.transcribe.desktop.model.LatencyFormatter
 import com.cohere.transcribe.desktop.model.LatencyMeasurement
 import com.cohere.transcribe.desktop.model.LiveCaptureSource
 import com.cohere.transcribe.desktop.translate.DesktopTranslatorBackend
+import com.cohere.transcribe.desktop.translate.TargetLanguage
+import com.cohere.transcribe.desktop.translate.TranslationOutput
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -50,7 +52,21 @@ class DesktopLiveController(
         val queueWaitMs: Long,
         val inputMode: InputMode,
         val captureSource: LiveCaptureSource,
-        val reason: String
+        val reason: String,
+        val itemId: String = java.util.UUID.randomUUID().toString(),
+        val seq: Long = 0L
+    )
+
+    private data class PendingRefine(
+        val itemId: String,
+        val samples: FloatArray,
+        val draftText: String,
+        val draftIsSpeech: Boolean,
+        val configuredSource: CohereLanguage,
+        val effectiveSource: CohereLanguage,
+        val readyNs: Long,
+        val speechConfidence: Float,
+        val snrDb: Float
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -59,6 +75,9 @@ class DesktopLiveController(
     private val pendingInterim = AtomicReference<SegmenterEvent.InterimSnapshot?>(null)
     private val stickyTracker = StickyLanguageTracker()
     private val stickyLock = Any()
+    private val agreementStabilizer = com.cohere.transcribe.core.LocalAgreementStabilizer()
+    private val clauseTranslator = com.cohere.transcribe.core.IncrementalClauseTranslator()
+    private val utteranceSeq = java.util.concurrent.atomic.AtomicLong(0L)
 
     private var lastConfiguredSource: CohereLanguage = CohereLanguage.AUTO
     private var activeSource: LiveCaptureSource = LiveCaptureSource.SYSTEM_PLAYBACK
@@ -68,10 +87,15 @@ class DesktopLiveController(
     @Volatile private var asrRtfEma: Double = 0.25
     private var readerJob: Job? = null
     private var workerJob: Job? = null
+    private var refineJob: Job? = null
     private var translationJob: Job? = null
     private var interimTranslationJob: Job? = null
 
     private val finalChannel = Channel<Pair<SegmenterEvent.FinalSegment, Long>>(
+        capacity = 1,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
+    private val refineChannel = Channel<PendingRefine>(
         capacity = 1,
         onBufferOverflow = BufferOverflow.DROP_OLDEST
     )
@@ -82,18 +106,20 @@ class DesktopLiveController(
     private val workerSignal = Channel<Unit>(capacity = Channel.CONFLATED)
 
     fun start(source: LiveCaptureSource) {
-        if (hub.engine == null && !hub.prefs.selectedModelVariant.isDownloaded(customDirOverride = hub.prefs.customModelDir)) {
+        val hasCohere = hub.engine != null || hub.prefs.selectedModelVariant.isDownloaded(customDirOverride = hub.prefs.customModelDir)
+        val hasSv = hub.senseVoiceEngine != null || com.cohere.transcribe.desktop.model.SenseVoiceModelPack.SENSEVOICE_SMALL_INT8.isDownloaded()
+        if (!hasCohere && !hasSv) {
             val lang = hub.uiLanguage.value.resolve()
             hub.updateLiveOverlayState {
                 it.copy(
                     isRunning = false,
                     errorMessage = com.cohere.transcribe.core.pickText(
                         lang,
-                        "請先在「設定 → 1 語音 (Cohere)」下載 Cohere Transcribe 2.0 模型",
-                        "Please download a Cohere Transcribe 2.0 model in Settings first",
-                        "設定画面で Cohere Transcribe 2.0 モデルをダウンロードしてください",
-                        "설정에서 Cohere Transcribe 2.0 모델을 먼저 다운로드하세요",
-                        "请先在「设置 → 1 语音 (Cohere)」下载 Cohere Transcribe 2.0 模型"
+                        "請先在「設定 → 1 語音」下載 Cohere Transcribe 2.0 或 SenseVoice-Small 模型",
+                        "Please download Cohere Transcribe 2.0 or SenseVoice-Small in Settings first",
+                        "設定画面で Cohere Transcribe 2.0 または SenseVoice-Small をダウンロードしてください",
+                        "설정에서 Cohere 2.0 또는 SenseVoice-Small 모델을 먼저 다운로드하세요",
+                        "请先在「设置 → 1 语音」下载 Cohere Transcribe 2.0 或 SenseVoice-Small 模型"
                     )
                 )
             }
@@ -105,6 +131,8 @@ class DesktopLiveController(
         isPaused.set(false)
         stopFlag.set(false)
         asrRtfEma = 0.25
+        agreementStabilizer.reset()
+        clauseTranslator.clear()
 
         val deviceId = if (source == LiveCaptureSource.SYSTEM_PLAYBACK) {
             hub.prefs.preferredOutputDeviceId
@@ -131,7 +159,14 @@ class DesktopLiveController(
         }
 
         workerJob = scope.launch(Dispatchers.Default) { runInferenceWorker() }
+        refineJob = scope.launch(Dispatchers.Default) { runRefineWorker() }
         translationJob = scope.launch(Dispatchers.IO) { runTranslationWorker() }
+        if (hub.prefs.asrExecutionMode != com.cohere.transcribe.core.AsrExecutionMode.COHERE_ONLY &&
+            hub.senseVoiceEngine == null &&
+            com.cohere.transcribe.desktop.model.SenseVoiceModelPack.SENSEVOICE_SMALL_INT8.isDownloaded()
+        ) {
+            scope.launch(Dispatchers.IO) { hub.ensureSenseVoiceLoaded() }
+        }
         when (hub.prefs.translatorBackend) {
             DesktopTranslatorBackend.CTRANSLATE2 -> if (hub.ctranslate2.hasAnyInstalledPack) {
                 scope.launch(Dispatchers.IO) {
@@ -175,9 +210,11 @@ class DesktopLiveController(
             var stream: PcmFrameStream? = null
             var vad: SileroVadEngine? = null
             try {
-                if (hub.engine == null) {
+                val needCohere = hub.prefs.asrExecutionMode != com.cohere.transcribe.core.AsrExecutionMode.FAST_STREAMING ||
+                    (hub.senseVoiceEngine == null && !com.cohere.transcribe.desktop.model.SenseVoiceModelPack.SENSEVOICE_SMALL_INT8.isDownloaded())
+                if (needCohere && hub.engine == null && hub.prefs.selectedModelVariant.isDownloaded(customDirOverride = hub.prefs.customModelDir)) {
                     val loadRes = hub.ensureAsrModelLoaded()
-                    if (loadRes.isFailure) {
+                    if (loadRes.isFailure && hub.senseVoiceEngine == null) {
                         val errMsg = loadRes.exceptionOrNull()?.message ?: hub.currentStrings().processFailed("")
                         hub.updateLiveOverlayState {
                             it.copy(
@@ -262,8 +299,8 @@ class DesktopLiveController(
                             }
                             is SegmenterEvent.FinalSegment -> {
                                 pendingInterim.set(null)
-                                interimTranslationJob?.cancel()
-                                interimTranslationJob = null
+                                utteranceSeq.incrementAndGet()
+                                agreementStabilizer.reset()
                                 finalChannel.trySend(ev to System.nanoTime())
                                 workerSignal.trySend(Unit)
                             }
@@ -452,6 +489,80 @@ class DesktopLiveController(
         }
     }
 
+    private suspend fun translateWithClauseCache(
+        text: String,
+        configuredSource: CohereLanguage,
+        targetLanguage: TargetLanguage,
+        isInterim: Boolean
+    ): TranslationOutput {
+        val backendTag = hub.prefs.translatorBackend.id
+        val srcKey = configuredSource.code
+        val tgtKey = targetLanguage.code
+        val fullKey = clauseTranslator.makeClauseKey(srcKey, tgtKey, backendTag, text.trim())
+        clauseTranslator.getClause(fullKey)?.let { cached ->
+            return TranslationOutput(cached, srcKey, "快取重用", 0.9f)
+        }
+        val clauses = com.cohere.transcribe.core.IncrementalClauseTranslator.splitIntoClauses(text)
+        if (clauses.size <= 1) {
+            val out = hub.translateText(
+                text = text,
+                sourceLanguage = configuredSource,
+                targetLanguage = targetLanguage,
+                isInterim = isInterim,
+                lowLatencyMode = true
+            )
+            if (out.translatedText.isNotBlank() && (!isInterim || clauseTranslator.isClauseBoundaryEnded(text))) {
+                clauseTranslator.putClause(fullKey, out.translatedText)
+            }
+            return out
+        }
+        val parts = ArrayList<String>(clauses.size)
+        var lastOut: TranslationOutput? = null
+        var reused = 0
+        for (clause in clauses) {
+            val cKey = clauseTranslator.makeClauseKey(srcKey, tgtKey, backendTag, clause)
+            val hit = clauseTranslator.getClause(cKey)
+            if (hit != null) {
+                parts.add(hit)
+                reused++
+            } else {
+                val out = hub.translateText(
+                    text = clause,
+                    sourceLanguage = configuredSource,
+                    targetLanguage = targetLanguage,
+                    isInterim = isInterim,
+                    lowLatencyMode = true
+                )
+                lastOut = out
+                if (out.translatedText.isNotBlank()) {
+                    parts.add(out.translatedText)
+                    if (!isInterim || clauseTranslator.isClauseBoundaryEnded(clause)) {
+                        clauseTranslator.putClause(cKey, out.translatedText)
+                    }
+                }
+            }
+        }
+        val joined = clauseTranslator.joinClauses(parts, tgtKey)
+        if (!isInterim && joined.isNotBlank()) {
+            clauseTranslator.putClause(fullKey, joined)
+        }
+        val baseLabel = lastOut?.usedBackendLabel ?: backendTag
+        val badge = if (reused > 0) "$baseLabel • 重用$reused/${clauses.size}句" else baseLabel
+        return TranslationOutput(
+            translatedText = joined,
+            detectedSourceLanguageCode = lastOut?.detectedSourceLanguageCode ?: srcKey,
+            usedBackendLabel = badge,
+            detectedConfidence = lastOut?.detectedConfidence ?: 0.9f
+        )
+    }
+
+    private fun shouldUseSenseVoiceFor(configuredSource: CohereLanguage): Boolean {
+        val mode = hub.prefs.asrExecutionMode
+        if (mode == com.cohere.transcribe.core.AsrExecutionMode.COHERE_ONLY) return false
+        return hub.senseVoiceEngine != null &&
+            com.cohere.transcribe.core.SenseVoiceEngine.isSupportedLanguage(configuredSource)
+    }
+
     private suspend fun processInterimSnapshot(snapshot: SegmenterEvent.InterimSnapshot) {
         if (stopFlag.get() || isPaused.get() || !finalChannel.isEmpty) return
         val (configuredSource, effectiveSource) = resolveEffectiveSource()
@@ -466,7 +577,7 @@ class DesktopLiveController(
                     (backend == DesktopTranslatorBackend.MARIAN_MT && hub.marianTranslator.hasAnyInstalledPack)
                 )
 
-        // Cap interim ASR window to trailing 2.2 s (35,200 samples @ 16 kHz) to prevent growing quadratic thrashing.
+        // Cap interim ASR window to trailing 2.2 s (35,200 samples @ 16 kHz)
         val rawSamples = snapshot.samples
         val trimmedSamples = if (rawSamples.size > MAX_INTERIM_SAMPLES) {
             rawSamples.copyOfRange(rawSamples.size - MAX_INTERIM_SAMPLES, rawSamples.size)
@@ -474,18 +585,39 @@ class DesktopLiveController(
             rawSamples
         }
 
-        val asrOnly = hub.transcribeOnly(
-            samples = trimmedSamples,
-            sourceLanguage = effectiveSource,
-            maxTokensCap = 24,
-            forceRepetitionGuard = true,
-            isCancelled = { stopFlag.get() || isPaused.get() || !finalChannel.isEmpty }
-        ) ?: return
+        val rawInterimText: String
+        val avgLogProb: Float
+        val noSpeechProb: Float
+        val sv = hub.senseVoiceEngine
+        if (shouldUseSenseVoiceFor(configuredSource) && sv != null) {
+            val svRes = runCatching { sv.transcribe(trimmedSamples, configuredSource) }.getOrNull() ?: return
+            if (!svRes.isSpeechEvent && svRes.text.length < 4) return
+            val convTw = hub.prefs.convertChineseToTraditional || hub.prefs.targetLanguage == TargetLanguage.ZH_TW
+            val localized = if (convTw && com.cohere.transcribe.core.ScriptLanguageResolver.isPureChineseCandidate(svRes.text, configuredSource)) {
+                com.cohere.transcribe.desktop.translate.OpenCcResourceLoader.toTraditional(svRes.text)
+            } else {
+                svRes.text
+            }
+            rawInterimText = agreementStabilizer.observe(localized).displayText
+            avgLogProb = -0.25f
+            noSpeechProb = if (svRes.isSpeechEvent) 0.05f else 0.85f
+        } else {
+            val asrOnly = hub.transcribeOnly(
+                samples = trimmedSamples,
+                sourceLanguage = effectiveSource,
+                maxTokensCap = 24,
+                forceRepetitionGuard = true,
+                isCancelled = { stopFlag.get() || isPaused.get() || !finalChannel.isEmpty }
+            ) ?: return
+            rawInterimText = agreementStabilizer.observe(asrOnly.displayTranscript).displayText
+            avgLogProb = asrOnly.asrResult.avgLogProb
+            noSpeechProb = asrOnly.asrResult.noSpeechProb
+        }
 
         val filteredInterim = com.cohere.transcribe.core.TranscriptSanitizer.filterLiveTranscript(
-            raw = asrOnly.displayTranscript,
-            avgLogProb = asrOnly.asrResult.avgLogProb,
-            noSpeechProb = asrOnly.asrResult.noSpeechProb,
+            raw = rawInterimText,
+            avgLogProb = avgLogProb,
+            noSpeechProb = noSpeechProb,
             speechConfidence = snapshot.speechProb,
             snrDb = activeSegmenter?.autoVadTelemetry()?.snrDb ?: 15f,
             expectedSource = configuredSource,
@@ -502,18 +634,19 @@ class DesktopLiveController(
         }
 
         if (canTranslate) {
-            interimTranslationJob?.cancel()
+            val mySeq = utteranceSeq.get()
             val cleanRaw = filteredInterim
+            val targetLang = hub.prefs.targetLanguage
             interimTranslationJob = scope.launch(Dispatchers.IO) {
                 try {
-                    val out = hub.translateText(
+                    val out = translateWithClauseCache(
                         text = cleanRaw,
-                        sourceLanguage = configuredSource,
-                        targetLanguage = hub.prefs.targetLanguage,
-                        isInterim = true,
-                        lowLatencyMode = true
+                        configuredSource = configuredSource,
+                        targetLanguage = targetLang,
+                        isInterim = true
                     )
-                    if (isActive && !stopFlag.get() && !isPaused.get() && finalChannel.isEmpty) {
+                    // Only apply to UI if this utterance is still current (cache stays warm even if FinalSegment arrived!)
+                    if (isActive && !stopFlag.get() && !isPaused.get() && utteranceSeq.get() == mySeq) {
                         hub.updateLiveOverlayState { cur ->
                             if (cur.interimOriginal.isBlank()) cur
                             else cur.copy(
@@ -538,6 +671,109 @@ class DesktopLiveController(
         inputMode: InputMode
     ) {
         val (configuredSource, effectiveSource) = resolveEffectiveSource()
+        val sv = hub.senseVoiceEngine
+        val useSvFast = shouldUseSenseVoiceFor(configuredSource) && sv != null
+        val mode = hub.prefs.asrExecutionMode
+
+        if (useSvFast && sv != null) {
+            val svRes = runCatching { sv.transcribe(segment.samples, configuredSource) }.getOrNull()
+            if (svRes != null) {
+                val convTw = hub.prefs.convertChineseToTraditional || hub.prefs.targetLanguage == TargetLanguage.ZH_TW
+                val localized = if (convTw && com.cohere.transcribe.core.ScriptLanguageResolver.isPureChineseCandidate(svRes.text, configuredSource)) {
+                    com.cohere.transcribe.desktop.translate.OpenCcResourceLoader.toTraditional(svRes.text)
+                } else {
+                    svRes.text
+                }
+                val filteredDraft = com.cohere.transcribe.core.TranscriptSanitizer.filterLiveTranscript(
+                    raw = localized,
+                    avgLogProb = -0.25f,
+                    noSpeechProb = if (svRes.isSpeechEvent) 0.05f else 0.85f,
+                    speechConfidence = segment.speechConfidence,
+                    snrDb = segment.snrDb,
+                    expectedSource = configuredSource,
+                    lockedLanguage = synchronized(stickyLock) { stickyTracker.lockedLanguage }
+                )
+                if (filteredDraft.isBlank() && !svRes.isSpeechEvent) {
+                    hub.updateLiveOverlayState { cur ->
+                        if (cur.interimOriginal.isEmpty() && cur.interimTranslated.isEmpty()) cur
+                        else cur.copy(interimOriginal = "", interimTranslated = "")
+                    }
+                    return
+                }
+                if (filteredDraft.isNotBlank()) {
+                    val itemId = java.util.UUID.randomUUID().toString()
+                    val pseudoMeta = com.cohere.transcribe.core.ModelMetadataInfo(
+                        layoutName = "SenseVoice-Small INT8",
+                        encoderInputName = "x",
+                        crossKOutputName = "",
+                        crossVOutputName = "",
+                        cacheShape = LongArray(0),
+                        maxSeqLen = 0,
+                        vocabSize = 25055,
+                        providerLabel = if (mode == com.cohere.transcribe.core.AsrExecutionMode.DUAL_MODEL && hub.engine != null) {
+                            "Dual • SV 先行"
+                        } else {
+                            "SenseVoice CPU"
+                        }
+                    )
+                    val svAsrResult = TranscriptionResult(
+                        text = filteredDraft,
+                        audioDurationSec = svRes.audioDurationSec,
+                        inferenceTimeMs = svRes.inferenceTimeMs,
+                        rtf = svRes.rtf,
+                        chunkCount = 1,
+                        tokenCount = filteredDraft.length,
+                        modelInfo = pseudoMeta,
+                        featureTimeMs = svRes.featureTimeMs,
+                        firstTokenLatencyMs = svRes.inferenceTimeMs
+                    )
+                    hub.updateLiveOverlayState {
+                        it.copy(
+                            interimOriginal = filteredDraft,
+                            statusText = if (hub.prefs.autoTranslate) hub.currentStrings().statusTranslating else it.statusText
+                        )
+                    }
+                    translationChannel.trySend(
+                        PendingTranslation(
+                            asrResult = svAsrResult,
+                            cleanRawText = filteredDraft,
+                            displayTranscript = filteredDraft,
+                            configuredSource = configuredSource,
+                            readyNs = readyNs,
+                            queueWaitMs = queueWaitMs,
+                            inputMode = inputMode,
+                            captureSource = activeSource,
+                            reason = if (mode == com.cohere.transcribe.core.AsrExecutionMode.DUAL_MODEL && hub.engine != null) {
+                                "${segment.reason} • SV"
+                            } else {
+                                segment.reason
+                            },
+                            itemId = itemId,
+                            seq = utteranceSeq.get()
+                        )
+                    )
+                    // Cross-stage dual-model refinement: Cohere refines the SAME itemId asynchronously!
+                    if (mode == com.cohere.transcribe.core.AsrExecutionMode.DUAL_MODEL && hub.engine != null) {
+                        refineChannel.trySend(
+                            PendingRefine(
+                                itemId = itemId,
+                                samples = segment.samples,
+                                draftText = filteredDraft,
+                                draftIsSpeech = svRes.isSpeechEvent,
+                                configuredSource = configuredSource,
+                                effectiveSource = effectiveSource,
+                                readyNs = readyNs,
+                                speechConfidence = segment.speechConfidence,
+                                snrDb = segment.snrDb
+                            )
+                        )
+                    }
+                    return
+                }
+            }
+        }
+
+        // Fallback / COHERE_ONLY precision path
         var lastPartialPushNs = 0L
         var lastPartialText = ""
         val asrOnly = hub.transcribeOnly(
@@ -559,7 +795,6 @@ class DesktopLiveController(
             isCancelled = { stopFlag.get() }
         ) ?: return
 
-        // Adaptive RTF-driven interim throttling keeps finalized subtitles snappy under heavy CPU/GPU load
         val segRtf = asrOnly.asrResult.rtf.coerceIn(0.02, 3.0)
         asrRtfEma = 0.65 * asrRtfEma + 0.35 * segRtf
         activeSegmenter?.dynamicInterimCooldownMs = when {
@@ -596,7 +831,6 @@ class DesktopLiveController(
             return
         }
 
-        // Immediately surface finalized original transcript while translation runs in parallel
         hub.updateLiveOverlayState {
             it.copy(
                 interimOriginal = filteredFinal,
@@ -614,9 +848,78 @@ class DesktopLiveController(
                 queueWaitMs = queueWaitMs,
                 inputMode = inputMode,
                 captureSource = activeSource,
-                reason = segment.reason
+                reason = segment.reason,
+                seq = utteranceSeq.get()
             )
         )
+    }
+
+    private suspend fun runRefineWorker() {
+        for (req in refineChannel) {
+            if (stopFlag.get()) break
+            if (hub.engine == null) continue
+            val coRes = runCatching {
+                hub.transcribeOnly(
+                    samples = req.samples,
+                    sourceLanguage = req.effectiveSource,
+                    forceRepetitionGuard = true,
+                    isCancelled = { stopFlag.get() }
+                )
+            }.getOrNull() ?: continue
+
+            val filteredRefined = com.cohere.transcribe.core.TranscriptSanitizer.filterLiveTranscript(
+                raw = coRes.displayTranscript,
+                avgLogProb = coRes.asrResult.avgLogProb,
+                noSpeechProb = coRes.asrResult.noSpeechProb,
+                speechConfidence = req.speechConfidence,
+                snrDb = req.snrDb,
+                expectedSource = req.configuredSource,
+                lockedLanguage = synchronized(stickyLock) { stickyTracker.lockedLanguage }
+            )
+            val outcome = com.cohere.transcribe.core.DualModelReconciler.reconcile(
+                draftText = req.draftText,
+                draftIsSpeech = req.draftIsSpeech,
+                cohereText = filteredRefined,
+                cohereAvgLogProb = coRes.asrResult.avgLogProb,
+                cohereNoSpeechProb = coRes.asrResult.noSpeechProb
+            )
+            if (!outcome.shouldUpdateDisplay || outcome.finalText.isBlank()) continue
+
+            var refinedTx: String? = null
+            var refinedLabel: String? = null
+            if (outcome.shouldRetranslate && hub.prefs.autoTranslate && !stopFlag.get()) {
+                val txOut = runCatching {
+                    translateWithClauseCache(
+                        text = outcome.finalText,
+                        configuredSource = req.configuredSource,
+                        targetLanguage = hub.prefs.targetLanguage,
+                        isInterim = false
+                    )
+                }.getOrNull()
+                if (txOut != null && txOut.translatedText.isNotBlank()) {
+                    refinedTx = txOut.translatedText
+                    refinedLabel = "${txOut.usedBackendLabel} • ${outcome.sourceBadge}"
+                }
+            }
+            val refinedMs = max(1L, (System.nanoTime() - req.readyNs) / 1_000_000L)
+            hub.updateLiveLineById(
+                id = req.itemId,
+                originalText = outcome.finalText,
+                translatedText = refinedTx,
+                latencyMs = refinedMs,
+                rtf = coRes.asrResult.rtf,
+                reason = outcome.sourceBadge
+            )
+            hub.updateHistoryItemById(
+                id = req.itemId,
+                transcriptText = outcome.finalText,
+                translatedText = refinedTx,
+                inferenceTimeMs = coRes.asrResult.inferenceTimeMs,
+                rtf = coRes.asrResult.rtf,
+                backendLabel = refinedLabel,
+                totalLatencyMs = refinedMs
+            )
+        }
     }
 
     private suspend fun runTranslationWorker() {
@@ -631,7 +934,6 @@ class DesktopLiveController(
             var txError: String? = null
 
             if (hub.prefs.autoTranslate && !stopFlag.get()) {
-                // Keep any displayed interim translation visible while translating final text to avoid blank-then-pop flashing
                 hub.updateLiveOverlayState {
                     it.copy(
                         interimOriginal = pending.displayTranscript,
@@ -640,11 +942,11 @@ class DesktopLiveController(
                 }
                 val txStartNs = System.nanoTime()
                 try {
-                    val out = hub.translateText(
+                    val out = translateWithClauseCache(
                         text = pending.cleanRawText,
-                        sourceLanguage = pending.configuredSource,
+                        configuredSource = pending.configuredSource,
                         targetLanguage = hub.prefs.targetLanguage,
-                        lowLatencyMode = true
+                        isInterim = false
                     )
                     translateMs = max(1L, (System.nanoTime() - txStartNs) / 1_000_000L)
                     translated = out.translatedText
@@ -683,6 +985,7 @@ class DesktopLiveController(
             }
 
             val line = LiveSubtitleLine(
+                id = pending.itemId,
                 originalText = pending.displayTranscript,
                 translatedText = translated,
                 latencyMs = totalLatencyMs,
@@ -727,6 +1030,7 @@ class DesktopLiveController(
                 tokenCount = pending.asrResult.tokenCount
             )
             val historyItem = DesktopHistoryItem(
+                id = pending.itemId,
                 sourceLangCode = detectedCode,
                 targetLangCode = hub.prefs.targetLanguage.code,
                 transcriptText = pending.displayTranscript,
@@ -752,14 +1056,19 @@ class DesktopLiveController(
         interimTranslationJob?.cancel()
         interimTranslationJob = null
         activeSegmenter = null
+        agreementStabilizer.reset()
+        clauseTranslator.clear()
         while (finalChannel.tryReceive().isSuccess) Unit
+        while (refineChannel.tryReceive().isSuccess) Unit
         while (translationChannel.tryReceive().isSuccess) Unit
         synchronized(stickyLock) { stickyTracker.reset() }
         readerJob?.cancel()
         workerJob?.cancel()
+        refineJob?.cancel()
         translationJob?.cancel()
         readerJob = null
         workerJob = null
+        refineJob = null
         translationJob = null
         runCatching { activeStream?.close() }
         activeStream = null

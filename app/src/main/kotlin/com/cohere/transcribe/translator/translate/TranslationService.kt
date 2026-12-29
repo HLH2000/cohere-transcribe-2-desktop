@@ -234,7 +234,8 @@ class GoogleDirectTranslator {
         text: String,
         sourceCodeHint: String,
         targetLanguage: TargetLanguage,
-        isInterim: Boolean = false
+        isInterim: Boolean = false,
+        bypassCache: Boolean = false
     ): TranslationOutput = withContext(Dispatchers.IO) {
         val cleanText = text.trim()
         if (cleanText.isEmpty()) {
@@ -243,8 +244,10 @@ class GoogleDirectTranslator {
 
         val initialSl = normalizeSlParam(sourceCodeHint)
         val cacheKey = Triple(cleanText, initialSl, targetLanguage.code)
-        synchronized(cacheLock) {
-            lruCache[cacheKey]?.let { return@withContext it }
+        if (!bypassCache) {
+            synchronized(cacheLock) {
+                lruCache[cacheKey]?.let { return@withContext it }
+            }
         }
 
         val client = if (isInterim) interimClient else baseClient
@@ -294,10 +297,12 @@ class GoogleDirectTranslator {
             usedBackendLabel = "Google 線上直譯",
             detectedConfidence = if (detectedSource != "auto") 0.95f else 0.7f
         )
-        synchronized(cacheLock) {
-            lruCache[cacheKey] = output
-            if (usedSl != initialSl) {
-                lruCache[Triple(cleanText, usedSl, targetLanguage.code)] = output
+        if (!bypassCache) {
+            synchronized(cacheLock) {
+                lruCache[cacheKey] = output
+                if (usedSl != initialSl) {
+                    lruCache[Triple(cleanText, usedSl, targetLanguage.code)] = output
+                }
             }
         }
         output

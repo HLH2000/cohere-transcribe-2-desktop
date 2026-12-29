@@ -208,7 +208,7 @@ jobs:
             CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip
 
   publish-ios-release:
-    name: Publish GitHub Release v3.3.0-ios
+    name: Publish GitHub Release v3.4.0-ios
     needs: [ build-and-test-ios ]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
@@ -229,13 +229,13 @@ jobs:
             CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Create or update GitHub Release v3.3.0-ios
+      - name: Create or update GitHub Release v3.4.0-ios
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd release-assets
-          if gh release view v3.3.0-ios --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload v3.3.0-ios \
+          if gh release view v3.4.0-ios --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload v3.4.0-ios \
               CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa \
               CohereTranscribe2-iOS-iPadOS-SingleApp-NoExt-unsigned.ipa \
               CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip \
@@ -243,19 +243,19 @@ jobs:
               --repo "${{ github.repository }}" \
               --clobber
           else
-            gh release create v3.3.0-ios \
+            gh release create v3.4.0-ios \
               CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa \
               CohereTranscribe2-iOS-iPadOS-SingleApp-NoExt-unsigned.ipa \
               CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip \
               SHA256SUMS.txt \
               --repo "${{ github.repository }}" \
-              --title "Cohere Transcribe 2.0 iOS / iPadOS v3.3.0-ios (Unified v3.3.0 / Auto-VAD v3 + 防鬼句 + 繁中一致化)" \
-              --notes "雲端虛擬 macOS (macos-15-intel, Xcode 16.4) 實機編譯並通過 iOS 模擬器單元測試（含 v3.3.0 Auto-VAD v3 聲學分析、鬼句過濾與 CJK 空白摺疊測試）。
+              --title "Cohere Transcribe 2.0 iOS / iPadOS v3.4.0-ios (Unified v3.4.0 / 雙模型 SenseVoice + 中→日直譯 + E2E 無快取實測)" \
+              --notes "雲端虛擬 macOS (macos-15-intel, Xcode 16.4) 實機編譯並通過 iOS 模擬器單元測試（含 v3.4.0 雙模型 LocalAgreement-2、分句預譯快取、中→日直譯路由與 WAV 實測讀取器測試）。
 
-          **v3.3.0-ios 重點更新**：
-          - **Auto-VAD v3 多訊號演算法**：新增 \`AcousticSpeechAnalyzer\`（512 點 Hann FFT 頻譜平坦度、音調峰值、音節調變深度、雙時間尺度最小統計底噪追蹤與貝氏對數勝算融合），精準抑制掌聲、鐘聲與穩態 BGM，支援 4 種環境自動辨識與 ASR 前品質閘門。
-          - **防鬼句與防噪音翻譯**：Cohere 解碼器新增 \`<|nospeech|>\` 早期中止與平均對數機率拒識，強制開啟句尾防重複，並於顯示／翻譯前執行多語系幻覺與跨文字異常過濾。
-          - **100% 繁體中文一致化**：目標語言為 \`zh-TW\` 時無條件執行 OpenCC 轉換（含串流預覽、媒體轉錄、快取鍵正規化與 CJK 字間多餘空白摺疊）。
+          **v3.4.0-ios 重點更新**：
+          - **雙模型穩定出句**：新增純 Swift **SenseVoice-Small INT8 (~228 MB)**（Kaldi 80-dim Fbank + LFR 7/6 + CMVN + CTC）快速草稿與 \`LocalAgreement-2\`，背景由 Cohere Transcribe 2.0 原地精修同一行字幕（零重複行）。
+          - **中→日單跳直譯 & 非取消式分句預譯**：MarianMT 新增 \`client-onnx-hub/opus-mt-tc-big-zh-ja\`（總共 7 組離線語言包），並取消 \`FinalSegment\` 強制中斷進行中的草稿翻譯，直接重用已完成分句快取。
+          - **端到端無快取實測 Benchmark**：內建 \`bench_en/ja/zh.wav\` 音檔，全面加上 \`bypassCache: true\` 徹底修正重複測試只顯示 \`1ms\` 的問題，分兩階段顯示 ASR 與 MT/E2E 延遲。
           - **CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa**：完整版（含 ReplayKit Broadcast Extension）。
           - **CohereTranscribe2-iOS-iPadOS-SingleApp-NoExt-unsigned.ipa**：單包相容版（不含 Extension）。
           - **CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip**：完整 XcodeGen 原始碼專案包。"

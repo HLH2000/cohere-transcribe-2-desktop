@@ -148,6 +148,43 @@ enum class CohereModelVariant(
     }
 }
 
+enum class SenseVoiceModelPack(
+    val id: String,
+    val totalApproxBytes: Long,
+    val files: List<ModelFileSpec>
+) {
+    SENSEVOICE_SMALL_INT8(
+        id = "sensevoice-small-int8",
+        totalApproxBytes = 239_572_000L,
+        files = listOf(
+            ModelFileSpec(
+                fileName = "model.int8.onnx",
+                url = "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/model.int8.onnx",
+                expectedSizeBytes = 239_256_000L
+            ),
+            ModelFileSpec(
+                fileName = "tokens.txt",
+                url = "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/tokens.txt",
+                expectedSizeBytes = 316_000L
+            )
+        )
+    );
+
+    fun directory(context: Context): File = File(context.filesDir, "models/$id").apply { mkdirs() }
+
+    fun isDownloaded(context: Context): Boolean {
+        val dir = File(context.filesDir, "models/$id")
+        return com.cohere.transcribe.core.SenseVoiceModelPaths.resolveFromDirectory(dir) != null &&
+            files.all { spec ->
+                val f = File(dir, spec.fileName)
+                f.isFile && f.length() >= (spec.expectedSizeBytes * 95L / 100L)
+            }
+    }
+
+    fun resolvePaths(context: Context): com.cohere.transcribe.core.SenseVoiceModelPaths? =
+        com.cohere.transcribe.core.SenseVoiceModelPaths.resolveFromDirectory(File(context.filesDir, "models/$id"))
+}
+
 fun ExecutionProviderMode.displayName(lang: com.cohere.transcribe.core.ResolvedUiLanguage): String = when (this) {
     ExecutionProviderMode.CPU -> com.cohere.transcribe.core.pickText(
         lang,

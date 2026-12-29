@@ -59,6 +59,40 @@ public enum IOSBenchmarkStatus: String, Sendable {
     case failed
 }
 
+public struct IOSAsrBenchmarkEntry: Identifiable, Sendable {
+    public let id: String
+    public let engineId: String
+    public let engineName: String
+    public let status: IOSBenchmarkStatus
+    public let asrMs: Int64
+    public let ttftMs: Int64
+    public let rtf: Double
+    public let transcript: String
+    public let note: String
+
+    public init(
+        id: String = UUID().uuidString,
+        engineId: String,
+        engineName: String,
+        status: IOSBenchmarkStatus,
+        asrMs: Int64 = 0,
+        ttftMs: Int64 = 0,
+        rtf: Double = 0,
+        transcript: String = "",
+        note: String = ""
+    ) {
+        self.id = id
+        self.engineId = engineId
+        self.engineName = engineName
+        self.status = status
+        self.asrMs = asrMs
+        self.ttftMs = ttftMs
+        self.rtf = rtf
+        self.transcript = transcript
+        self.note = note
+    }
+}
+
 public struct IOSBenchmarkEntry: Identifiable, Sendable {
     public let id: String
     public let backend: IOSTranslatorBackend
@@ -68,6 +102,7 @@ public struct IOSBenchmarkEntry: Identifiable, Sendable {
     public let charsPerSec: Double
     public let sampleTranslation: String
     public let note: String
+    public let e2eLatencyMs: Int64
 
     public init(
         id: String = UUID().uuidString,
@@ -77,7 +112,8 @@ public struct IOSBenchmarkEntry: Identifiable, Sendable {
         avgLatencyMs: Int64 = 0,
         charsPerSec: Double = 0,
         sampleTranslation: String = "",
-        note: String = ""
+        note: String = "",
+        e2eLatencyMs: Int64 = 0
     ) {
         self.id = id
         self.backend = backend
@@ -87,6 +123,7 @@ public struct IOSBenchmarkEntry: Identifiable, Sendable {
         self.charsPerSec = charsPerSec
         self.sampleTranslation = sampleTranslation
         self.note = note
+        self.e2eLatencyMs = e2eLatencyMs
     }
 }
 
@@ -96,6 +133,13 @@ public struct IOSBenchmarkReport: Sendable {
     public let entries: [IOSBenchmarkEntry]
     public let recommendedBackend: IOSTranslatorBackend?
     public let recommendationReason: String
+    public let audioLabel: String
+    public let audioDurationSec: Double
+    public let decodeAndVadMs: Int64
+    public let asrResults: [IOSAsrBenchmarkEntry]
+    public let asrTranscript: String
+    public let cacheBypassed: Bool
+    public let runNumber: Int
 }
 
 @MainActor
@@ -122,10 +166,20 @@ public final class IOSEngineHub: ObservableObject {
     @Published public var modelStatusMessage: String = "尚未載入模型"
     @Published public var memoryWarningBanner: String?
 
+    @Published public var senseVoiceEngine: SenseVoiceEngine?
+    @Published public var isSenseVoiceDownloaded: Bool = IOSSenseVoicePack.isDownloaded()
+    @Published public var isSenseVoiceDownloading: Bool = false
+    @Published public var senseVoiceDownloadProgress: Double = 0
+    @Published public var isSenseVoiceLoading: Bool = false
+    @Published public var senseVoiceError: String?
+    private var senseVoiceDownloadTask: Task<Void, Never>?
+
     @Published public var liveState = LiveSubtitleState()
     @Published public var historyItems: [IOSHistoryItem] = []
     @Published public var benchmarkReport: IOSBenchmarkReport?
     @Published public var isBenchmarkRunning: Bool = false
+    @Published public var benchAudioPreset: String = "auto"
+    private var benchmarkRunCounter: Int = 0
     @Published public var statsByMode: [InputMode: ModeLatencyStats] = [
         .systemAudio: ModeLatencyStats(mode: .systemAudio),
         .microphone: ModeLatencyStats(mode: .microphone),
@@ -167,6 +221,9 @@ public final class IOSEngineHub: ObservableObject {
                 self.marianTranslator.evictAllSessions()
                 if self.prefs.translatorBackend != .localQwen {
                     self.qwenTranslator.unloadModel()
+                }
+                if self.prefs.asrExecutionMode == .cohereOnly {
+                    self.unloadSenseVoice()
                 }
                 self.memoryWarningBanner = self.prefs.strings.memoryWarning
             }
@@ -255,13 +312,223 @@ public final class IOSEngineHub: ObservableObject {
     }
 
     public func unloadModel() {
-        liveController.stop()
+        if senseVoiceEngine == nil {
+            liveController.stop()
+        }
         let old = loadedEngine
         loadedEngine = nil
         loadedModelVariant = nil
         activeProviderLabel = ""
         modelStatusMessage = "已卸載模型釋放記憶體"
         Task.detached { old?.close() }
+    }
+
+    public func refreshSenseVoiceState() {
+        isSenseVoiceDownloaded = IOSSenseVoicePack.isDownloaded()
+    }
+
+    public func downloadSenseVoice() {
+        guard !isSenseVoiceDownloading else { return }
+        if IOSSenseVoicePack.isDownloaded() {
+            isSenseVoiceDownloaded = true
+            return
+        }
+        isSenseVoiceDownloading = true
+        senseVoiceDownloadProgress = 0
+        senseVoiceError = nil
+
+        senseVoiceDownloadTask = Task.detached(priority: .userInitiated) { [weak self] in
+            guard let self else { return }
+            let dir = IOSSenseVoicePack.directoryURL()
+            let fm = FileManager.default
+            let totalExpected = max(Int64(1), IOSSenseVoicePack.totalApproxBytes)
+            var doneBefore: Int64 = 0
+            do {
+                try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+                for spec in IOSSenseVoicePack.files {
+                    try Task.checkCancellation()
+                    let finalURL = dir.appendingPathComponent(spec.fileName)
+                    if let attr = try? fm.attributesOfItem(atPath: finalURL.path),
+                       let sz = attr[.size] as? NSNumber,
+                       sz.int64Value >= (spec.expectedSizeBytes * 90) / 100 {
+                        doneBefore += sz.int64Value
+                        continue
+                    }
+                    guard let url = URL(string: spec.urlString) else {
+                        throw NSError(domain: "com.cohere.transcribe.sensevoice", code: 10, userInfo: [NSLocalizedDescriptionKey: "無效下載網址"])
+                    }
+                    let (bytes, response) = try await URLSession.shared.bytes(from: url)
+                    if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                        throw NSError(domain: "com.cohere.transcribe.sensevoice", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "下載失敗：HTTP \(http.statusCode)"])
+                    }
+                    let partURL = dir.appendingPathComponent("\(spec.fileName).part")
+                    if fm.fileExists(atPath: partURL.path) { try? fm.removeItem(at: partURL) }
+                    fm.createFile(atPath: partURL.path, contents: nil)
+                    let handle = try FileHandle(forWritingTo: partURL)
+                    defer { try? handle.close() }
+                    var chunk = Data()
+                    chunk.reserveCapacity(128 * 1024)
+                    var written: Int64 = 0
+                    var lastEmit = DispatchTime.now().uptimeNanoseconds
+                    for try await byte in bytes {
+                        try Task.checkCancellation()
+                        chunk.append(byte)
+                        if chunk.count >= 128 * 1024 {
+                            try handle.write(contentsOf: chunk)
+                            written += Int64(chunk.count)
+                            chunk.removeAll(keepingCapacity: true)
+                            let now = DispatchTime.now().uptimeNanoseconds
+                            if now - lastEmit >= 180_000_000 {
+                                lastEmit = now
+                                let frac = min(1.0, Double(doneBefore + written) / Double(totalExpected))
+                                await MainActor.run {
+                                    self.senseVoiceDownloadProgress = frac
+                                }
+                            }
+                        }
+                    }
+                    if !chunk.isEmpty {
+                        try handle.write(contentsOf: chunk)
+                        written += Int64(chunk.count)
+                    }
+                    try handle.close()
+                    if fm.fileExists(atPath: finalURL.path) { try fm.removeItem(at: finalURL) }
+                    try fm.moveItem(at: partURL, to: finalURL)
+                    doneBefore += written
+                }
+                await MainActor.run {
+                    self.isSenseVoiceDownloaded = IOSSenseVoicePack.isDownloaded()
+                    self.isSenseVoiceDownloading = false
+                    self.senseVoiceDownloadProgress = 1.0
+                    self.senseVoiceError = nil
+                }
+            } catch is CancellationError {
+                await MainActor.run {
+                    self.isSenseVoiceDownloading = false
+                    self.senseVoiceError = "已取消下載"
+                }
+            } catch {
+                await MainActor.run {
+                    self.isSenseVoiceDownloading = false
+                    self.senseVoiceError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    public func cancelSenseVoiceDownload() {
+        senseVoiceDownloadTask?.cancel()
+        senseVoiceDownloadTask = nil
+    }
+
+    public func loadSenseVoice() {
+        guard senseVoiceEngine == nil, !isSenseVoiceLoading else { return }
+        guard let paths = IOSSenseVoicePack.resolvePaths() else {
+            senseVoiceError = "尚未下載 SenseVoice-Small INT8 模型"
+            return
+        }
+        isSenseVoiceLoading = true
+        senseVoiceError = nil
+        let threads = min(4, max(2, prefs.numThreads / 2))
+        Task.detached(priority: .userInitiated) { [weak self] in
+            do {
+                let engine = try SenseVoiceEngine(modelPaths: paths, numThreads: threads, allowSpinning: false)
+                await MainActor.run {
+                    guard let self else {
+                        engine.close()
+                        return
+                    }
+                    self.senseVoiceEngine = engine
+                    self.isSenseVoiceDownloaded = true
+                    self.isSenseVoiceLoading = false
+                    self.senseVoiceError = nil
+                }
+            } catch {
+                await MainActor.run {
+                    guard let self else { return }
+                    self.isSenseVoiceLoading = false
+                    self.senseVoiceError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    public func unloadSenseVoice() {
+        let old = senseVoiceEngine
+        senseVoiceEngine = nil
+        isSenseVoiceLoading = false
+        if old != nil {
+            Task.detached { old?.close() }
+        }
+    }
+
+    public func deleteSenseVoice() {
+        unloadSenseVoice()
+        try? FileManager.default.removeItem(at: IOSSenseVoicePack.directoryURL())
+        isSenseVoiceDownloaded = false
+        senseVoiceDownloadProgress = 0
+        senseVoiceError = nil
+    }
+
+    public func updateHistoryItem(
+        id: String,
+        transcriptText: String,
+        translatedText: String? = nil,
+        inferenceTimeMs: Int64? = nil,
+        rtf: Double? = nil,
+        backendLabel: String? = nil,
+        totalLatencyMs: Int64? = nil
+    ) {
+        guard !prefs.noHistoryMode else { return }
+        guard let idx = historyItems.firstIndex(where: { $0.id == id }) else { return }
+        let old = historyItems[idx]
+        historyItems[idx] = IOSHistoryItem(
+            id: old.id,
+            timestampMs: old.timestampMs,
+            sourceLangCode: old.sourceLangCode,
+            targetLangCode: old.targetLangCode,
+            transcriptText: transcriptText,
+            translatedText: translatedText ?? old.translatedText,
+            audioDurationSec: old.audioDurationSec,
+            inferenceTimeMs: inferenceTimeMs ?? old.inferenceTimeMs,
+            rtf: rtf ?? old.rtf,
+            backendLabel: backendLabel ?? old.backendLabel,
+            inputModeId: old.inputModeId,
+            sourceLabel: old.sourceLabel,
+            decodeLatencyMs: old.decodeLatencyMs,
+            firstTokenLatencyMs: old.firstTokenLatencyMs,
+            translateLatencyMs: old.translateLatencyMs,
+            totalLatencyMs: totalLatencyMs ?? old.totalLatencyMs
+        )
+        historyRepo.saveAll(historyItems)
+    }
+
+    public func updateLiveLine(
+        id: String,
+        originalText: String,
+        translatedText: String? = nil,
+        latencyMs: Int64? = nil,
+        rtf: Double? = nil,
+        reason: String? = nil
+    ) {
+        guard let idx = liveState.recentLines.firstIndex(where: { $0.id == id }) else { return }
+        let old = liveState.recentLines[idx]
+        let updated = LiveSubtitleLine(
+            id: old.id,
+            originalText: originalText,
+            translatedText: translatedText ?? old.translatedText,
+            latencyMs: latencyMs ?? old.latencyMs,
+            rtf: rtf ?? old.rtf,
+            sourceMode: old.sourceMode,
+            reason: reason ?? old.reason
+        )
+        liveState.recentLines[idx] = updated
+        if idx == 0 {
+            liveState.latestOriginal = originalText
+            if let tx = translatedText {
+                liveState.latestTranslated = tx
+            }
+        }
     }
 
     public func appendHistoryAndRecordStats(_ item: IOSHistoryItem, measurement: LatencyMeasurement) {
@@ -310,51 +577,218 @@ public final class IOSEngineHub: ObservableObject {
         clearAllHistoryIncludingLive()
     }
 
-    public func runTranslationBenchmark() {
+    public func runTranslationBenchmark(audioPreset: String? = nil, customAudioURL: URL? = nil) {
         guard !isBenchmarkRunning else { return }
         isBenchmarkRunning = true
+        benchmarkRunCounter += 1
+        let runNumber = benchmarkRunCounter
         let targetLang = prefs.targetLanguage
-        let sampleSrc: CohereLanguage = targetLang == .en ? .zh : .en
-        let sampleText = targetLang == .en
-            ? "今天的天氣非常適合測試即時離線字幕翻譯速度。"
-            : "Real-time offline subtitle translation is now running smoothly on your device."
+        let configuredSrc = prefs.sourceLanguage
+        let chosenPreset = audioPreset ?? benchAudioPreset
+        let resolvedPreset: String
+        if customAudioURL != nil {
+            resolvedPreset = "custom"
+        } else if chosenPreset == "en" || chosenPreset == "ja" || chosenPreset == "zh" {
+            resolvedPreset = chosenPreset
+        } else if configuredSrc == .ja {
+            resolvedPreset = "ja"
+        } else if targetLang == .en {
+            resolvedPreset = "zh"
+        } else {
+            resolvedPreset = "en"
+        }
+        let sampleSrc: CohereLanguage = resolvedPreset == "ja" ? .ja : (resolvedPreset == "zh" ? .zh : .en)
         let convertTw = prefs.convertChineseToTraditional
         let threads = prefs.numThreads
         let qwenVariant = prefs.selectedQwenVariant
         let useMetal = prefs.qwenUseMetal
         let wasQwenLoaded = qwenTranslator.isLoaded
+        let hadSvLoaded = senseVoiceEngine != nil
+        let existingSv = senseVoiceEngine
+        let existingCohere = loadedEngine
 
         Task { [weak self] in
             guard let self else { return }
+            let decodeStartNs = DispatchTime.now().uptimeNanoseconds
+            let wavSamples: [Float]
+            let audioLabel: String
+            do {
+                if let customURL = customAudioURL {
+                    wavSamples = try await IOSMediaDecoder.decodeTo16kMono(url: customURL)
+                    audioLabel = customURL.lastPathComponent
+                } else {
+                    let loaded = try WavBenchmarkReader.loadBundled(preset: resolvedPreset)
+                    wavSamples = loaded.samples
+                    audioLabel = loaded.label
+                }
+            } catch {
+                self.benchmarkReport = IOSBenchmarkReport(
+                    timestamp: Date(),
+                    targetLanguage: targetLang,
+                    entries: [],
+                    recommendedBackend: nil,
+                    recommendationReason: "音檔解碼失敗：\(error.localizedDescription)",
+                    audioLabel: resolvedPreset,
+                    audioDurationSec: 0,
+                    decodeAndVadMs: 0,
+                    asrResults: [],
+                    asrTranscript: "",
+                    cacheBypassed: true,
+                    runNumber: runNumber
+                )
+                self.isBenchmarkRunning = false
+                return
+            }
+            let audioDurationSec = Double(wavSamples.count) / 16_000.0
+
+            // Run Silero VAD v5 (or energy fallback) to measure real preprocessing cost
+            let vad = self.openSileroVadOrNil()
+            let fallback = EnergyVadDetector()
+            var frame = [Float](repeating: 0, count: SileroVadEngine.frameSamples)
+            var speechFrames = 0
+            var offset = 0
+            while offset + SileroVadEngine.frameSamples <= wavSamples.count {
+                frame.replaceSubrange(0..<SileroVadEngine.frameSamples, with: wavSamples[offset..<(offset + SileroVadEngine.frameSamples)])
+                let prob: Float
+                if let vad {
+                    prob = (try? vad.predictSpeechProbability(frame512: frame)) ?? fallback.adaptiveSpeechProbability(frame: frame)
+                } else {
+                    prob = fallback.adaptiveSpeechProbability(frame: frame)
+                }
+                if prob >= 0.45 { speechFrames += 1 }
+                offset += SileroVadEngine.frameSamples
+            }
+            vad?.close()
+            let decodeAndVadMs = max(Int64(1), Int64((DispatchTime.now().uptimeNanoseconds - decodeStartNs) / 1_000_000))
+
+            // Stage 1: Real ASR Benchmark (SenseVoice + Cohere + Dual-Model)
+            var asrResults: [IOSAsrBenchmarkEntry] = []
+            var svTranscript = ""
+            var svMs: Int64 = 0
+            var coTranscript = ""
+            var coMs: Int64 = 0
+
+            if hadSvLoaded || IOSSenseVoicePack.isDownloaded() {
+                var tempSv: SenseVoiceEngine?
+                do {
+                    let svToUse: SenseVoiceEngine
+                    if let cur = existingSv {
+                        svToUse = cur
+                    } else if let paths = IOSSenseVoicePack.resolvePaths() {
+                        let created = try SenseVoiceEngine(modelPaths: paths, numThreads: min(4, max(2, threads / 2)))
+                        tempSv = created
+                        svToUse = created
+                    } else {
+                        throw NSError(domain: "com.cohere.transcribe.sensevoice", code: 1, userInfo: [NSLocalizedDescriptionKey: "找不到 SenseVoice 模型"])
+                    }
+                    let res = try await Task.detached(priority: .userInitiated) {
+                        try svToUse.transcribe(audioSamples: wavSamples, language: sampleSrc)
+                    }.value
+                    svTranscript = res.text
+                    svMs = res.inferenceTimeMs
+                    asrResults.append(
+                        IOSAsrBenchmarkEntry(
+                            engineId: "sensevoice",
+                            engineName: "SenseVoice-Small INT8",
+                            status: .measured,
+                            asrMs: res.inferenceTimeMs,
+                            ttftMs: res.inferenceTimeMs,
+                            rtf: res.rtf,
+                            transcript: res.text,
+                            note: "高速 CTC 草稿 • 特徵 \(res.featureTimeMs)ms"
+                        )
+                    )
+                } catch {
+                    asrResults.append(IOSAsrBenchmarkEntry(engineId: "sensevoice", engineName: "SenseVoice-Small INT8", status: .failed, note: error.localizedDescription))
+                }
+                tempSv?.close()
+            } else {
+                asrResults.append(IOSAsrBenchmarkEntry(engineId: "sensevoice", engineName: "SenseVoice-Small INT8", status: .notInstalled, note: "請先於步驟 1 下載 228 MB 模型"))
+            }
+
+            if let co = existingCohere {
+                do {
+                    let res = try await Task.detached(priority: .userInitiated) {
+                        try co.transcribe(audioSamples: wavSamples, language: sampleSrc, mode: .clean, enableRepetitionGuard: true)
+                    }.value
+                    coTranscript = res.text
+                    coMs = res.inferenceTimeMs
+                    asrResults.append(
+                        IOSAsrBenchmarkEntry(
+                            engineId: "cohere",
+                            engineName: "Cohere Transcribe 2.0",
+                            status: .measured,
+                            asrMs: res.inferenceTimeMs,
+                            ttftMs: res.firstTokenLatencyMs,
+                            rtf: res.rtf,
+                            transcript: res.text,
+                            note: "精準修訂 • \(speechFrames) 語音幀"
+                        )
+                    )
+                } catch {
+                    asrResults.append(IOSAsrBenchmarkEntry(engineId: "cohere", engineName: "Cohere Transcribe 2.0", status: .failed, note: error.localizedDescription))
+                }
+            } else {
+                asrResults.append(IOSAsrBenchmarkEntry(engineId: "cohere", engineName: "Cohere Transcribe 2.0", status: .notInstalled, note: "請先於步驟 1 載入 Cohere 模型"))
+            }
+
+            if svMs > 0 && coMs > 0 {
+                asrResults.append(
+                    IOSAsrBenchmarkEntry(
+                        engineId: "dual",
+                        engineName: "雙模型 (SV 先行 + Cohere 精修)",
+                        status: .measured,
+                        asrMs: svMs,
+                        ttftMs: svMs,
+                        rtf: audioDurationSec > 0 ? (Double(svMs) / 1000.0) / audioDurationSec : 0,
+                        transcript: coTranscript.isEmpty ? svTranscript : coTranscript,
+                        note: "首句由 SV 在 \(svMs)ms 送出，背景 +\(coMs)ms 原地精修"
+                    )
+                )
+            }
+
+            let rawTranscript: String
+            if !coTranscript.isEmpty {
+                rawTranscript = coTranscript
+            } else if !svTranscript.isEmpty {
+                rawTranscript = svTranscript
+            } else {
+                rawTranscript = resolvedPreset == "ja"
+                    ? "私は中学生の頃からずっとこの音楽を聴き続けています。"
+                    : (resolvedPreset == "zh" ? "今天的天氣非常適合測試即時離線字幕翻譯速度。" : "Real-time offline subtitle translation is now running smoothly on your device.")
+            }
+            let baseAsrMs = svMs > 0 ? svMs : coMs
+
+            // Stage 2: Cache-Bypassed MT Benchmark
             var entries: [IOSBenchmarkEntry] = []
 
-            // 1. MarianMT INT8 ONNX
             if self.marianTranslator.hasAnyInstalledPack {
                 let t0 = DispatchTime.now().uptimeNanoseconds
                 do {
                     let out = try await self.translationRouter.translate(
                         IOSTranslationRouter.RouteRequest(
-                            text: sampleText,
+                            text: rawTranscript,
                             sourceLanguage: sampleSrc,
                             targetLanguage: targetLang,
                             backend: .marianMt,
                             convertChineseToTraditional: convertTw,
                             numThreads: threads,
                             qwenVariant: qwenVariant,
-                            qwenUseMetal: useMetal
+                            qwenUseMetal: useMetal,
+                            bypassCache: true
                         )
                     )
                     let ms = max(Int64(1), Int64((DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000))
-                    let cps = Double(sampleText.count) * 1000.0 / Double(ms)
-                    entries.append(IOSBenchmarkEntry(backend: .marianMt, engineName: "MarianMT INT8 ONNX", status: .measured, avgLatencyMs: ms, charsPerSec: cps, sampleTranslation: out.translatedText, note: "免網路 • 推薦預設"))
+                    let cps = Double(rawTranscript.count) * 1000.0 / Double(ms)
+                    let e2e = decodeAndVadMs + baseAsrMs + ms
+                    entries.append(IOSBenchmarkEntry(backend: .marianMt, engineName: "MarianMT INT8 ONNX", status: .measured, avgLatencyMs: ms, charsPerSec: cps, sampleTranslation: out.translatedText, note: "免網路 • 無快取實測", e2eLatencyMs: e2e))
                 } catch {
                     entries.append(IOSBenchmarkEntry(backend: .marianMt, engineName: "MarianMT INT8 ONNX", status: .failed, note: error.localizedDescription))
                 }
             } else {
-                entries.append(IOSBenchmarkEntry(backend: .marianMt, engineName: "MarianMT INT8 ONNX", status: .notInstalled, note: "請先一鍵全裝 6 組語言包"))
+                entries.append(IOSBenchmarkEntry(backend: .marianMt, engineName: "MarianMT INT8 ONNX", status: .notInstalled, note: "請先一鍵全裝 7 組語言包"))
             }
 
-            // 2. Local Qwen3.5 GGUF
             if wasQwenLoaded || qwenVariant.isDownloaded() {
                 let t0 = DispatchTime.now().uptimeNanoseconds
                 do {
@@ -363,19 +797,21 @@ public final class IOSEngineHub: ObservableObject {
                     }
                     let out = try await self.translationRouter.translate(
                         IOSTranslationRouter.RouteRequest(
-                            text: sampleText,
+                            text: rawTranscript,
                             sourceLanguage: sampleSrc,
                             targetLanguage: targetLang,
                             backend: .localQwen,
                             convertChineseToTraditional: convertTw,
                             numThreads: threads,
                             qwenVariant: qwenVariant,
-                            qwenUseMetal: useMetal
+                            qwenUseMetal: useMetal,
+                            bypassCache: true
                         )
                     )
                     let ms = max(Int64(1), Int64((DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000))
-                    let cps = Double(sampleText.count) * 1000.0 / Double(ms)
-                    entries.append(IOSBenchmarkEntry(backend: .localQwen, engineName: "Qwen3.5 Local LLM", status: .measured, avgLatencyMs: ms, charsPerSec: cps, sampleTranslation: out.translatedText, note: "高準確度但較吃算力與記憶體"))
+                    let cps = Double(rawTranscript.count) * 1000.0 / Double(ms)
+                    let e2e = decodeAndVadMs + baseAsrMs + ms
+                    entries.append(IOSBenchmarkEntry(backend: .localQwen, engineName: "Qwen3.5 Local LLM", status: .measured, avgLatencyMs: ms, charsPerSec: cps, sampleTranslation: out.translatedText, note: "高準確度・較吃算力 • 無快取", e2eLatencyMs: e2e))
                 } catch {
                     entries.append(IOSBenchmarkEntry(backend: .localQwen, engineName: "Qwen3.5 Local LLM", status: .failed, note: error.localizedDescription))
                 }
@@ -386,24 +822,25 @@ public final class IOSEngineHub: ObservableObject {
                 entries.append(IOSBenchmarkEntry(backend: .localQwen, engineName: "Qwen3.5 Local LLM", status: .notInstalled, note: "尚未下載本機 Qwen 模型"))
             }
 
-            // 3. Google Direct online / hybrid
             let t0 = DispatchTime.now().uptimeNanoseconds
             do {
                 let out = try await self.translationRouter.translate(
                     IOSTranslationRouter.RouteRequest(
-                        text: sampleText,
+                        text: rawTranscript,
                         sourceLanguage: sampleSrc,
                         targetLanguage: targetLang,
                         backend: .hybridDirect,
                         convertChineseToTraditional: convertTw,
                         numThreads: threads,
                         qwenVariant: qwenVariant,
-                        qwenUseMetal: useMetal
+                        qwenUseMetal: useMetal,
+                        bypassCache: true
                     )
                 )
                 let ms = max(Int64(1), Int64((DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000))
-                let cps = Double(sampleText.count) * 1000.0 / Double(ms)
-                entries.append(IOSBenchmarkEntry(backend: .hybridDirect, engineName: "Google 線上直譯 / 混合", status: .measured, avgLatencyMs: ms, charsPerSec: cps, sampleTranslation: out.translatedText, note: "需網路連線"))
+                let cps = Double(rawTranscript.count) * 1000.0 / Double(ms)
+                let e2e = decodeAndVadMs + baseAsrMs + ms
+                entries.append(IOSBenchmarkEntry(backend: .hybridDirect, engineName: "Google 線上直譯 / 混合", status: .measured, avgLatencyMs: ms, charsPerSec: cps, sampleTranslation: out.translatedText, note: "需網路 • 無快取實測", e2eLatencyMs: e2e))
             } catch {
                 entries.append(IOSBenchmarkEntry(backend: .hybridDirect, engineName: "Google 線上直譯 / 混合", status: .failed, note: error.localizedDescription))
             }
@@ -413,11 +850,11 @@ public final class IOSEngineHub: ObservableObject {
             let best = marian ?? measured.min(by: { $0.avgLatencyMs < $1.avgLatencyMs })
             let reason: String
             if let m = marian {
-                reason = "推薦：MarianMT INT8（實測 \(m.avgLatencyMs) ms，免網路且不佔 LLM 記憶體）"
+                reason = "推薦：MarianMT INT8（MT \(m.avgLatencyMs) ms / E2E \(m.e2eLatencyMs) ms，無快取實測）"
             } else if let b = best {
-                reason = "推薦：\(b.engineName)（實測 \(b.avgLatencyMs) ms；離線極速建議一鍵全裝 MarianMT）"
+                reason = "推薦：\(b.engineName)（MT \(b.avgLatencyMs) ms / E2E \(b.e2eLatencyMs) ms）"
             } else {
-                reason = "建議先一鍵全裝 MarianMT 語言包後再執行實測。"
+                reason = "建議先一鍵全裝 MarianMT 語言包後再執行端到端實測。"
             }
 
             self.benchmarkReport = IOSBenchmarkReport(
@@ -425,7 +862,14 @@ public final class IOSEngineHub: ObservableObject {
                 targetLanguage: targetLang,
                 entries: entries,
                 recommendedBackend: best?.backend ?? .marianMt,
-                recommendationReason: reason
+                recommendationReason: reason,
+                audioLabel: audioLabel,
+                audioDurationSec: audioDurationSec,
+                decodeAndVadMs: decodeAndVadMs,
+                asrResults: asrResults,
+                asrTranscript: rawTranscript,
+                cacheBypassed: true,
+                runNumber: runNumber
             )
             self.isBenchmarkRunning = false
         }

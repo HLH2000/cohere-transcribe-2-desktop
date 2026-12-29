@@ -276,4 +276,10 @@ class DesktopPreferences(
     var overlayHistoryLines: Int
         get() = getInt("overlay_history_lines", 1).coerceIn(0, 2)
         set(value) = putInt("overlay_history_lines", value.coerceIn(0, 2))
+
+    var asrExecutionMode: com.cohere.transcribe.core.AsrExecutionMode
+        get() = com.cohere.transcribe.core.AsrExecutionMode.fromId(
+            getString("asr_execution_mode", com.cohere.transcribe.core.AsrExecutionMode.DUAL_MODEL.id)
+        )
+        set(value) = putString("asr_execution_mode", value.id)
 }

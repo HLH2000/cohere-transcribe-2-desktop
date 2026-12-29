@@ -9,8 +9,12 @@ public final class IOSLiveController {
     private let broadcastRx = BroadcastAudioReceiver()
 
     private let processingQueue = DispatchQueue(label: "com.cohere.transcribe.live.asr", qos: .userInitiated)
+    private let refineQueue = DispatchQueue(label: "com.cohere.transcribe.live.refine", qos: .utility)
     private let stateLock = NSLock()
     private let stickyTracker = StickyLanguageTracker()
+    private let agreementStabilizer = LocalAgreementStabilizer()
+    private let clauseTranslator = IncrementalClauseTranslator()
+    private var utteranceSeq: UInt64 = 0
 
     private var activeVad: SileroVadEngine?
     private var activeSegmenter: LiveSpeechSegmenter?
@@ -50,7 +54,7 @@ public final class IOSLiveController {
     public func start(mode: InputMode) {
         guard mode == .systemAudio || mode == .microphone else { return }
         let strings = hub.prefs.strings
-        guard hub.loadedEngine != nil else {
+        guard hub.loadedEngine != nil || hub.senseVoiceEngine != nil else {
             hub.liveState.errorMessage = strings.missingModelError
             return
         }
@@ -63,6 +67,8 @@ public final class IOSLiveController {
         pendingFinal = nil
         pendingInterim = nil
         stickyTracker.reset()
+        agreementStabilizer.reset()
+        clauseTranslator.clear()
         lastConfiguredSource = hub.prefs.sourceLanguage
         stateLock.unlock()
 
@@ -170,6 +176,8 @@ public final class IOSLiveController {
         lastPushedAutoStatus = ""
         asrRtfEma = 0.25
         stickyTracker.reset()
+        agreementStabilizer.reset()
+        clauseTranslator.clear()
         stateLock.unlock()
 
         micCapture.stop()
@@ -230,12 +238,10 @@ public final class IOSLiveController {
             case .finalSegment(let segSamples, let reason):
                 stateLock.lock()
                 pendingInterim = nil
+                utteranceSeq &+= 1
+                agreementStabilizer.reset()
                 pendingFinal = (segSamples, reason, DispatchTime.now().uptimeNanoseconds)
                 stateLock.unlock()
-                Task { @MainActor [weak self] in
-                    self?.interimTxTask?.cancel()
-                    self?.interimTxTask = nil
-                }
                 scheduleWorkerIfNeeded()
             }
         }
@@ -338,13 +344,123 @@ public final class IOSLiveController {
         return stickyTracker.effectiveLanguage(configured: configured)
     }
 
+    private func shouldUseSenseVoiceFor(_ configured: CohereLanguage) -> Bool {
+        if hub.prefs.asrExecutionMode == .cohereOnly { return false }
+        return hub.senseVoiceEngine != nil && SenseVoiceEngine.isSupportedLanguage(configured)
+    }
+
+    private func translateWithClauseCache(
+        text: String,
+        configured: CohereLanguage,
+        targetLang: TargetLanguage,
+        backend: IOSTranslatorBackend,
+        convertZhTw: Bool,
+        apiEndpoint: String = "",
+        apiKey: String = "",
+        apiModel: String = "gpt-4o-mini",
+        isInterim: Bool,
+        numThreads: Int,
+        qwenVariant: IOSQwenModelVariant,
+        qwenUseMetal: Bool,
+        onPartialTranslation: (@Sendable (String) -> Void)? = nil
+    ) async throws -> TranslationOutput {
+        let srcKey = configured.code
+        let tgtKey = targetLang.code
+        let backendTag = backend.rawValue
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fullKey = clauseTranslator.makeClauseKey(src: srcKey, tgt: tgtKey, backend: backendTag, text: clean)
+        if let hit = clauseTranslator.getClause(fullKey) {
+            return TranslationOutput(
+                translatedText: hit,
+                detectedSourceLanguageCode: srcKey,
+                usedBackendLabel: "快取重用",
+                detectedConfidence: 0.9
+            )
+        }
+        let clauses = IncrementalClauseTranslator.splitIntoClauses(clean)
+        if clauses.count <= 1 {
+            let out = try await hub.translationRouter.translate(
+                IOSTranslationRouter.RouteRequest(
+                    text: clean,
+                    sourceLanguage: configured,
+                    targetLanguage: targetLang,
+                    backend: backend,
+                    convertChineseToTraditional: convertZhTw,
+                    apiEndpoint: apiEndpoint,
+                    apiKey: apiKey,
+                    apiModel: apiModel,
+                    isInterim: isInterim,
+                    numThreads: numThreads,
+                    qwenVariant: qwenVariant,
+                    qwenUseMetal: qwenUseMetal,
+                    onPartialTranslation: onPartialTranslation
+                )
+            )
+            if !out.translatedText.isEmpty && (!isInterim || clauseTranslator.isClauseBoundaryEnded(clean)) {
+                clauseTranslator.putClause(fullKey, value: out.translatedText)
+            }
+            return out
+        }
+
+        var parts: [String] = []
+        var lastOut: TranslationOutput?
+        var reused = 0
+        for clause in clauses {
+            let cKey = clauseTranslator.makeClauseKey(src: srcKey, tgt: tgtKey, backend: backendTag, text: clause)
+            if let hit = clauseTranslator.getClause(cKey) {
+                parts.append(hit)
+                reused += 1
+            } else {
+                let out = try await hub.translationRouter.translate(
+                    IOSTranslationRouter.RouteRequest(
+                        text: clause,
+                        sourceLanguage: configured,
+                        targetLanguage: targetLang,
+                        backend: backend,
+                        convertChineseToTraditional: convertZhTw,
+                        apiEndpoint: apiEndpoint,
+                        apiKey: apiKey,
+                        apiModel: apiModel,
+                        isInterim: isInterim,
+                        numThreads: numThreads,
+                        qwenVariant: qwenVariant,
+                        qwenUseMetal: qwenUseMetal,
+                        onPartialTranslation: onPartialTranslation
+                    )
+                )
+                lastOut = out
+                if !out.translatedText.isEmpty {
+                    parts.append(out.translatedText)
+                    if !isInterim || clauseTranslator.isClauseBoundaryEnded(clause) {
+                        clauseTranslator.putClause(cKey, value: out.translatedText)
+                    }
+                }
+            }
+        }
+        let joined = clauseTranslator.joinClauses(parts, tgtCode: tgtKey)
+        if !isInterim && !joined.isEmpty {
+            clauseTranslator.putClause(fullKey, value: joined)
+        }
+        let baseLabel = lastOut?.usedBackendLabel ?? backendTag
+        let badge = reused > 0 ? "\(baseLabel) • 重用\(reused)/\(clauses.count)句" : baseLabel
+        return TranslationOutput(
+            translatedText: joined,
+            detectedSourceLanguageCode: lastOut?.detectedSourceLanguageCode ?? srcKey,
+            usedBackendLabel: badge,
+            detectedConfidence: lastOut?.detectedConfidence ?? 0.9
+        )
+    }
+
     private func processInterim(_ samples: [Float]) {
-        guard let engine = hub.loadedEngine else { return }
         let configured = hub.prefs.sourceLanguage
         let effective = resolveEffectiveSource(configured: configured, stickyEnabled: hub.prefs.enableStickyAutoLanguage)
         let mode = hub.prefs.transcriptMode
         let sanitizer = hub.prefs.enableTranscriptSanitizer
         let threads = hub.prefs.numThreads
+        let targetLang = hub.prefs.targetLanguage
+        let convertZhTw = hub.prefs.convertChineseToTraditional
+        let convertPartialTw = convertZhTw || targetLang == .zhTW
+
         let clippedSamples: [Float]
         if samples.count > Self.maxInterimSamples {
             clippedSamples = Array(samples.suffix(Self.maxInterimSamples))
@@ -352,36 +468,59 @@ public final class IOSLiveController {
             clippedSamples = samples
         }
 
-        guard let res = try? engine.transcribe(
-            audioSamples: clippedSamples,
-            language: effective,
-            mode: mode,
-            isCancelled: { [weak self] in
-                guard let self else { return true }
-                self.stateLock.lock()
-                let cancel = self.stopFlag || self.isPaused || self.pendingFinal != nil
-                self.stateLock.unlock()
-                return cancel
-            },
-            enableRepetitionGuard: true,
-            maxTokensCap: 24
-        ) else { return }
+        let rawInterimText: String
+        let avgLogProb: Float
+        let noSpeechProb: Float
 
-        let targetLang = hub.prefs.targetLanguage
-        let convertZhTw = hub.prefs.convertChineseToTraditional
-        let convertPartialTw = convertZhTw || targetLang == .zhTW
-        let rawInterimDisplay = sanitizer ? TranscriptSanitizer.clean(res.text) : res.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let localizedInterim = (convertPartialTw && ScriptLanguageResolver.isPureChineseCandidate(rawInterimDisplay, sourceHint: configured))
-            ? OpenCcBundleLoader.shared.toTraditional(rawInterimDisplay)
-            : rawInterimDisplay
+        if shouldUseSenseVoiceFor(configured), let sv = hub.senseVoiceEngine {
+            guard let svRes = try? sv.transcribe(audioSamples: clippedSamples, language: configured) else { return }
+            if !svRes.isSpeechEvent && svRes.text.count < 4 { return }
+            let cleaned = sanitizer ? TranscriptSanitizer.clean(svRes.text) : svRes.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let localized = (convertPartialTw && ScriptLanguageResolver.isPureChineseCandidate(cleaned, sourceHint: configured))
+                ? OpenCcBundleLoader.shared.toTraditional(cleaned)
+                : cleaned
+            stateLock.lock()
+            rawInterimText = agreementStabilizer.observe(localized).displayText
+            stateLock.unlock()
+            avgLogProb = -0.25
+            noSpeechProb = svRes.isSpeechEvent ? 0.05 : 0.85
+        } else {
+            guard let engine = hub.loadedEngine else { return }
+            guard let res = try? engine.transcribe(
+                audioSamples: clippedSamples,
+                language: effective,
+                mode: mode,
+                isCancelled: { [weak self] in
+                    guard let self else { return true }
+                    self.stateLock.lock()
+                    let cancel = self.stopFlag || self.isPaused || self.pendingFinal != nil
+                    self.stateLock.unlock()
+                    return cancel
+                },
+                enableRepetitionGuard: true,
+                maxTokensCap: 24
+            ) else { return }
+            let rawInterimDisplay = sanitizer ? TranscriptSanitizer.clean(res.text) : res.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let localizedInterim = (convertPartialTw && ScriptLanguageResolver.isPureChineseCandidate(rawInterimDisplay, sourceHint: configured))
+                ? OpenCcBundleLoader.shared.toTraditional(rawInterimDisplay)
+                : rawInterimDisplay
+            stateLock.lock()
+            rawInterimText = agreementStabilizer.observe(localizedInterim).displayText
+            stateLock.unlock()
+            avgLogProb = res.avgLogProb
+            noSpeechProb = res.noSpeechProb
+        }
+
         stateLock.lock()
         let lockedForInterim = stickyTracker.lockedLanguage
+        let mySeq = utteranceSeq
         stateLock.unlock()
+
         let display = TranscriptSanitizer.filterLiveTranscript(
-            localizedInterim,
-            avgLogProb: res.avgLogProb,
-            noSpeechProb: res.noSpeechProb,
-            speechConfidence: res.noSpeechProb > 0.3 ? 0.5 : 0.85,
+            rawInterimText,
+            avgLogProb: avgLogProb,
+            noSpeechProb: noSpeechProb,
+            speechConfidence: noSpeechProb > 0.3 ? 0.5 : 0.85,
             snrDb: activeSegmenter?.autoVadTelemetry().snrDb ?? 15,
             expectedSource: configured,
             lockedLanguage: lockedForInterim
@@ -415,27 +554,25 @@ public final class IOSLiveController {
             let hasPendingFinal = self.pendingFinal != nil || self.stopFlag || self.isPaused
             self.stateLock.unlock()
             if canTranslate && !hasPendingFinal {
-                self.interimTxTask?.cancel()
+                // Non-canceling task: even if FinalSegment arrives, completed clauses stay warm in clauseTranslator
                 self.interimTxTask = Task { @MainActor [weak self] in
-                    guard let self, !Task.isCancelled, self.hub.liveState.isRunning else { return }
-                    if let out = try? await self.hub.translationRouter.translate(
-                        IOSTranslationRouter.RouteRequest(
-                            text: display,
-                            sourceLanguage: configured,
-                            targetLanguage: targetLang,
-                            backend: backend,
-                            convertChineseToTraditional: convertZhTw,
-                            isInterim: true,
-                            numThreads: threads,
-                            qwenVariant: qwenVariant,
-                            qwenUseMetal: qwenUseMetal
-                        )
+                    guard let self, self.hub.liveState.isRunning else { return }
+                    if let out = try? await self.translateWithClauseCache(
+                        text: display,
+                        configured: configured,
+                        targetLang: targetLang,
+                        backend: backend,
+                        convertZhTw: convertZhTw,
+                        isInterim: true,
+                        numThreads: threads,
+                        qwenVariant: qwenVariant,
+                        qwenUseMetal: qwenUseMetal
                     ) {
-                        guard !Task.isCancelled, self.hub.liveState.isRunning else { return }
+                        guard self.hub.liveState.isRunning else { return }
                         self.stateLock.lock()
-                        let blocked = self.stopFlag || self.isPaused || self.pendingFinal != nil
+                        let seqMatches = !self.stopFlag && !self.isPaused && self.utteranceSeq == mySeq
                         self.stateLock.unlock()
-                        guard !blocked else { return }
+                        guard seqMatches else { return }
                         self.hub.liveState.interimTranslated = out.translatedText
                         let updatedPrev = Array(self.hub.liveState.recentLines.prefix(2).map { $0.translatedText.isEmpty ? $0.originalText : $0.translatedText })
                         self.hub.pipManager.updateSubtitle(
@@ -455,11 +592,6 @@ public final class IOSLiveController {
     }
 
     private func processFinal(_ samples: [Float], reason: String, readyNs: UInt64) {
-        guard let engine = hub.loadedEngine else { return }
-        Task { @MainActor [weak self] in
-            self?.interimTxTask?.cancel()
-            self?.interimTxTask = nil
-        }
         let queueWaitMs = max(Int64(0), Int64((DispatchTime.now().uptimeNanoseconds - readyNs) / 1_000_000))
         let configured = hub.prefs.sourceLanguage
         let stickyEnabled = hub.prefs.enableStickyAutoLanguage
@@ -480,7 +612,119 @@ public final class IOSLiveController {
         let captureMode = activeMode
         let segConf = activeSegmenter?.lastEmittedSpeechConfidence ?? 1.0
         let segSnr = activeSegmenter?.lastEmittedSnrDb ?? 15.0
+        let asrMode = hub.prefs.asrExecutionMode
 
+        // Fast Lane: SenseVoice-Small INT8 draft (+ optional async Cohere refinement in Dual-Model mode)
+        if shouldUseSenseVoiceFor(configured), let sv = hub.senseVoiceEngine {
+            if let svRes = try? sv.transcribe(audioSamples: samples, language: configured) {
+                let rawSv = sanitizer ? TranscriptSanitizer.clean(svRes.text) : svRes.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                let localizedSv = (convertPartialTw && ScriptLanguageResolver.isPureChineseCandidate(rawSv, sourceHint: configured))
+                    ? OpenCcBundleLoader.shared.toTraditional(rawSv)
+                    : rawSv
+                stateLock.lock()
+                let lockedSv = stickyTracker.lockedLanguage
+                stateLock.unlock()
+                let displaySv = TranscriptSanitizer.filterLiveTranscript(
+                    localizedSv,
+                    avgLogProb: -0.25,
+                    noSpeechProb: svRes.isSpeechEvent ? 0.05 : 0.85,
+                    speechConfidence: segConf,
+                    snrDb: segSnr,
+                    expectedSource: configured,
+                    lockedLanguage: lockedSv
+                )
+                if displaySv.isEmpty && !svRes.isSpeechEvent {
+                    Task { @MainActor [weak self] in
+                        self?.hub.liveState.interimOriginal = ""
+                        self?.hub.liveState.interimTranslated = ""
+                    }
+                    return
+                }
+                if !displaySv.isEmpty {
+                    let itemId = UUID().uuidString
+                    let isDualWithCohere = asrMode == .dualModel && hub.loadedEngine != nil
+                    let meta = ModelMetadataInfo(
+                        layoutName: "SenseVoice-Small INT8",
+                        encoderInputName: "x",
+                        crossKOutputName: "",
+                        crossVOutputName: "",
+                        cacheShape: [],
+                        maxSeqLen: 0,
+                        vocabSize: 25055,
+                        providerLabel: isDualWithCohere ? "Dual • SV 先行" : "SenseVoice CPU"
+                    )
+                    let pseudoRes = TranscriptionResult(
+                        text: displaySv,
+                        audioDurationSec: svRes.audioDurationSec,
+                        inferenceTimeMs: svRes.inferenceTimeMs,
+                        rtf: svRes.rtf,
+                        chunkCount: 1,
+                        tokenCount: displaySv.count,
+                        modelInfo: meta,
+                        featureTimeMs: svRes.featureTimeMs,
+                        encoderTimeMs: 0,
+                        decoderTimeMs: 0,
+                        firstTokenLatencyMs: svRes.inferenceTimeMs,
+                        avgLogProb: -0.25,
+                        noSpeechProb: svRes.isSpeechEvent ? 0.05 : 0.85
+                    )
+                    let emitReason = isDualWithCohere ? "\(reason) • SV" : reason
+                    emitFinalizedSubtitle(
+                        itemId: itemId,
+                        display: displaySv,
+                        asrRes: pseudoRes,
+                        reason: emitReason,
+                        readyNs: readyNs,
+                        queueWaitMs: queueWaitMs,
+                        configured: configured,
+                        stickyEnabled: stickyEnabled,
+                        autoTranslate: autoTranslate,
+                        targetLang: targetLang,
+                        convertZhTw: convertZhTw,
+                        backend: backend,
+                        apiEndpoint: apiEndpoint,
+                        apiKey: apiKey,
+                        apiModel: apiModel,
+                        threads: threads,
+                        qwenVariant: qwenVariant,
+                        qwenUseMetal: qwenUseMetal,
+                        captureMode: captureMode
+                    )
+                    if isDualWithCohere, let coEngine = hub.loadedEngine {
+                        scheduleDualModelRefine(
+                            itemId: itemId,
+                            engine: coEngine,
+                            samples: samples,
+                            draftText: displaySv,
+                            draftIsSpeech: svRes.isSpeechEvent,
+                            configured: configured,
+                            effective: effective,
+                            transcriptMode: transcriptMode,
+                            sanitizer: sanitizer,
+                            convertPartialTw: convertPartialTw,
+                            segConf: segConf,
+                            segSnr: segSnr,
+                            readyNs: readyNs,
+                            autoTranslate: autoTranslate,
+                            targetLang: targetLang,
+                            convertZhTw: convertZhTw,
+                            backend: backend,
+                            apiEndpoint: apiEndpoint,
+                            apiKey: apiKey,
+                            apiModel: apiModel,
+                            threads: threads,
+                            qwenVariant: qwenVariant,
+                            qwenUseMetal: qwenUseMetal,
+                            captureMode: captureMode
+                        )
+                    }
+                    return
+                }
+            }
+        }
+
+        // Precision / Cohere-only path
+        guard let engine = hub.loadedEngine else { return }
         var lastPartialNs: UInt64 = 0
         guard let asrRes = try? engine.transcribe(
             audioSamples: samples,
@@ -551,6 +795,50 @@ public final class IOSLiveController {
             return
         }
 
+        emitFinalizedSubtitle(
+            itemId: UUID().uuidString,
+            display: display,
+            asrRes: asrRes,
+            reason: reason,
+            readyNs: readyNs,
+            queueWaitMs: queueWaitMs,
+            configured: configured,
+            stickyEnabled: stickyEnabled,
+            autoTranslate: autoTranslate,
+            targetLang: targetLang,
+            convertZhTw: convertZhTw,
+            backend: backend,
+            apiEndpoint: apiEndpoint,
+            apiKey: apiKey,
+            apiModel: apiModel,
+            threads: threads,
+            qwenVariant: qwenVariant,
+            qwenUseMetal: qwenUseMetal,
+            captureMode: captureMode
+        )
+    }
+
+    private func emitFinalizedSubtitle(
+        itemId: String,
+        display: String,
+        asrRes: TranscriptionResult,
+        reason: String,
+        readyNs: UInt64,
+        queueWaitMs: Int64,
+        configured: CohereLanguage,
+        stickyEnabled: Bool,
+        autoTranslate: Bool,
+        targetLang: TargetLanguage,
+        convertZhTw: Bool,
+        backend: IOSTranslatorBackend,
+        apiEndpoint: String,
+        apiKey: String,
+        apiModel: String,
+        threads: Int,
+        qwenVariant: IOSQwenModelVariant,
+        qwenUseMetal: Bool,
+        captureMode: InputMode
+    ) {
         Task { @MainActor [weak self] in
             guard let self, self.hub.liveState.isRunning else { return }
             self.hub.liveState.interimOriginal = display
@@ -567,38 +855,36 @@ public final class IOSLiveController {
             if autoTranslate {
                 let txStart = DispatchTime.now().uptimeNanoseconds
                 do {
-                    let out = try await self.hub.translationRouter.translate(
-                        IOSTranslationRouter.RouteRequest(
-                            text: display,
-                            sourceLanguage: configured,
-                            targetLanguage: targetLang,
-                            backend: backend,
-                            convertChineseToTraditional: convertZhTw,
-                            apiEndpoint: apiEndpoint,
-                            apiKey: apiKey,
-                            apiModel: apiModel,
-                            isInterim: false,
-                            numThreads: threads,
-                            qwenVariant: qwenVariant,
-                            qwenUseMetal: qwenUseMetal,
-                            onPartialTranslation: { [weak self] partialTx in
-                                Task { @MainActor [weak self] in
-                                    guard let self, self.hub.liveState.isRunning else { return }
-                                    self.hub.liveState.interimTranslated = partialTx
-                                    let prevForPartial = Array(self.hub.liveState.recentLines.prefix(2).map { $0.translatedText.isEmpty ? $0.originalText : $0.translatedText })
-                                    self.hub.pipManager.updateSubtitle(
-                                        original: display,
-                                        translated: partialTx,
-                                        status: "\(captureMode.shortLabelZh) • 生成中...",
-                                        showOriginal: self.hub.prefs.pipShowOriginal,
-                                        fontSize: self.hub.prefs.pipFontSize,
-                                        aspectPreset: self.hub.prefs.pipAspectPreset,
-                                        previousLines: prevForPartial,
-                                        historyLineCount: self.hub.prefs.overlayHistoryLines
-                                    )
-                                }
+                    let out = try await self.translateWithClauseCache(
+                        text: display,
+                        configured: configured,
+                        targetLang: targetLang,
+                        backend: backend,
+                        convertZhTw: convertZhTw,
+                        apiEndpoint: apiEndpoint,
+                        apiKey: apiKey,
+                        apiModel: apiModel,
+                        isInterim: false,
+                        numThreads: threads,
+                        qwenVariant: qwenVariant,
+                        qwenUseMetal: qwenUseMetal,
+                        onPartialTranslation: { [weak self] partialTx in
+                            Task { @MainActor [weak self] in
+                                guard let self, self.hub.liveState.isRunning else { return }
+                                self.hub.liveState.interimTranslated = partialTx
+                                let prevForPartial = Array(self.hub.liveState.recentLines.prefix(2).map { $0.translatedText.isEmpty ? $0.originalText : $0.translatedText })
+                                self.hub.pipManager.updateSubtitle(
+                                    original: display,
+                                    translated: partialTx,
+                                    status: "\(captureMode.shortLabelZh) • 生成中...",
+                                    showOriginal: self.hub.prefs.pipShowOriginal,
+                                    fontSize: self.hub.prefs.pipFontSize,
+                                    aspectPreset: self.hub.prefs.pipAspectPreset,
+                                    previousLines: prevForPartial,
+                                    historyLineCount: self.hub.prefs.overlayHistoryLines
+                                )
                             }
-                        )
+                        }
                     )
                     translateMs = max(Int64(1), Int64((DispatchTime.now().uptimeNanoseconds - txStart) / 1_000_000))
                     translated = out.translatedText
@@ -627,6 +913,7 @@ public final class IOSLiveController {
             let sourceLabel = captureMode == .systemAudio ? "跨 App 螢幕廣播（\(reason)）" : "麥克風即時字幕（\(reason)）"
 
             let line = LiveSubtitleLine(
+                id: itemId,
                 originalText: display,
                 translatedText: translated,
                 latencyMs: totalMs,
@@ -675,6 +962,7 @@ public final class IOSLiveController {
                 tokenCount: asrRes.tokenCount
             )
             let item = IOSHistoryItem(
+                id: itemId,
                 sourceLangCode: detectedCode,
                 targetLangCode: targetLang.code,
                 transcriptText: display,
@@ -691,6 +979,136 @@ public final class IOSLiveController {
                 totalLatencyMs: totalMs
             )
             self.hub.appendHistoryAndRecordStats(item, measurement: measurement)
+        }
+    }
+
+    private func scheduleDualModelRefine(
+        itemId: String,
+        engine: CohereTranscribeEngine,
+        samples: [Float],
+        draftText: String,
+        draftIsSpeech: Bool,
+        configured: CohereLanguage,
+        effective: CohereLanguage,
+        transcriptMode: TranscriptMode,
+        sanitizer: Bool,
+        convertPartialTw: Bool,
+        segConf: Float,
+        segSnr: Float,
+        readyNs: UInt64,
+        autoTranslate: Bool,
+        targetLang: TargetLanguage,
+        convertZhTw: Bool,
+        backend: IOSTranslatorBackend,
+        apiEndpoint: String,
+        apiKey: String,
+        apiModel: String,
+        threads: Int,
+        qwenVariant: IOSQwenModelVariant,
+        qwenUseMetal: Bool,
+        captureMode: InputMode
+    ) {
+        refineQueue.async { [weak self] in
+            guard let self else { return }
+            self.stateLock.lock()
+            let stopped = self.stopFlag
+            self.stateLock.unlock()
+            guard !stopped else { return }
+
+            guard let coRes = try? engine.transcribe(
+                audioSamples: samples,
+                language: effective,
+                mode: transcriptMode,
+                isCancelled: { [weak self] in
+                    guard let self else { return true }
+                    self.stateLock.lock()
+                    let c = self.stopFlag
+                    self.stateLock.unlock()
+                    return c
+                },
+                enableRepetitionGuard: true
+            ) else { return }
+
+            let rawRefined = sanitizer ? TranscriptSanitizer.clean(coRes.text) : coRes.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let localizedRefined = (convertPartialTw && ScriptLanguageResolver.isPureChineseCandidate(rawRefined, sourceHint: configured))
+                ? OpenCcBundleLoader.shared.toTraditional(rawRefined)
+                : rawRefined
+            self.stateLock.lock()
+            let locked = self.stickyTracker.lockedLanguage
+            self.stateLock.unlock()
+            let filteredRefined = TranscriptSanitizer.filterLiveTranscript(
+                localizedRefined,
+                avgLogProb: coRes.avgLogProb,
+                noSpeechProb: coRes.noSpeechProb,
+                speechConfidence: segConf,
+                snrDb: segSnr,
+                expectedSource: configured,
+                lockedLanguage: locked
+            )
+            let outcome = DualModelReconciler.reconcile(
+                draftText: draftText,
+                draftIsSpeech: draftIsSpeech,
+                cohereText: filteredRefined,
+                cohereAvgLogProb: coRes.avgLogProb,
+                cohereNoSpeechProb: coRes.noSpeechProb
+            )
+            guard outcome.shouldUpdateDisplay, !outcome.finalText.isEmpty else { return }
+
+            Task { @MainActor [weak self] in
+                guard let self, self.hub.liveState.isRunning else { return }
+                var refinedTx: String?
+                var refinedLabel: String?
+                if outcome.shouldRetranslate && autoTranslate {
+                    if let txOut = try? await self.translateWithClauseCache(
+                        text: outcome.finalText,
+                        configured: configured,
+                        targetLang: targetLang,
+                        backend: backend,
+                        convertZhTw: convertZhTw,
+                        apiEndpoint: apiEndpoint,
+                        apiKey: apiKey,
+                        apiModel: apiModel,
+                        isInterim: false,
+                        numThreads: threads,
+                        qwenVariant: qwenVariant,
+                        qwenUseMetal: qwenUseMetal
+                    ), !txOut.translatedText.isEmpty {
+                        refinedTx = txOut.translatedText
+                        refinedLabel = "\(txOut.usedBackendLabel) • \(outcome.sourceBadge)"
+                    }
+                }
+                let refinedMs = max(Int64(1), Int64((DispatchTime.now().uptimeNanoseconds - readyNs) / 1_000_000))
+                self.hub.updateLiveLine(
+                    id: itemId,
+                    originalText: outcome.finalText,
+                    translatedText: refinedTx,
+                    latencyMs: refinedMs,
+                    rtf: coRes.rtf,
+                    reason: outcome.sourceBadge
+                )
+                self.hub.updateHistoryItem(
+                    id: itemId,
+                    transcriptText: outcome.finalText,
+                    translatedText: refinedTx,
+                    inferenceTimeMs: coRes.inferenceTimeMs,
+                    rtf: coRes.rtf,
+                    backendLabel: refinedLabel,
+                    totalLatencyMs: refinedMs
+                )
+                if self.hub.liveState.recentLines.first?.id == itemId {
+                    let prevLines = Array(self.hub.liveState.recentLines.dropFirst().prefix(2).map { $0.translatedText.isEmpty ? $0.originalText : $0.translatedText })
+                    self.hub.pipManager.updateSubtitle(
+                        original: outcome.finalText,
+                        translated: refinedTx ?? self.hub.liveState.latestTranslated,
+                        status: "\(captureMode.shortLabelZh) • \(outcome.sourceBadge)",
+                        showOriginal: self.hub.prefs.pipShowOriginal,
+                        fontSize: self.hub.prefs.pipFontSize,
+                        aspectPreset: self.hub.prefs.pipAspectPreset,
+                        previousLines: prevLines,
+                        historyLineCount: self.hub.prefs.overlayHistoryLines
+                    )
+                }
+            }
         }
     }
 }

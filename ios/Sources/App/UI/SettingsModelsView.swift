@@ -29,7 +29,10 @@ struct SettingsModelsView: View {
     private let accent = Color(red: 56/255, green: 189/255, blue: 248/255)
 
     private var step1Done: Bool {
-        hub.loadedEngine != nil || IOSModelVariant.allCases.contains { $0.isDownloaded(customPath: prefs.customModelPath) }
+        hub.loadedEngine != nil
+            || hub.senseVoiceEngine != nil
+            || IOSSenseVoicePack.isDownloaded()
+            || IOSModelVariant.allCases.contains { $0.isDownloaded(customPath: prefs.customModelPath) }
     }
 
     private var step2Done: Bool {
@@ -113,6 +116,8 @@ struct SettingsModelsView: View {
 
     @ViewBuilder
     private var step1CohereSections: some View {
+        IOSSenseVoiceSection(hub: hub, prefs: prefs, accent: accent)
+
         Section(iosPickText(lang, zhTW: "步驟 1：Cohere Transcribe 2.0 語音模型", en: "Step 1: Cohere Transcribe 2.0 Speech Model", ja: "ステップ 1：Cohere 音声モデル", ko: "단계 1: Cohere 음성 모델", zhCN: "步骤 1：Cohere 语音模型")) {
             let ramGB = IOSModelVariant.physicalMemoryGB
             HStack {
@@ -432,6 +437,95 @@ struct SettingsModelsView: View {
     }
 }
 
+private struct IOSSenseVoiceSection: View {
+    @ObservedObject var hub: IOSEngineHub
+    @ObservedObject var prefs: IOSPreferences
+    let accent: Color
+
+    private var lang: IOSResolvedLanguage { prefs.resolvedUiLanguage }
+
+    var body: some View {
+        Section(iosPickText(lang, zhTW: "辨識架構模式（v3.4 雙模型）", en: "ASR Execution Mode (v3.4 Dual-Model)", ja: "認識モード（v3.4 デュアル）", ko: "인식 모드 (v3.4 듀얼)", zhCN: "识别架构模式（v3.4 双模型）")) {
+            Picker("Mode", selection: $prefs.asrExecutionMode) {
+                ForEach(IOSAsrExecutionMode.allCases) { mode in
+                    Text(mode.shortLabel(in: lang)).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            Text(iosPickText(
+                lang,
+                zhTW: "雙模型由 SenseVoice-Small (~228 MB) 快速出句並以 LocalAgreement-2 穩定草稿，背景再由 Cohere 2.0 原地精修不重複跳格。",
+                en: "Dual-Model emits fast drafts with SenseVoice-Small (~228 MB) + LocalAgreement-2, then refines in-place with Cohere 2.0.",
+                ja: "デュアルは SenseVoice-Small (~228 MB) で高速出力し、Cohere 2.0 が裏で同じ行を精密修正します。",
+                ko: "듀얼 모드는 SenseVoice-Small (~228 MB)로 빠르게 출력하고 Cohere 2.0이 백그라운드에서 보정합니다.",
+                zhCN: "双模型由 SenseVoice-Small (~228 MB) 快速出句并用 LocalAgreement-2 稳定草稿，后台再由 Cohere 2.0 原地精修。"
+            ))
+            .font(.caption2)
+            .foregroundColor(.secondary)
+
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("SenseVoice-Small INT8 (~228 MB)")
+                        .font(.caption.weight(.semibold))
+                    Text("zh / en / ja / ko / yue • CPU 高速草稿")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                }
+                Spacer()
+                let badgeText: String = hub.senseVoiceEngine != nil ? "已載入" : (hub.isSenseVoiceDownloaded ? "已下載" : "未下載")
+                let badgeColor: Color = hub.senseVoiceEngine != nil ? .green : (hub.isSenseVoiceDownloaded ? accent : .secondary)
+                Text(badgeText)
+                    .font(.caption2.bold())
+                    .foregroundColor(badgeColor)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(badgeColor.opacity(0.16))
+                    .cornerRadius(6)
+            }
+
+            if hub.isSenseVoiceDownloading {
+                VStack(alignment: .leading, spacing: 4) {
+                    ProgressView(value: hub.senseVoiceDownloadProgress).tint(accent)
+                    HStack {
+                        Text("\(Int(hub.senseVoiceDownloadProgress * 100))%").font(.caption2).foregroundColor(.secondary)
+                        Spacer()
+                        Button("取消下載", role: .destructive) { hub.cancelSenseVoiceDownload() }
+                            .font(.caption2.bold())
+                    }
+                }
+            } else if !hub.isSenseVoiceDownloaded {
+                Button("下載 SenseVoice-Small (228 MB)") { hub.downloadSenseVoice() }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+            } else if hub.senseVoiceEngine != nil {
+                HStack(spacing: 8) {
+                    Button("卸載釋放 RAM") { hub.unloadSenseVoice() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    Button("刪除", role: .destructive) { hub.deleteSenseVoice() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                }
+            } else {
+                HStack(spacing: 8) {
+                    Button(hub.isSenseVoiceLoading ? "載入中…" : "載入") { hub.loadSenseVoice() }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(hub.isSenseVoiceLoading)
+                    Button("刪除", role: .destructive) { hub.deleteSenseVoice() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                }
+            }
+
+            if let err = hub.senseVoiceError, !err.isEmpty {
+                Text(err).font(.caption2).foregroundColor(.red)
+            }
+        }
+    }
+}
+
 private struct IOSBenchmarkSection: View {
     @ObservedObject var hub: IOSEngineHub
     let accent: Color
@@ -439,12 +533,20 @@ private struct IOSBenchmarkSection: View {
 
     var body: some View {
         Section {
-            DisclosureGroup("本機翻譯效能實測（Benchmark）與推薦", isExpanded: $showBenchmark) {
+            DisclosureGroup("端到端效能實測（音檔 + VAD + ASR + 無快取翻譯）", isExpanded: $showBenchmark) {
+                Picker("測試音檔", selection: $hub.benchAudioPreset) {
+                    Text("自動").tag("auto")
+                    Text("英文").tag("en")
+                    Text("日文").tag("ja")
+                    Text("中文").tag("zh")
+                }
+                .pickerStyle(.segmented)
+
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("實測比較 MarianMT、Qwen3.5 與 Google 直譯")
+                        Text("繞過快取實測解碼、VAD、辨識與翻譯總延遲")
                             .font(.caption)
-                        Text("測試後自動卸載暫存載入的 Qwen3.5 模型")
+                        Text("測試後自動卸載暫存載入的模型")
                             .font(.caption2)
                             .foregroundColor(.secondary)
                     }
@@ -459,68 +561,116 @@ private struct IOSBenchmarkSection: View {
                 }
 
                 if let report = hub.benchmarkReport {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(report.recommendationReason)
-                            .font(.caption.weight(.semibold))
-                            .foregroundColor(.green)
-                        if report.recommendedBackend != nil {
-                            Button("套用推薦引擎") {
-                                hub.applyBenchmarkRecommendation()
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                        }
-                    }
-                    .padding(.vertical, 2)
-
-                    ForEach(report.entries) { entry in
-                        let badge: (String, Color) = {
-                            switch entry.status {
-                            case .measured:
-                                if entry.avgLatencyMs < 150 { return ("極速", .green) }
-                                if entry.avgLatencyMs < 450 { return ("流暢", accent) }
-                                if entry.avgLatencyMs < 900 { return ("中等", .orange) }
-                                return ("偏慢", .red)
-                            case .notInstalled:
-                                return ("未安裝", .secondary)
-                            case .failed:
-                                return ("失敗", .red)
-                            }
-                        }()
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 8) {
-                                Text(entry.engineName)
-                                    .font(.caption.weight(.semibold))
-                                    .lineLimit(2)
-                                Spacer()
-                                Text(badge.0)
-                                    .font(.caption2.bold())
-                                    .foregroundColor(badge.1)
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 2)
-                                    .background(badge.1.opacity(0.18))
-                                    .cornerRadius(6)
-                            }
-                            if entry.status == .measured {
-                                Text("\(entry.avgLatencyMs) ms • \(String(format: "%.1f", entry.charsPerSec)) c/s")
-                                    .font(.caption2)
-                                    .foregroundColor(.secondary)
-                            }
-                            if !entry.sampleTranslation.isEmpty {
-                                Text("↳ \(entry.sampleTranslation)")
-                                    .font(.caption2)
-                                    .foregroundColor(.secondary)
-                            } else if !entry.note.isEmpty {
-                                Text(entry.note)
-                                    .font(.caption2)
-                                    .foregroundColor(.secondary)
-                            }
-                        }
-                        .padding(.vertical, 2)
-                    }
+                    IOSBenchmarkReportBody(report: report, hub: hub, accent: accent)
                 }
             }
         }
+    }
+}
+
+private struct IOSBenchmarkReportBody: View {
+    let report: IOSBenchmarkReport
+    @ObservedObject var hub: IOSEngineHub
+    let accent: Color
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("無快取實測 #\(report.runNumber) • \(report.audioLabel) • 解碼+VAD \(report.decodeAndVadMs)ms")
+                .font(.caption2.weight(.semibold))
+                .foregroundColor(.green)
+            Text(report.recommendationReason)
+                .font(.caption.weight(.semibold))
+                .foregroundColor(.green)
+            if report.recommendedBackend != nil {
+                Button("套用推薦引擎") {
+                    hub.applyBenchmarkRecommendation()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        }
+        .padding(.vertical, 2)
+
+        if !report.asrResults.isEmpty {
+            Text("階段 1：語音辨識（ASR）實測")
+                .font(.caption2.weight(.bold))
+                .foregroundColor(accent)
+            ForEach(report.asrResults) { asr in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(asr.engineName).font(.caption.weight(.semibold))
+                    if asr.status == .measured {
+                        Text("ASR \(asr.asrMs) ms • TTFT \(asr.ttftMs) ms • RTF \(String(format: "%.3f", asr.rtf))")
+                            .font(.caption2)
+                            .foregroundColor(accent)
+                    } else if !asr.note.isEmpty {
+                        Text(asr.note).font(.caption2).foregroundColor(.secondary)
+                    }
+                    if !asr.transcript.isEmpty {
+                        Text("↳ \(asr.transcript)").font(.caption2).foregroundColor(.secondary)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+            Text("階段 2：翻譯引擎（無快取）與 E2E 總延遲")
+                .font(.caption2.weight(.bold))
+                .foregroundColor(accent)
+        }
+
+        ForEach(report.entries) { entry in
+            IOSBenchmarkEntryRow(entry: entry, accent: accent)
+        }
+    }
+}
+
+private struct IOSBenchmarkEntryRow: View {
+    let entry: IOSBenchmarkEntry
+    let accent: Color
+
+    var body: some View {
+        let badge: (String, Color) = {
+            switch entry.status {
+            case .measured:
+                if entry.avgLatencyMs < 150 { return ("極速", .green) }
+                if entry.avgLatencyMs < 450 { return ("流暢", accent) }
+                if entry.avgLatencyMs < 900 { return ("中等", .orange) }
+                return ("偏慢", .red)
+            case .notInstalled:
+                return ("未安裝", .secondary)
+            case .failed:
+                return ("失敗", .red)
+            }
+        }()
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 8) {
+                Text(entry.engineName)
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(2)
+                Spacer()
+                Text(badge.0)
+                    .font(.caption2.bold())
+                    .foregroundColor(badge.1)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(badge.1.opacity(0.18))
+                    .cornerRadius(6)
+            }
+            if entry.status == .measured {
+                let e2eText = entry.e2eLatencyMs > 0 ? " • E2E \(entry.e2eLatencyMs) ms" : ""
+                Text("MT \(entry.avgLatencyMs) ms\(e2eText) • \(String(format: "%.1f", entry.charsPerSec)) c/s")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+            if !entry.sampleTranslation.isEmpty {
+                Text("↳ \(entry.sampleTranslation)")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            } else if !entry.note.isEmpty {
+                Text(entry.note)
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+        }
+        .padding(.vertical, 2)
     }
 }
 

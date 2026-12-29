@@ -90,6 +90,17 @@ enum class Ct2ModelPack(
         totalApproxBytes = 80_132_256L,
         files = ct2OpusFiles("KaanGoker/getsubtitles-translation", "opus-mt-ja-en/", 77_339_435L, 1_208_862L, 781_853L, 801_883L)
     ),
+    OPUS_JA_ZH(
+        id = "opus-mt-ja-zh",
+        displayNameZh = "OPUS-MT 日 → 中 (INT8 • 單跳直譯推薦)",
+        subtitleZh = "約 79 MB • 日文直接翻中文（免經英文中轉，延遲減半）",
+        shortBadgeZh = "CT2 日→中",
+        isMultilingual = false,
+        srcLangCode = "ja",
+        tgtLangCode = "zh",
+        totalApproxBytes = 83_619_974L,
+        files = ct2OpusFiles("guxiangzhuier/opus-mt-ja-zh-ct2-int8", "", 79_568_155L, 1_427_317L, 1_312_134L, 1_312_134L)
+    ),
     OPUS_TC_BIG_EN_JA(
         id = "opus-mt-tc-big-en-ja",
         displayNameZh = "OPUS-MT-tc-big 英 → 日 (INT8 • 高品質)",
@@ -265,6 +276,7 @@ enum class Ct2ModelPack(
                 OPUS_EN_ZH,
                 OPUS_ZH_EN,
                 OPUS_JA_EN,
+                OPUS_JA_ZH,
                 OPUS_TC_BIG_EN_JA,
                 OPUS_TC_BIG_ZH_JA,
                 OPUS_TC_BIG_KO_EN,
@@ -735,7 +747,8 @@ class DesktopCTranslate2Translator(
         convertChineseToTraditional: Boolean = true,
         isInterim: Boolean = false,
         lowLatencyMode: Boolean = false,
-        numThreads: Int = DesktopPlatform.cpuCores.coerceIn(4, 8)
+        numThreads: Int = DesktopPlatform.cpuCores.coerceIn(4, 8),
+        bypassCache: Boolean = false
     ): TranslationOutput = withContext(Dispatchers.IO) {
         val clean = text.trim()
         if (clean.isEmpty()) {
@@ -806,8 +819,10 @@ class DesktopCTranslate2Translator(
 
         val forceTwFlag = targetLanguage == TargetLanguage.ZH_TW || convertChineseToTraditional
         val cacheKey = "${detection.baseCode}|${targetLanguage.code}|$forceTwFlag|$preferredMode|$clean"
-        synchronized(cacheLock) {
-            lruCache[cacheKey]?.let { return@withContext it }
+        if (!bypassCache) {
+            synchronized(cacheLock) {
+                lruCache[cacheKey]?.let { return@withContext it }
+            }
         }
 
         val (translated, label) = when (plan) {
@@ -892,7 +907,7 @@ class DesktopCTranslate2Translator(
             usedBackendLabel = label,
             detectedConfidence = detection.confidence
         )
-        if (!isInterim && output.translatedText.isNotBlank()) {
+        if (!isInterim && !bypassCache && output.translatedText.isNotBlank()) {
             synchronized(cacheLock) {
                 lruCache[cacheKey] = output
             }

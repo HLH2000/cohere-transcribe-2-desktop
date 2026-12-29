@@ -1007,7 +1007,8 @@ class DesktopLocalOnnxTranslator(
         sourceLanguage: CohereLanguage,
         targetLanguage: TargetLanguage,
         convertChineseToTraditional: Boolean = true,
-        isInterim: Boolean = false
+        isInterim: Boolean = false,
+        bypassCache: Boolean = false
     ): TranslationOutput = withContext(Dispatchers.Default) {
         val current = engine
             ?: throw IllegalStateException("尚未載入內建本機翻譯模型，請至「模型與設定 → 本機離線翻譯模型」下載並載入")
@@ -1019,8 +1020,10 @@ class DesktopLocalOnnxTranslator(
         val activeId = _snapshot.value.activeVariant?.id.orEmpty()
         val forceTwFlag = targetLanguage == TargetLanguage.ZH_TW || convertChineseToTraditional
         val cacheKey = "$activeId|${sourceLanguage.code}|${targetLanguage.code}|$forceTwFlag|$clean"
-        synchronized(cacheLock) {
-            lruCache[cacheKey]?.let { return@withContext it }
+        if (!bypassCache) {
+            synchronized(cacheLock) {
+                lruCache[cacheKey]?.let { return@withContext it }
+            }
         }
 
         val out = current.translate(
@@ -1030,7 +1033,7 @@ class DesktopLocalOnnxTranslator(
             convertChineseToTraditional = convertChineseToTraditional,
             isInterim = isInterim
         )
-        if (!isInterim && out.translatedText.isNotBlank()) {
+        if (!isInterim && !bypassCache && out.translatedText.isNotBlank()) {
             synchronized(cacheLock) {
                 lruCache[cacheKey] = out
             }

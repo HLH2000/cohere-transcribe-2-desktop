@@ -528,6 +528,7 @@ public extension IOSMarianModelPack {
         case .enMul: return iosPickText(lang, zhTW: "英文 → 多語言（13 語擴充）", en: "English → Multilingual (13 Languages)", ja: "英語 → 多言語（13言語拡張）", ko: "영어 → 다국어 (13개 언어)", zhCN: "英文 → 多语言（13 语扩展）")
         case .jaEn: return iosPickText(lang, zhTW: "日文 → 英文（日語專精）", en: "Japanese → English (Specialized)", ja: "日本語 → 英語（高精度）", ko: "일본어 → 영어 (특화)", zhCN: "日文 → 英文（日语专精）")
         case .koEn: return iosPickText(lang, zhTW: "韓文 → 英文（韓語專精）", en: "Korean → English (Specialized)", ja: "韓国語 → 英語（高精度）", ko: "한국어 → 영어 (특화)", zhCN: "韩文 → 英文（韩语专精）")
+        case .zhJa: return iosPickText(lang, zhTW: "中文 → 日文（單跳直譯）", en: "Chinese → Japanese (Direct)", ja: "中国語 → 日本語（直訳）", ko: "중국어 → 일본어 (직역)", zhCN: "中文 → 日文（单跳直译）")
         }
     }
 
@@ -539,6 +540,7 @@ public extension IOSMarianModelPack {
         case .enMul: return iosPickText(lang, zhTW: "約 112 MB • 英翻日／法／德／西／義／越／阿等 13 語", en: "~112 MB • EN to 13 targets incl. JA/FR/DE/ES/VI/AR", ja: "約 112 MB • 英→日/仏/独/西/伊/越等13言語", ko: "약 112 MB • 영→일/불/독/서/이/베 등 13개 언어", zhCN: "约 112 MB • 英翻日／法／德／西／意／越／阿等 13 语")
         case .jaEn: return iosPickText(lang, zhTW: "約 110 MB • 日語高精度專包，串接英→中日翻中", en: "~110 MB • High-accuracy JA → EN pack", ja: "約 110 MB • 日本語高精度専用パック", ko: "약 110 MB • 일본어 고정밀 전용 팩", zhCN: "约 110 MB • 日语高精度专包，串联英→中日翻中")
         case .koEn: return iosPickText(lang, zhTW: "約 114 MB • 韓語高精度專包，串接英→中韓翻中", en: "~114 MB • High-accuracy KO → EN pack", ja: "約 114 MB • 韓国語高精度専用パック", ko: "약 114 MB • 한국어 고정밀 전용 팩", zhCN: "约 114 MB • 韩语高精度专包，串联英→中韩翻中")
+        case .zhJa: return iosPickText(lang, zhTW: "約 267 MB • tc-big 單跳直譯中→日，省去英文樞紐", en: "~267 MB • Direct ZH → JA tc-big model (no pivot)", ja: "約 267 MB • 英語中継なしの中→日ダイレクト翻訳", ko: "약 267 MB • 영어 피벗 없는 중→일 직역", zhCN: "约 267 MB • tc-big 单跳直译中→日，省去英文枢纽")
         }
     }
 
@@ -550,6 +552,7 @@ public extension IOSMarianModelPack {
         case .enMul: return iosPickText(lang, zhTW: "MarianMT 英→多語", en: "MarianMT EN→MUL", ja: "MarianMT 英→多", ko: "MarianMT 영→다", zhCN: "MarianMT 英→多语")
         case .jaEn: return iosPickText(lang, zhTW: "MarianMT 日→英", en: "MarianMT JA→EN", ja: "MarianMT 日→英", ko: "MarianMT 일→영", zhCN: "MarianMT 日→英")
         case .koEn: return iosPickText(lang, zhTW: "MarianMT 韓→英", en: "MarianMT KO→EN", ja: "MarianMT 韓→英", ko: "MarianMT 한→영", zhCN: "MarianMT 韩→英")
+        case .zhJa: return iosPickText(lang, zhTW: "MarianMT 中→日", en: "MarianMT ZH→JA", ja: "MarianMT 中→日", ko: "MarianMT 중→일", zhCN: "MarianMT 中→日")
         }
     }
 }

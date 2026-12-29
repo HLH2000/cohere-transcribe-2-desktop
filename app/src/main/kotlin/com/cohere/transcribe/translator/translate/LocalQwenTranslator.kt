@@ -508,7 +508,8 @@ class LocalQwenTranslator(private val context: Context) : Closeable {
         isInterim: Boolean = false,
         detectedSourceOverride: String? = null,
         detectedConfidenceOverride: Float? = null,
-        onPartialTranslation: ((String) -> Unit)? = null
+        onPartialTranslation: ((String) -> Unit)? = null,
+        bypassCache: Boolean = false
     ): TranslationOutput = withContext(Dispatchers.Default) {
         val current = session
             ?: throw IllegalStateException("尚未載入本機 LLM 模型，請至「設定 → 本機離線 LLM 翻譯模型」下載並載入")
@@ -530,10 +531,12 @@ class LocalQwenTranslator(private val context: Context) : Closeable {
 
         val activeId = _snapshot.value.activeVariant?.id.orEmpty()
         val cacheKey = "$activeId|${sourceHint.code}|$resolvedDetectedCode|${targetLanguage.code}|$clean"
-        synchronized(cacheLock) {
-            lruCache[cacheKey]?.let {
-                onPartialTranslation?.invoke(it.translatedText)
-                return@withContext it
+        if (!bypassCache) {
+            synchronized(cacheLock) {
+                lruCache[cacheKey]?.let {
+                    onPartialTranslation?.invoke(it.translatedText)
+                    return@withContext it
+                }
             }
         }
 
@@ -631,7 +634,7 @@ class LocalQwenTranslator(private val context: Context) : Closeable {
             usedBackendLabel = current.label,
             detectedConfidence = resolvedConfidence
         )
-        if (!isInterim) {
+        if (!isInterim && !bypassCache) {
             synchronized(cacheLock) {
                 lruCache[cacheKey] = output
             }

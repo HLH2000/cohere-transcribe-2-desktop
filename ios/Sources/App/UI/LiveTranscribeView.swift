@@ -34,7 +34,7 @@ struct LiveTranscribeView: View {
                     warningBanner(banner)
                 }
 
-                if !prefs.onboardingDismissed || hub.loadedEngine == nil || needsMarianPack {
+                if !prefs.onboardingDismissed || (hub.loadedEngine == nil && hub.senseVoiceEngine == nil) || needsMarianPack {
                     quickStartCard
                 }
 
@@ -167,7 +167,7 @@ struct LiveTranscribeView: View {
             }
             if hub.isModelLoading {
                 ProgressView()
-            } else if hub.loadedEngine == nil {
+            } else if hub.loadedEngine == nil && hub.senseVoiceEngine == nil {
                 Button(prefs.selectedModelVariant.isDownloaded(customPath: prefs.customModelPath) ? strings.load : strings.download) {
                     if prefs.selectedModelVariant.isDownloaded(customPath: prefs.customModelPath) {
                         hub.loadSelectedModel()

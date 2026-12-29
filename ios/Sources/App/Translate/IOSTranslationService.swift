@@ -145,7 +145,8 @@ public final class IOSGoogleDirectTranslator {
         text: String,
         sourceCodeHint: String,
         targetLanguage: TargetLanguage,
-        isInterim: Bool = false
+        isInterim: Bool = false,
+        bypassCache: Bool = false
     ) async throws -> TranslationOutput {
         let cleanText = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanText.isEmpty else {
@@ -154,7 +155,7 @@ public final class IOSGoogleDirectTranslator {
 
         let initialSl = Self.normalizeSlParam(sourceCodeHint)
         let cacheKey = "\(cleanText)\u{1F}\(initialSl)\u{1F}\(targetLanguage.code)"
-        if let cached = getCache(cacheKey) {
+        if !bypassCache, let cached = getCache(cacheKey) {
             return cached
         }
 
@@ -199,9 +200,11 @@ public final class IOSGoogleDirectTranslator {
             usedBackendLabel: "Google 線上直譯",
             detectedConfidence: detectedSource != "auto" ? 0.95 : 0.70
         )
-        putCache(cacheKey, out)
-        if usedSl != initialSl {
-            putCache("\(cleanText)\u{1F}\(usedSl)\u{1F}\(targetLanguage.code)", out)
+        if !bypassCache {
+            putCache(cacheKey, out)
+            if usedSl != initialSl {
+                putCache("\(cleanText)\u{1F}\(usedSl)\u{1F}\(targetLanguage.code)", out)
+            }
         }
         return out
     }
@@ -437,6 +440,7 @@ public final class IOSTranslationRouter {
         public let numThreads: Int
         public let qwenVariant: IOSQwenModelVariant
         public let qwenUseMetal: Bool
+        public let bypassCache: Bool
         public let onPartialTranslation: (@Sendable (String) -> Void)?
 
         public init(
@@ -452,6 +456,7 @@ public final class IOSTranslationRouter {
             numThreads: Int = 4,
             qwenVariant: IOSQwenModelVariant = .qwen35_08B,
             qwenUseMetal: Bool = true,
+            bypassCache: Bool = false,
             onPartialTranslation: (@Sendable (String) -> Void)? = nil
         ) {
             self.text = text
@@ -466,6 +471,7 @@ public final class IOSTranslationRouter {
             self.numThreads = numThreads
             self.qwenVariant = qwenVariant
             self.qwenUseMetal = qwenUseMetal
+            self.bypassCache = bypassCache
             self.onPartialTranslation = onPartialTranslation
         }
     }
@@ -522,7 +528,8 @@ public final class IOSTranslationRouter {
                     targetLanguage: req.targetLanguage,
                     convertChineseToTraditional: req.convertChineseToTraditional,
                     isInterim: req.isInterim,
-                    numThreads: req.numThreads
+                    numThreads: req.numThreads,
+                    bypassCache: req.bypassCache
                 )
                 return postProcessZhTw(out, req: req)
             } catch is CancellationError {
@@ -558,6 +565,7 @@ public final class IOSTranslationRouter {
                 isInterim: req.isInterim,
                 numThreads: req.numThreads,
                 useMetal: req.qwenUseMetal,
+                bypassCache: req.bypassCache,
                 onPartial: partialHandler
             )
             return postProcessZhTw(out, req: req)
@@ -590,7 +598,8 @@ public final class IOSTranslationRouter {
                        targetLanguage: req.targetLanguage,
                        convertChineseToTraditional: req.convertChineseToTraditional,
                        isInterim: req.isInterim,
-                       numThreads: req.numThreads
+                       numThreads: req.numThreads,
+                       bypassCache: req.bypassCache
                    ) {
                     return postProcessZhTw(
                         TranslationOutput(
@@ -602,7 +611,7 @@ public final class IOSTranslationRouter {
                         req: req
                     )
                 }
-                let fb = try await googleDirect.translate(text: cleanText, sourceCodeHint: slHint, targetLanguage: req.targetLanguage, isInterim: req.isInterim)
+                let fb = try await googleDirect.translate(text: cleanText, sourceCodeHint: slHint, targetLanguage: req.targetLanguage, isInterim: req.isInterim, bypassCache: req.bypassCache)
                 return postProcessZhTw(
                     TranslationOutput(
                         translatedText: fb.translatedText,
@@ -617,7 +626,7 @@ public final class IOSTranslationRouter {
         case .hybridDirect:
             if !googleDirect.isInCooldown() {
                 do {
-                    let out = try await googleDirect.translate(text: cleanText, sourceCodeHint: slHint, targetLanguage: req.targetLanguage, isInterim: req.isInterim)
+                    let out = try await googleDirect.translate(text: cleanText, sourceCodeHint: slHint, targetLanguage: req.targetLanguage, isInterim: req.isInterim, bypassCache: req.bypassCache)
                     return postProcessZhTw(out, req: req)
                 } catch is CancellationError {
                     throw CancellationError()
@@ -629,7 +638,8 @@ public final class IOSTranslationRouter {
                            targetLanguage: req.targetLanguage,
                            convertChineseToTraditional: req.convertChineseToTraditional,
                            isInterim: req.isInterim,
-                           numThreads: req.numThreads
+                           numThreads: req.numThreads,
+                           bypassCache: req.bypassCache
                        ) {
                         return postProcessZhTw(
                             TranslationOutput(
@@ -656,7 +666,8 @@ public final class IOSTranslationRouter {
                        targetLanguage: req.targetLanguage,
                        convertChineseToTraditional: req.convertChineseToTraditional,
                        isInterim: req.isInterim,
-                       numThreads: req.numThreads
+                       numThreads: req.numThreads,
+                       bypassCache: req.bypassCache
                    ) {
                     return postProcessZhTw(
                         TranslationOutput(

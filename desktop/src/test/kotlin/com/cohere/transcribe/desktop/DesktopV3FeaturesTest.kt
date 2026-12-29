@@ -69,8 +69,8 @@ class DesktopV3FeaturesTest {
                 assertTrue(spec.expertNote.isNotBlank())
             }
         }
-        assertEquals(16, Ct2ModelPack.opusQuickPacks.size)
-        assertEquals(6, MarianModelPack.entries.size)
+        assertEquals(17, Ct2ModelPack.opusQuickPacks.size)
+        assertEquals(7, MarianModelPack.entries.size)
     }
 
     @Test

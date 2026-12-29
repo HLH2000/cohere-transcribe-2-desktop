@@ -16,6 +16,7 @@ public enum IOSMarianModelPack: String, CaseIterable, Identifiable, Codable, Sen
     case enMul = "opus-mt-en-mul"
     case jaEn = "opus-mt-ja-en"
     case koEn = "opus-mt-ko-en"
+    case zhJa = "opus-mt-tc-big-zh-ja"
 
     public var id: String { rawValue }
 
@@ -27,6 +28,7 @@ public enum IOSMarianModelPack: String, CaseIterable, Identifiable, Codable, Sen
         case .enMul: return "英文 → 多語言（13 語擴充）"
         case .jaEn: return "日文 → 英文（日語專精）"
         case .koEn: return "韓文 → 英文（韓語專精）"
+        case .zhJa: return "中文 → 日文（單跳直譯）"
         }
     }
 
@@ -38,6 +40,7 @@ public enum IOSMarianModelPack: String, CaseIterable, Identifiable, Codable, Sen
         case .enMul: return "約 112 MB • 支援英翻中／日／法／德／西／義／越／阿等 13 語"
         case .jaEn: return "約 110 MB • 日語高精度專包，串接英→中極速日翻中"
         case .koEn: return "約 114 MB • 韓語高精度專包，串接英→中極速韓翻中"
+        case .zhJa: return "約 267 MB • tc-big 直譯中→日，省去英文樞紐延遲"
         }
     }
 
@@ -49,11 +52,15 @@ public enum IOSMarianModelPack: String, CaseIterable, Identifiable, Codable, Sen
         case .enMul: return "MarianMT 英→多語"
         case .jaEn: return "MarianMT 日→英"
         case .koEn: return "MarianMT 韓→英"
+        case .zhJa: return "MarianMT 中→日"
         }
     }
 
     public var repoId: String {
-        "Xenova/\(rawValue)"
+        if self == .zhJa {
+            return "client-onnx-hub/opus-mt-tc-big-zh-ja"
+        }
+        return "Xenova/\(rawValue)"
     }
 
     public var totalApproxBytes: Int64 {
@@ -62,6 +69,13 @@ public enum IOSMarianModelPack: String, CaseIterable, Identifiable, Codable, Sen
 
     public var files: [IOSMarianFileSpec] {
         let base = "https://huggingface.co/\(repoId)/resolve/main"
+        if self == .zhJa {
+            return [
+                IOSMarianFileSpec(fileName: "encoder_model_quantized.onnx", urlString: "\(base)/onnx/encoder_model_quantized.onnx", approxBytes: 109_777_905),
+                IOSMarianFileSpec(fileName: "decoder_model_merged_quantized.onnx", urlString: "\(base)/onnx/decoder_model_merged_quantized.onnx", approxBytes: 168_365_284),
+                IOSMarianFileSpec(fileName: "tokenizer.json", urlString: "\(base)/tokenizer.json", approxBytes: 1_500_000)
+            ]
+        }
         return [
             IOSMarianFileSpec(fileName: "encoder_model_quantized.onnx", urlString: "\(base)/onnx/encoder_model_quantized.onnx", approxBytes: 52_500_000),
             IOSMarianFileSpec(fileName: "decoder_model_merged_quantized.onnx", urlString: "\(base)/onnx/decoder_model_merged_quantized.onnx", approxBytes: 60_000_000),
@@ -637,7 +651,8 @@ public final class IOSMarianOnnxTranslator: ObservableObject {
         targetLanguage: TargetLanguage,
         convertChineseToTraditional: Bool,
         isInterim: Bool = false,
-        numThreads: Int = 4
+        numThreads: Int = 4,
+        bypassCache: Bool = false
     ) async throws -> TranslationOutput {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else {
@@ -650,7 +665,7 @@ public final class IOSMarianOnnxTranslator: ObservableObject {
 
         let forceTwFlag = targetLanguage == .zhTW || convertChineseToTraditional
         let cacheKey = "\(srcBase)\u{1F}\(targetLanguage.code)\u{1F}\(forceTwFlag)\u{1F}\(clean)"
-        if let cached = getCache(cacheKey) {
+        if !bypassCache, let cached = getCache(cacheKey) {
             return cached
         }
 
@@ -711,7 +726,7 @@ public final class IOSMarianOnnxTranslator: ObservableObject {
             }
         }.value
 
-        if !isInterim && !result.translatedText.isEmpty {
+        if !bypassCache && !isInterim && !result.translatedText.isEmpty {
             putCache(cacheKey, result)
         }
         return result
@@ -861,6 +876,10 @@ public final class IOSMarianOnnxTranslator: ObservableObject {
 
         if tgt == "ko" {
             return .missingPacks(recommended: [], unsupportedReason: "MarianMT 暫無英→韓專包，輸出韓文將自動改用 Apple 離線或線上翻譯")
+        }
+
+        if src == "zh" && tgt == "ja" && installedPacks.contains(.zhJa) {
+            return .direct(pack: .zhJa, prefixTag: nil)
         }
 
         let firstPreferred: IOSMarianModelPack = switch src {

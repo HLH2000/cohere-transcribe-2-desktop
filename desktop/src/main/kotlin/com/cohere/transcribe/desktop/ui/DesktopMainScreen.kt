@@ -221,6 +221,10 @@ fun DesktopMainScreen(
     val clearLiveSignal by hub.clearLiveSignal.collectAsState()
     val benchmarkReport by hub.benchmarkReport.collectAsState()
     val isBenchmarkRunning by hub.isBenchmarkRunning.collectAsState()
+    val senseVoiceState by hub.senseVoiceState.collectAsState()
+    var asrExecutionMode by remember { mutableStateOf(hub.prefs.asrExecutionMode) }
+    var benchAudioPreset by remember { mutableStateOf("auto") }
+    var benchCustomAudioFile by remember { mutableStateOf<File?>(null) }
     val history by hub.history.collectAsState()
     val sysStats by hub.systemAudioStats.collectAsState()
     val micStats by hub.micStats.collectAsState()
@@ -1094,12 +1098,46 @@ fun DesktopMainScreen(
                     },
                     benchmarkReport = benchmarkReport,
                     isBenchmarkRunning = isBenchmarkRunning,
+                    benchAudioPreset = benchAudioPreset,
+                    benchCustomAudioFileName = benchCustomAudioFile?.name,
+                    onBenchAudioPresetChanged = { benchAudioPreset = it; if (it != "custom") benchCustomAudioFile = null },
+                    onPickBenchCustomAudio = {
+                        pickFileDialog(pickText(lang, "選擇 Benchmark 測試音檔", "Select Benchmark Audio File", "ベンチマーク音声ファイル選択", "벤치마크 오디오 파일 선택", "选择 Benchmark 测试音频"))?.let { f ->
+                            benchCustomAudioFile = f
+                            benchAudioPreset = "custom"
+                        }
+                    },
                     onRunBenchmark = {
                         scope.launch {
-                            val report = hub.runTranslationBenchmark(targetLang)
+                            val report = hub.runTranslationBenchmark(
+                                targetLanguage = targetLang,
+                                includeOnline = true,
+                                audioPreset = benchAudioPreset,
+                                customAudioFile = benchCustomAudioFile
+                            )
                             bannerMessage = report.recommendationReason
                         }
                     },
+                    asrExecutionMode = asrExecutionMode,
+                    onAsrExecutionModeChanged = { mode ->
+                        asrExecutionMode = mode
+                        hub.prefs.asrExecutionMode = mode
+                    },
+                    senseVoiceState = senseVoiceState,
+                    onDownloadSenseVoice = {
+                        scope.launch {
+                            val res = hub.downloadSenseVoice()
+                            if (res.isSuccess) {
+                                hub.loadSenseVoice()
+                            } else {
+                                bannerMessage = res.exceptionOrNull()?.message ?: strings.processFailed("SenseVoice")
+                            }
+                        }
+                    },
+                    onCancelSenseVoiceDownload = { hub.cancelSenseVoiceDownload() },
+                    onLoadSenseVoice = { scope.launch { hub.loadSenseVoice() } },
+                    onUnloadSenseVoice = { scope.launch { hub.unloadSenseVoice() } },
+                    onDeleteSenseVoice = { scope.launch { hub.deleteSenseVoice() } },
                     onApplyBenchmarkRecommendation = { recId ->
                         scope.launch {
                             hub.applyBenchmarkRecommendation(recId)
@@ -2213,6 +2251,10 @@ private fun ModelGuideInfoCard(spec: ModelGuideSpec) {
 private fun BenchmarkPanelCard(
     report: DesktopBenchmarkReport?,
     isRunning: Boolean,
+    audioPreset: String,
+    customAudioFileName: String?,
+    onAudioPresetChanged: (String) -> Unit,
+    onPickCustomAudio: () -> Unit,
     onRunBenchmark: () -> Unit,
     onApplyRecommendation: (DesktopGuideEngineId) -> Unit,
     embeddedInCard: Boolean = false
@@ -2231,13 +2273,13 @@ private fun BenchmarkPanelCard(
                 Icon(Icons.Rounded.Speed, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
-                        pickText(lang, "本機翻譯效能實測（Benchmark）與推薦指引", "On-Device Translation Benchmark & Recommendation", "ローカル翻訳ベンチマーク・推奨ガイド", "로컬 번역 벤치마크 및 추천 가이드", "本机翻译效能实测（Benchmark）与推荐指引"),
+                        pickText(lang, "端到端音檔＋語音辨識＋無快取翻譯實測", "End-to-End Audio + ASR + Uncached MT Benchmark", "音声＋ASR＋非キャッシュ翻訳 E2E 実測", "오디오+ASR+비캐시 번역 E2E 벤치마크", "端到端音频＋语音识别＋无缓存翻译实测"),
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        DesktopModelGuideCatalog.selectionTip(lang),
+                        pickText(lang, "每次皆繞過 LRU 快取重跑完整音檔 → VAD → ASR → 翻譯，絕不出現假 1ms", "Always bypasses LRU cache and runs real Audio → VAD → ASR → MT", "毎回キャッシュを無効化し実音声から E2E 計測します", "매번 캐시를 우회해 실제 오디오 → VAD → ASR → 번역을 측정합니다", "每次均绕过 LRU 缓存重跑真实音频 → VAD → ASR → 翻译，绝不出现假 1ms"),
                         fontSize = 10.5.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         lineHeight = 15.sp
@@ -2249,9 +2291,36 @@ private fun BenchmarkPanelCard(
                         Spacer(Modifier.width(6.dp))
                         Text(pickText(lang, "實測中…", "Testing…", "計測中…", "측정 중…", "实测中…"), fontSize = 11.5.sp)
                     } else {
-                        Text(pickText(lang, "執行效能實測", "Run Benchmark", "ベンチマーク実行", "벤치마크 실행", "执行效能实测"), fontSize = 11.5.sp)
+                        Text(pickText(lang, "執行 E2E 實測", "Run E2E Test", "E2E 実測", "E2E 측정", "执行 E2E 实测"), fontSize = 11.5.sp)
                     }
                 }
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                listOf(
+                    "auto" to pickText(lang, "自動音檔", "Auto", "自動", "자동", "自动音频"),
+                    "en" to pickText(lang, "內建英文 (7.2s)", "EN (7.2s)", "英語 (7.2s)", "영어 (7.2s)", "内置英文 (7.2s)"),
+                    "ja" to pickText(lang, "內建日文 (7.2s)", "JA (7.2s)", "日本語 (7.2s)", "일본어 (7.2s)", "内置日文 (7.2s)"),
+                    "zh" to pickText(lang, "內建中文 (5.6s)", "ZH (5.6s)", "中国語 (5.6s)", "중국어 (5.6s)", "内置中文 (5.6s)")
+                ).forEach { (key, label) ->
+                    FilterChip(
+                        selected = audioPreset == key,
+                        onClick = { onAudioPresetChanged(key) },
+                        label = { Text(label, fontSize = 11.sp) }
+                    )
+                }
+                FilterChip(
+                    selected = audioPreset == "custom",
+                    onClick = onPickCustomAudio,
+                    label = {
+                        Text(
+                            customAudioFileName?.take(18) ?: pickText(lang, "選擇自訂音檔…", "Custom Audio…", "音声選択…", "파일 선택…", "选择自定义音频…"),
+                            fontSize = 11.sp
+                        )
+                    }
+                )
             }
             if (report != null) {
                 Surface(
@@ -2266,18 +2335,62 @@ private fun BenchmarkPanelCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            report.recommendationReason,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = Color(0xFF6EE7B7),
-                            lineHeight = 16.sp,
-                            modifier = Modifier.weight(1f)
-                        )
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                "${pickText(lang, "無快取實測", "Uncached", "非キャッシュ", "비캐시", "无缓存")} #${report.runNumber} • ${report.audioLabel} • VAD ${report.decodeAndVadMs} ms",
+                                fontSize = 10.5.sp,
+                                color = Color(0xFFA7F3D0)
+                            )
+                            Text(
+                                report.recommendationReason,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Color(0xFF6EE7B7),
+                                lineHeight = 16.sp
+                            )
+                        }
                         val recId = report.recommendedEngineId
                         if (recId != null) {
                             OutlinedButton(onClick = { onApplyRecommendation(recId) }) {
                                 Text(pickText(lang, "套用推薦引擎", "Apply Recommended", "推奨を適用", "추천 적용", "应用推荐引擎"), fontSize = 11.sp)
+                            }
+                        }
+                    }
+                }
+                if (report.asrResults.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                pickText(lang, "階段 1：語音辨識（ASR）實測", "Stage 1: ASR Latency", "ステージ 1：ASR 実測", "단계 1: ASR 실측", "阶段 1：语音识别（ASR）实测"),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFF7DD3FC)
+                            )
+                            report.asrResults.forEach { a ->
+                                val metric = if (a.status == DesktopBenchmarkStatus.MEASURED) {
+                                    "${a.asrMs} ms • RTF ${"%.3f".format(a.rtf)} • ${a.note}"
+                                } else {
+                                    a.note
+                                }
+                                Text(
+                                    "• ${a.engineName}: $metric",
+                                    fontSize = 11.sp,
+                                    color = if (a.status == DesktopBenchmarkStatus.MEASURED) Color(0xFFE2E8F0) else Color(0xFF94A3B8)
+                                )
+                            }
+                            if (report.asrTranscript.isNotBlank()) {
+                                Text(
+                                    "↳ ${report.asrTranscript}",
+                                    fontSize = 10.5.sp,
+                                    color = Color(0xFFCBD5E1),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                     }
@@ -2338,7 +2451,7 @@ private fun BenchmarkPanelCard(
                             }
                             if (entry.status == DesktopBenchmarkStatus.MEASURED) {
                                 Text(
-                                    text = "${entry.avgLatencyMs} ms  •  ${"%.1f".format(entry.charsPerSec)} chars/s  •  ${entry.note}",
+                                    text = "MT ${entry.avgLatencyMs} ms  •  E2E ${entry.e2eLatencyMs} ms  •  ${"%.1f".format(entry.charsPerSec)} chars/s  •  ${entry.note}",
                                     fontSize = 11.sp,
                                     color = Color(0xFFE2E8F0),
                                     lineHeight = 15.sp
@@ -2639,7 +2752,19 @@ private fun ModelsAndSettingsPane(
     onDeleteAllMarianPacks: () -> Unit,
     benchmarkReport: DesktopBenchmarkReport?,
     isBenchmarkRunning: Boolean,
+    benchAudioPreset: String,
+    benchCustomAudioFileName: String?,
+    onBenchAudioPresetChanged: (String) -> Unit,
+    onPickBenchCustomAudio: () -> Unit,
     onRunBenchmark: () -> Unit,
+    asrExecutionMode: com.cohere.transcribe.core.AsrExecutionMode,
+    onAsrExecutionModeChanged: (com.cohere.transcribe.core.AsrExecutionMode) -> Unit,
+    senseVoiceState: DesktopEngineHub.DesktopSenseVoiceState,
+    onDownloadSenseVoice: () -> Unit,
+    onCancelSenseVoiceDownload: () -> Unit,
+    onLoadSenseVoice: () -> Unit,
+    onUnloadSenseVoice: () -> Unit,
+    onDeleteSenseVoice: () -> Unit,
     onApplyBenchmarkRecommendation: (DesktopGuideEngineId) -> Unit,
     onDownloadCt2Pack: (Ct2ModelPack) -> Unit,
     onCancelCt2Download: (Ct2ModelPack) -> Unit,
@@ -2855,11 +2980,103 @@ private fun ModelsAndSettingsPane(
                     SectionCard(
                         pickText(
                             lang,
-                            "步驟 1：選擇並下載 Cohere Transcribe 2.0 語音辨識模型",
-                            "Step 1: Choose & Download Cohere Transcribe 2.0 Speech Model",
-                            "ステップ 1：Cohere Transcribe 2.0 音声認識モデル",
-                            "단계 1: Cohere Transcribe 2.0 음성 인식 모델 선택",
-                            "步骤 1：选择并下载 Cohere Transcribe 2.0 语音识别模型"
+                            "步驟 1A：辨識模式與 SenseVoice-Small 極速串流引擎（228 MB）",
+                            "Step 1A: ASR Mode & SenseVoice-Small Fast Engine (228 MB)",
+                            "ステップ 1A：認識モード・SenseVoice-Small 高速エンジン (228 MB)",
+                            "단계 1A: 인식 모드 및 SenseVoice-Small 고속 엔진 (228 MB)",
+                            "步骤 1A：识别模式与 SenseVoice-Small 极速流式引擎（228 MB）"
+                        )
+                    ) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            com.cohere.transcribe.core.AsrExecutionMode.entries.forEach { mode ->
+                                FilterChip(
+                                    selected = asrExecutionMode == mode,
+                                    onClick = { onAsrExecutionModeChanged(mode) },
+                                    label = {
+                                        Text(
+                                            when (mode) {
+                                                com.cohere.transcribe.core.AsrExecutionMode.DUAL_MODEL -> pickText(lang, "雙模型穩定 (推薦)", "Dual-Model (Rec)", "デュアル安定 (推奨)", "이중 모델 (권장)", "双模型稳定 (推荐)")
+                                                com.cohere.transcribe.core.AsrExecutionMode.FAST_STREAMING -> pickText(lang, "極速 SenseVoice", "Fast SenseVoice", "高速 SenseVoice", "초고속 SenseVoice", "极速 SenseVoice")
+                                                com.cohere.transcribe.core.AsrExecutionMode.COHERE_ONLY -> pickText(lang, "高精度 Cohere", "Cohere Only", "高精度 Cohere", "고정밀 Cohere", "高精度 Cohere")
+                                            },
+                                            fontSize = 12.sp
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                        Text(
+                            when (asrExecutionMode) {
+                                com.cohere.transcribe.core.AsrExecutionMode.DUAL_MODEL -> pickText(lang, "SenseVoice 秒出穩定草稿與首句，Cohere 背景非阻塞精修同格取代（支援中／英／日／韓；他語自動走 Cohere）", "SenseVoice delivers instant stable drafts & commits; Cohere refines in-place asynchronously (ZH/EN/JA/KO).", "SenseVoice が先行表示し、Cohere が背景で同枠を高精度に精修します。", "SenseVoice가 즉시 초안을 표시하고 Cohere가 백그라운드에서 같은 줄을 정밀 보정합니다.", "SenseVoice 秒出稳定草稿与首句，Cohere 后台非阻塞精修同格替换（支持中/英/日/韩）")
+                                com.cohere.transcribe.core.AsrExecutionMode.FAST_STREAMING -> pickText(lang, "僅用 SenseVoice-Small INT8（RTF ~0.06，耗電最低），適合中／英／日／韓／粵即時串流。", "Standalone SenseVoice-Small INT8 (RTF ~0.06, lowest load) for ZH/EN/JA/KO/YUE.", "SenseVoice-Small 単体（RTF 約 0.06・最軽量）日中英韓広東語向け。", "SenseVoice-Small 단독 (RTF 약 0.06, 최저 부하) 중/영/일/한/광둥어.", "仅用 SenseVoice-Small INT8（RTF ~0.06，最低负载），支持中/英/日/韩/粤。")
+                                com.cohere.transcribe.core.AsrExecutionMode.COHERE_ONLY -> pickText(lang, "單模 Cohere Transcribe 2.0：完整 14 語自動偵測與最高專有名詞／標點精準度。", "Single-model Cohere 2.0: full 14-language support with best punctuation accuracy.", "Cohere 2.0 単体：14 言語完全対応・最高精度。", "Cohere 2.0 단독: 14개 언어 전체 지원 · 최고 정확도.", "单模 Cohere Transcribe 2.0：完整 14 语自动检测与最高标点精度。")
+                            },
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            lineHeight = 16.sp
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            val svStatus = when {
+                                senseVoiceState.isLoaded -> pickText(lang, "● 已載入 SenseVoice", "● SenseVoice Loaded", "● 読込済", "● 로드됨", "● 已加载 SenseVoice")
+                                senseVoiceState.isLoading -> pickText(lang, "載入中…", "Loading…", "読込中…", "로드 중…", "加载中…")
+                                senseVoiceState.isDownloading -> "${(senseVoiceState.downloadProgress * 100).toInt()}%"
+                                senseVoiceState.isDownloaded -> pickText(lang, "✓ 已下載 (228 MB)", "✓ Downloaded (228 MB)", "✓ 導入済 (228 MB)", "✓ 다운로드됨 (228 MB)", "✓ 已下载 (228 MB)")
+                                else -> pickText(lang, "未下載 (228 MB)", "Not installed (228 MB)", "未導入 (228 MB)", "미설치 (228 MB)", "未下载 (228 MB)")
+                            }
+                            Text(
+                                "SenseVoice-Small INT8 • $svStatus",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (senseVoiceState.isLoaded) Color(0xFF6EE7B7) else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f)
+                            )
+                            when {
+                                senseVoiceState.isDownloading -> {
+                                    OutlinedButton(onClick = onCancelSenseVoiceDownload) { Text(strings.cancel, fontSize = 11.sp) }
+                                }
+                                !senseVoiceState.isDownloaded -> {
+                                    Button(onClick = onDownloadSenseVoice) {
+                                        Text(pickText(lang, "一鍵下載", "Download", "ダウンロード", "다운로드", "一键下载"), fontSize = 11.5.sp)
+                                    }
+                                }
+                                senseVoiceState.isLoaded -> {
+                                    OutlinedButton(onClick = onUnloadSenseVoice) { Text(pickText(lang, "卸載", "Unload", "解放", "언로드", "卸载"), fontSize = 11.sp) }
+                                    TextButton(onClick = onDeleteSenseVoice) { Text(strings.remove, fontSize = 11.sp) }
+                                }
+                                else -> {
+                                    Button(onClick = onLoadSenseVoice, enabled = !senseVoiceState.isLoading) {
+                                        Text(pickText(lang, "載入", "Load", "読込", "로드", "加载"), fontSize = 11.5.sp)
+                                    }
+                                    TextButton(onClick = onDeleteSenseVoice) { Text(strings.remove, fontSize = 11.sp) }
+                                }
+                            }
+                        }
+                        if (senseVoiceState.isDownloading) {
+                            LinearProgressIndicator(
+                                progress = { senseVoiceState.downloadProgress.coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp))
+                            )
+                        }
+                        senseVoiceState.error?.let { err ->
+                            Text("⚠ $err", fontSize = 11.sp, color = Color(0xFFFCA5A5))
+                        }
+                    }
+
+                    SectionCard(
+                        pickText(
+                            lang,
+                            "步驟 1B：選擇並下載 Cohere Transcribe 2.0 語音辨識模型",
+                            "Step 1B: Choose & Download Cohere Transcribe 2.0 Speech Model",
+                            "ステップ 1B：Cohere Transcribe 2.0 音声認識モデル",
+                            "단계 1B: Cohere Transcribe 2.0 음성 인식 모델 선택",
+                            "步骤 1B：选择并下载 Cohere Transcribe 2.0 语音识别模型"
                         )
                     ) {
                         if (engineLoadError != null) {
@@ -3696,6 +3913,10 @@ private fun ModelsAndSettingsPane(
                                 BenchmarkPanelCard(
                                     report = benchmarkReport,
                                     isRunning = isBenchmarkRunning,
+                                    audioPreset = benchAudioPreset,
+                                    customAudioFileName = benchCustomAudioFileName,
+                                    onAudioPresetChanged = onBenchAudioPresetChanged,
+                                    onPickCustomAudio = onPickBenchCustomAudio,
                                     onRunBenchmark = onRunBenchmark,
                                     onApplyRecommendation = onApplyBenchmarkRecommendation,
                                     embeddedInCard = true

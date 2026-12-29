@@ -2,12 +2,12 @@
 
 # Cohere Transcribe 2.0
 
-[![Desktop Release](https://img.shields.io/badge/Desktop-v3.3.0-2563EB?style=flat-square)](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.3.0)
-[![iOS & iPadOS Release](https://img.shields.io/badge/iOS_%2F_iPadOS-v3.3.0--ios-0EA5E9?style=flat-square)](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.3.0-ios)
-[![Android Release](https://img.shields.io/badge/Android-v3.3.0--android-16A34A?style=flat-square)](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.3.0-android)
+[![Desktop Release](https://img.shields.io/badge/Desktop-v3.4.0-2563EB?style=flat-square)](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.4.0)
+[![iOS & iPadOS Release](https://img.shields.io/badge/iOS_%2F_iPadOS-v3.4.0--ios-0EA5E9?style=flat-square)](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.4.0-ios)
+[![Android Release](https://img.shields.io/badge/Android-v3.4.0--android-16A34A?style=flat-square)](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.4.0-android)
 [![UI Languages](https://img.shields.io/badge/UI_Languages-5_+_Auto-7C3AED?style=flat-square)](#multi-language-ui--ux-highlights)
 
-Cross-platform, **local-first real-time speech recognition and bilingual subtitle translation** powered by **Cohere Transcribe 2.0 (ONNX Runtime)**, **Auto-VAD v3 + Silero VAD v5 (multi-signal acoustic fusion & pre-ASR gating)**, **native C++ `CTranslate2` (`OPUS-MT-tc-big` default + `M2M100-418M`)**, **first-class `MarianMT` / `NLLB-200` / `M2M100` ONNX**, and **zero-Ollama built-in GPU GGUF translation (`Hy-MT3 1.8B` / `TranslateGemma 4B`)**.
+Cross-platform, **local-first real-time speech recognition and bilingual subtitle translation** powered by **Dual-Model ASR (`SenseVoice-Small INT8` + `Cohere Transcribe 2.0`)**, **`LocalAgreement-2` stabilization**, **Auto-VAD v3 + Silero VAD v5**, **native C++ `CTranslate2` (`OPUS-MT-tc-big` + direct `ja→zh` + `M2M100-418M`)**, **first-class `MarianMT` ONNX (incl. direct `zh→ja`)**, and **zero-Ollama built-in GPU GGUF translation (`Hy-MT3 1.8B` / `TranslateGemma 4B`)**.
 
 Works across **Windows x64** (with **NVIDIA / AMD / Intel Vulkan & WebGPU acceleration**), **macOS (Apple Silicon arm64)** (**Metal & CoreML**), **Android (arm64-v8a)**, and **iOS / iPadOS 18+** — capturing **system-wide audio**, **live microphone input**, or **local video/audio files**.
 
@@ -17,55 +17,65 @@ Works across **Windows x64** (with **NVIDIA / AMD / Intel Vulkan & WebGPU accele
 
 ```mermaid
 flowchart LR
-    A["Audio Source (System Audio / Mic / Video & Audio File)"] --> B["Auto-VAD v3 + Silero VAD v5 (Acoustic Fusion & Pre-ASR Gate)"]
-    B --> C["Cohere Transcribe 2.0 (<|nospeech|> & Log-Prob Guard)"]
-    C --> D["Hallucination Filter + Translation Engine (OPUS-MT / MarianMT / NLLB / GGUF / Google)"]
-    D --> E["Unconditional OpenCC Post-Processing (zh-TW + CJK Space Collapse)"]
-    E --> F["Outputs (Flicker-Free Fixed Overlay / PiP Captions / Live Feed / SRT & TXT Export)"]
+    A["Audio Source (System Audio / Mic / File)"] --> B["Auto-VAD v3 + Silero VAD v5"]
+    B --> C1["Fast Lane: SenseVoice-Small INT8 (LocalAgreement-2)"]
+    B --> C2["Precision Lane: Cohere Transcribe 2.0 (Async In-Place Refine)"]
+    C1 --> D["Non-Canceling Incremental Clause MT (Direct ja→zh / zh→ja / OPUS-MT)"]
+    C2 --> D
+    D --> E["Unconditional OpenCC zh-TW + Flicker-Free Fixed Overlay / PiP"]
 ```
 
-- **Privacy-first & zero external tools**: Desktop `v3.3.0` embeds both **native C++ `cohere-ct2-worker` v2.0.0 (`CTranslate2 v4.9.5` + `SentencePiece v0.2.0`)** and **`llama-server` (`b13729`, Vulkan/Metal)** — no Python, no Ollama, no CUDA Toolkit required.
+- **Privacy-first & zero external tools**: Desktop `v3.4.0` embeds both **native C++ `cohere-ct2-worker` v2.0.0 (`CTranslate2 v4.9.5` + `SentencePiece v0.2.0`)** and **`llama-server` (`b13729`, Vulkan/Metal)** — no Python, no Ollama, no CUDA Toolkit required.
 - **Automatic RAM/VRAM lifecycle**: Never eagerly loads unused translators at startup, keeps only one translator resident at a time (or 2 hot OPUS-MT slots for zero-reload pivot), automatically unloads idle models (default 3 min translator / 6 min ASR with transparent auto-reload), and provides a 1-click **Release Memory** button.
 - **Shared core**: Kotlin shared logic in `cohere-asr-core/` drives Android and Desktop, while iOS/iPadOS runs a native Swift + Objective-C++ `OrtBridge` + `llama.cpp` (Metal GPU) stack.
 
 ---
 
-## Downloads & Platform Matrix (Unified `v3.3.0`)
+## Downloads & Platform Matrix (Unified `v3.4.0`)
 
 | Platform | Version | Artifact / Distribution | Minimum Requirement |
 | --- | --- | --- | --- |
-| **Windows (x64)** | `v3.3.0` | [CohereTranscribe2-3.3.0.msi](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.3.0) · [Portable ZIP](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.3.0) | Windows 10/11 x64 (Vulkan / DX12 GPU optional) |
-| **macOS (Apple Silicon)** | `v3.3.0` | [CohereTranscribe2-macOS-arm64.dmg](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.3.0) | macOS 13+ (`arm64` M1/M2/M3/M4) |
-| **Android** | `v3.3.0-android` (`versionCode 16`) | [CohereTranscribe2-v3.3.0-Android-arm64-v8a.apk](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.3.0-android) (Signed Release APK) | Android 9+ (`minSdk 28`, `arm64-v8a`, 16 KB page aligned) |
-| **iOS / iPadOS** | `v3.3.0-ios` (`build 8`) | [Full IPA (with Extension)](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.3.0-ios) · [SingleApp-NoExt IPA](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.3.0-ios) · [Xcode Source ZIP](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.3.0-ios) | iOS 18+ / iPadOS 18+ (`arm64`) |
+| **Windows (x64)** | `v3.4.0` | [CohereTranscribe2-3.4.0.msi](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.4.0) · [Portable ZIP](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.4.0) | Windows 10/11 x64 (Vulkan / DX12 GPU optional) |
+| **macOS (Apple Silicon)** | `v3.4.0` | [CohereTranscribe2-macOS-arm64.dmg](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.4.0) | macOS 13+ (`arm64` M1/M2/M3/M4) |
+| **Android** | `v3.4.0-android` (`versionCode 17`) | [CohereTranscribe2-v3.4.0-Android-arm64-v8a.apk](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.4.0-android) (Signed Release APK) | Android 9+ (`minSdk 28`, `arm64-v8a`, 16 KB page aligned) |
+| **iOS / iPadOS** | `v3.4.0-ios` (`build 9`) | [Full IPA (with Extension)](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.4.0-ios) · [SingleApp-NoExt IPA](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.4.0-ios) · [Xcode Source ZIP](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.4.0-ios) | iOS 18+ / iPadOS 18+ (`arm64`) |
 
 Each GitHub Release also includes `SHA256SUMS.txt` for integrity verification.
 
 ---
 
-## What's New in Unified `v3.3.0`
+## What's New in Unified `v3.4.0`
 
-All four platforms are synchronized to **`3.3.0`**, eliminating PC overlay flickering, introducing a complete multi-signal Auto-VAD v3 algorithm, enforcing 100% consistent Traditional Chinese (`zh-TW`), and blocking noise/ghost sentences:
+All four platforms are synchronized to **`3.4.0`**, adding Dual-Model stabilized speech recognition, direct single-hop `ja→zh`/`zh→ja` routes, non-canceling incremental clause translation, and a true cache-bypassed end-to-end benchmark:
 
-- **Flicker-Free Fixed-Height Desktop Overlay**:
-  - Replaced dynamic per-sentence AWT window resizing (`UnconstrainedHeightBox`) with deterministic fixed-height vertical slots (`computeFixedOverlayHeightDp`), derived strictly from user layout settings (`1/2/3` sentences, `showOriginal`, `fontSizeSp`, warning banner). Zero `window.setSize` calls during live playback = zero Skiko/AWT surface flicker and zero box-size jumping.
-  - Preserved displayed interim translation while translating finalized text and softened slide-in glide (`8 dp`, `0.84 -> 1.0`).
-- **Auto-VAD v3 Multi-Signal Acoustic Algorithm** (engineered from 4 distinct broadcast/vlog/reverb/Q&A benchmarks):
-  - Zero-alloc 512-pt Hann FFT `AcousticSpeechAnalyzer` (Kotlin + Swift) tracking dual-timescale Minimum-Statistics noise floor, SNR, speech-band ratio (`300–3400 Hz`), Wiener spectral flatness (applause rejection), narrowband tonal peak (bell/chime rejection), and `3–8 Hz` syllabic modulation depth.
-  - Bayesian log-odds fusion + 4-regime classifier (`STUDIO_CLEAN`, `BGM_MUSIC`, `REVERB_CROWD`, `DYNAMIC_NOISY`) + pre-ASR segment speech gate (`validateSpeechSegment`).
-- **Anti-Ghost-Sentence & Anti-Noise-Translation Defense**:
-  - Cohere ASR decoder now tracks step-0 `<|nospeech|>` probability (immediate early abort at `>= 0.60`) and mean chosen-token log-probability (`avgLogProb`) to reject low-confidence hallucinations on all 3 platforms.
-  - Multi-tier `TranscriptSanitizer.filterLiveTranscript` blocks watermarks (`Amara.org`, `字幕由`, `MBC 뉴스`), `[Music]`/`(拍手)` tags, repetition loops, noisy YouTube outro ghosts (`ご視聴ありがとうございました`, `Thank you for watching`), 1–2 char strays, and cross-script phantoms.
-- **100% Consistent Traditional Chinese (`zh-TW`)**:
-  - Unconditional OpenCC conversion whenever target is `zh-TW` across all translators and routers (no longer gated by the transcript toggle), streaming `onPartialText` OpenCC conversion, normalized cache keys, and spurious inter-CJK space collapsing (`"这 个 软 件"` → `"這個軟體"`, keeping `"Hello 世界"` intact).
+- **Dual-Model Stabilized ASR (`SenseVoice-Small INT8` + `Cohere Transcribe 2.0`)**:
+  - Select between **Dual-Model (Default)**, **Fast SenseVoice (~228 MB)**, and **Cohere Precision** in Step 1.
+  - SenseVoice-Small emits fast stabilized drafts via `LocalAgreement-2` (zero backward flicker), while Cohere Transcribe 2.0 refines the exact same `itemId` asynchronously in-place (zero duplicate rows).
+- **Direct Single-Hop Routes & Non-Canceling Incremental Clause Translation**:
+  - Added direct **`ja→zh` CT2** (`guxiangzhuier/opus-mt-ja-zh-ct2-int8`, 78 MB — 17 OPUS CT2 packs) on Desktop and direct **`zh→ja` MarianMT ONNX** (`client-onnx-hub/opus-mt-tc-big-zh-ja`, 267 MB — 7 packs) across Desktop, Android, and iOS.
+  - Stopped brutally canceling in-flight interim translation on `FinalSegment`; finished leading clauses stay warm in `IncrementalClauseTranslator` (measured **33.8% faster** on multi-clause EN→ZH `FinalSegment`).
+- **True E2E Cache-Bypassed Benchmark (Fixes `1ms` Repeat Bug)**:
+  - Bundled real `en` (7.2s), `ja` (7.2s), and `zh` (5.6s) WAV fixtures across all 4 platforms. Runs real Audio Decode + Silero VAD + ASR (SenseVoice / Cohere / Dual-Model) + `bypassCache = true` MT across every translator, displaying Stage 1 ASR, Stage 2 MT, and true E2E latency with `"Uncached Run #N"`.
+- **Empirical Parallel-Sentence A/B Test (8 utterances, 49.10s total, 4 vCPU)**:
 
-*(Includes all `v3.2.0` / `v3.1.0` optimizations: zero-spin Silero VAD silence sleep, 30 ms WASAPI ring, 2-slot CT2 LRU cache, guided `1 → 2 → 3 → 4` setup, and 1-click Smart Auto-Config.)*
+| Config | Model / Strategy | Extra RSS | Burst (49.1s) | Avg Single-Clip | Contended Avg | Contended P95 | Enabled? |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `B1` | SenseVoice Serial 1-Slot (`4T`) | `+418.1 MB` | `2958.4 ms` | **`369.6 ms`** | **`369.6 ms`** | `542.5 ms` | Yes (Fast Lane) |
+| `B2` | SenseVoice Parallel 2-Slot (`2T+2T`) | `~+820 MB` | `2197.2 ms` | `422.5 ms` (+14.3%) | `422.5 ms` | `487.0 ms` | **No** (slower per clip) |
+| `A1` | Cohere Nano Serial 1-Slot (`4T`) | `+874.9 MB` | `5831.5 ms` | **`728.8 ms`** | **`728.8 ms`** | `1004.2 ms` | Yes (Refine Lane) |
+| `A2` | Cohere Nano Parallel 2-Slot (`2T+2T`) | **`+2340.3 MB`** | `4405.6 ms` | `877.5 ms` (+20.4%) | `877.5 ms` | `1187.6 ms` | **No** (+1.1 GB RAM, slower) |
+| `A3-4T` | Cohere Zero-RAM (`Enc 4T \|\| Dec 4T`) | `+875 MB` | `5381.2 ms` | — | `1297.6 ms` (+78%) | `1873.6 ms` | **No** (severe contention) |
+| `A3-2T` | Cohere Zero-RAM (`Enc 2T \|\| Dec 2T`) | `+875 MB` | `5471.4 ms` | `887.2 ms` | `1324.2 ms` (+82%) | `1211.4 ms` | **No** (severe contention) |
+
+Same-model parallel slots (`A2`/`B2`) and zero-RAM split (`A3`) degrade live continuous single-sentence latency by **+14.3% to +82%** on 4 vCPU, so `v3.4.0` uses **cross-stage Dual-Model pipelining (`SV N+1 || Cohere N || MT N-1`)** instead.
+
+*(Includes all `v3.3.0` / `v3.2.0` / `v3.1.0` capabilities: flicker-free fixed-height Desktop overlay, Auto-VAD v3 acoustic fusion, anti-ghost filtering, and 100% consistent `zh-TW` OpenCC conversion.)*
 
 ---
 
 ## PC GPU Acceleration (AMD / NVIDIA / Intel)
 
-Desktop `v3.3.0` combines **Native C++ `CTranslate2` (0 MB VRAM CPU)** with **Vulkan / Metal (`llama-server`)** for LLM translation and **ONNX Runtime 1.32.0 Plugin Execution Providers** for speech recognition — with automatic DXGI hardware detection, multi-GPU adapter selection, and automatic CPU fallback.
+Desktop `v3.4.0` combines **Native C++ `CTranslate2` (0 MB VRAM CPU)** with **Vulkan / Metal (`llama-server`)** for LLM translation and **ONNX Runtime 1.32.0 Plugin Execution Providers** for speech recognition — with automatic DXGI hardware detection, multi-GPU adapter selection, and automatic CPU fallback.
 
 | Backend | Supported GPUs | Setup | Best Model | Notes |
 | --- | --- | --- | --- | --- |

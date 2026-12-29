@@ -194,6 +194,12 @@ class AppPreferences(context: Context) {
         get() = prefs.getInt(KEY_OVERLAY_HISTORY_LINES, 1).coerceIn(0, 2)
         set(value) = prefs.edit().putInt(KEY_OVERLAY_HISTORY_LINES, value.coerceIn(0, 2)).apply()
 
+    var asrExecutionMode: com.cohere.transcribe.core.AsrExecutionMode
+        get() = com.cohere.transcribe.core.AsrExecutionMode.fromId(
+            prefs.getString("asr_execution_mode", com.cohere.transcribe.core.AsrExecutionMode.DUAL_MODEL.id)
+        )
+        set(value) = prefs.edit().putString("asr_execution_mode", value.id).apply()
+
     companion object {
         private const val CURRENT_SCHEMA_VERSION = 5
         private const val KEY_PREF_SCHEMA_VERSION = "pref_schema_version"

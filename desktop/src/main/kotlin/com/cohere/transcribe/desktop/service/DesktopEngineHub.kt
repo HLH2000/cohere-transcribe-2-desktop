@@ -116,6 +116,17 @@ enum class DesktopBenchmarkStatus {
     FAILED
 }
 
+data class DesktopAsrBenchmarkEntry(
+    val engineId: String,
+    val engineName: String,
+    val status: DesktopBenchmarkStatus,
+    val asrMs: Long = 0L,
+    val ttftMs: Long = 0L,
+    val rtf: Double = 0.0,
+    val transcript: String = "",
+    val note: String = ""
+)
+
 data class DesktopBenchmarkEntry(
     val engineId: DesktopGuideEngineId,
     val engineName: String,
@@ -123,7 +134,8 @@ data class DesktopBenchmarkEntry(
     val avgLatencyMs: Long = 0L,
     val charsPerSec: Double = 0.0,
     val sampleTranslation: String = "",
-    val note: String = ""
+    val note: String = "",
+    val e2eLatencyMs: Long = 0L
 )
 
 data class DesktopBenchmarkReport(
@@ -131,7 +143,14 @@ data class DesktopBenchmarkReport(
     val entries: List<DesktopBenchmarkEntry>,
     val recommendedEngineId: DesktopGuideEngineId?,
     val recommendationReason: String,
-    val timestampMs: Long = System.currentTimeMillis()
+    val timestampMs: Long = System.currentTimeMillis(),
+    val audioLabel: String = "",
+    val audioDurationSec: Double = 0.0,
+    val decodeAndVadMs: Long = 0L,
+    val asrResults: List<DesktopAsrBenchmarkEntry> = emptyList(),
+    val asrTranscript: String = "",
+    val cacheBypassed: Boolean = true,
+    val runNumber: Int = 1
 )
 
 data class DesktopMemorySnapshot(
@@ -189,6 +208,28 @@ class DesktopEngineHub(
     @Volatile
     var engine: CohereTranscribeEngine? = null
         private set
+
+    @Volatile
+    var senseVoiceEngine: com.cohere.transcribe.core.SenseVoiceEngine? = null
+        private set
+
+    private val senseVoiceMutex = Mutex()
+    private val benchmarkRunCounter = java.util.concurrent.atomic.AtomicInteger(0)
+
+    @Volatile
+    private var senseVoiceCancelDownload = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    data class DesktopSenseVoiceState(
+        val isDownloaded: Boolean = com.cohere.transcribe.desktop.model.SenseVoiceModelPack.SENSEVOICE_SMALL_INT8.isDownloaded(),
+        val isLoaded: Boolean = false,
+        val isLoading: Boolean = false,
+        val isDownloading: Boolean = false,
+        val downloadProgress: Float = 0f,
+        val error: String? = null
+    )
+
+    private val _senseVoiceState = MutableStateFlow(DesktopSenseVoiceState())
+    val senseVoiceState: StateFlow<DesktopSenseVoiceState> = _senseVoiceState.asStateFlow()
 
     @Volatile
     private var vadModelFile: File? = null
@@ -502,6 +543,68 @@ class DesktopEngineHub(
         if (prefs.noHistoryMode) return
         _history.update { listOf(item) + it }
         scheduleHistorySave()
+    }
+
+    fun updateHistoryItemById(
+        id: String,
+        transcriptText: String,
+        translatedText: String? = null,
+        inferenceTimeMs: Long? = null,
+        rtf: Double? = null,
+        backendLabel: String? = null,
+        totalLatencyMs: Long? = null
+    ) {
+        if (prefs.noHistoryMode) return
+        var changed = false
+        _history.update { list ->
+            list.map { item ->
+                if (item.id == id) {
+                    changed = true
+                    item.copy(
+                        transcriptText = transcriptText,
+                        translatedText = translatedText ?: item.translatedText,
+                        inferenceTimeMs = inferenceTimeMs ?: item.inferenceTimeMs,
+                        rtf = rtf ?: item.rtf,
+                        backendLabel = backendLabel ?: item.backendLabel,
+                        totalLatencyMs = totalLatencyMs ?: item.totalLatencyMs
+                    )
+                } else {
+                    item
+                }
+            }
+        }
+        if (changed) scheduleHistorySave()
+    }
+
+    fun updateLiveLineById(
+        id: String,
+        originalText: String,
+        translatedText: String? = null,
+        latencyMs: Long? = null,
+        rtf: Double? = null,
+        reason: String? = null
+    ) {
+        _liveOverlayState.update { cur ->
+            val updated = cur.recentLines.map { line ->
+                if (line.id == id) {
+                    line.copy(
+                        originalText = originalText,
+                        translatedText = translatedText ?: line.translatedText,
+                        latencyMs = latencyMs ?: line.latencyMs,
+                        rtf = rtf ?: line.rtf,
+                        reason = reason ?: line.reason
+                    )
+                } else {
+                    line
+                }
+            }
+            val latestMatches = cur.recentLines.firstOrNull()?.id == id
+            cur.copy(
+                recentLines = updated,
+                latestOriginal = if (latestMatches) originalText else cur.latestOriginal,
+                latestTranslated = if (latestMatches && translatedText != null) translatedText else cur.latestTranslated
+            )
+        }
     }
 
     private fun scheduleHistorySave() {
@@ -1100,7 +1203,8 @@ class DesktopEngineHub(
         targetLanguage: TargetLanguage = prefs.targetLanguage,
         isInterim: Boolean = false,
         lowLatencyMode: Boolean = false,
-        bypassOnlineCooldown: Boolean = false
+        bypassOnlineCooldown: Boolean = false,
+        bypassCache: Boolean = false
     ): TranslationOutput {
         val txThreads = if (lowLatencyMode) (prefs.numThreads / 2).coerceIn(2, 4) else prefs.numThreads
         val out = translationRouter.translate(
@@ -1123,7 +1227,8 @@ class DesktopEngineHub(
                 isInterim = isInterim,
                 lowLatencyMode = lowLatencyMode,
                 bypassOnlineCooldown = bypassOnlineCooldown,
-                numThreads = txThreads
+                numThreads = txThreads,
+                bypassCache = bypassCache
             )
         )
         lastTranslatorUsedMs = System.currentTimeMillis()
@@ -1133,6 +1238,118 @@ class DesktopEngineHub(
             refreshMemorySnapshot()
         }
         return out
+    }
+
+    fun refreshSenseVoiceState() {
+        val downloaded = com.cohere.transcribe.desktop.model.SenseVoiceModelPack.SENSEVOICE_SMALL_INT8.isDownloaded()
+        _senseVoiceState.update { it.copy(isDownloaded = downloaded, isLoaded = senseVoiceEngine != null) }
+    }
+
+    suspend fun downloadSenseVoice(): Result<Unit> = withContext(Dispatchers.IO) {
+        val pack = com.cohere.transcribe.desktop.model.SenseVoiceModelPack.SENSEVOICE_SMALL_INT8
+        if (pack.isDownloaded()) {
+            refreshSenseVoiceState()
+            return@withContext Result.success(Unit)
+        }
+        senseVoiceCancelDownload.set(false)
+        _senseVoiceState.update { it.copy(isDownloading = true, downloadProgress = 0f, error = null) }
+        val http = okhttp3.OkHttpClient.Builder()
+            .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+        try {
+            val dir = pack.directory()
+            val totalExpected = pack.files.sumOf { it.expectedSizeBytes }.coerceAtLeast(1L)
+            var completedBytes = 0L
+            for (spec in pack.files) {
+                val target = File(dir, spec.fileName)
+                if (target.isFile && target.length() >= spec.expectedSizeBytes * 95L / 100L) {
+                    completedBytes += target.length()
+                    continue
+                }
+                val part = File(dir, "${spec.fileName}.part")
+                val req = okhttp3.Request.Builder().url(spec.url).build()
+                http.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) error("HTTP ${resp.code} downloading ${spec.fileName}")
+                    val body = resp.body ?: error("Empty body downloading ${spec.fileName}")
+                    val buf = ByteArray(64 * 1024)
+                    var fileBytes = 0L
+                    FileOutputStream(part).use { out ->
+                        body.byteStream().use { inp ->
+                            while (true) {
+                                if (senseVoiceCancelDownload.get()) throw CancellationException("Cancelled")
+                                val n = inp.read(buf)
+                                if (n <= 0) break
+                                out.write(buf, 0, n)
+                                fileBytes += n
+                                val frac = ((completedBytes + fileBytes).toFloat() / totalExpected.toFloat()).coerceIn(0f, 0.99f)
+                                _senseVoiceState.update { it.copy(downloadProgress = frac) }
+                            }
+                        }
+                    }
+                    if (target.exists()) target.delete()
+                    if (!part.renameTo(target)) {
+                        part.copyTo(target, overwrite = true)
+                        part.delete()
+                    }
+                    completedBytes += fileBytes
+                }
+            }
+            _senseVoiceState.update {
+                it.copy(isDownloaded = true, isDownloading = false, downloadProgress = 1f, error = null)
+            }
+            Result.success(Unit)
+        } catch (t: Throwable) {
+            _senseVoiceState.update {
+                it.copy(isDownloading = false, error = if (t is CancellationException) null else (t.message ?: "Download failed"))
+            }
+            Result.failure(t)
+        }
+    }
+
+    fun cancelSenseVoiceDownload() {
+        senseVoiceCancelDownload.set(true)
+    }
+
+    suspend fun loadSenseVoice(threads: Int = (prefs.numThreads / 2).coerceIn(2, 4)): Result<Unit> = senseVoiceMutex.withLock {
+        if (senseVoiceEngine != null) return@withLock Result.success(Unit)
+        val paths = com.cohere.transcribe.desktop.model.SenseVoiceModelPack.SENSEVOICE_SMALL_INT8.resolvePaths()
+            ?: return@withLock Result.failure(IllegalStateException("SenseVoice-Small INT8 not downloaded"))
+        _senseVoiceState.update { it.copy(isLoading = true, error = null) }
+        return@withLock try {
+            val created = withContext(Dispatchers.IO) {
+                com.cohere.transcribe.core.SenseVoiceEngine(
+                    modelPaths = paths,
+                    numThreads = threads.coerceIn(1, 4),
+                    allowSpinning = false
+                )
+            }
+            senseVoiceEngine = created
+            _senseVoiceState.update { it.copy(isDownloaded = true, isLoaded = true, isLoading = false, error = null) }
+            refreshMemorySnapshot()
+            Result.success(Unit)
+        } catch (t: Throwable) {
+            _senseVoiceState.update { it.copy(isLoading = false, error = t.message ?: "Load failed") }
+            Result.failure(t)
+        }
+    }
+
+    suspend fun ensureSenseVoiceLoaded(): Result<Unit> = loadSenseVoice()
+
+    suspend fun unloadSenseVoice() = senseVoiceMutex.withLock {
+        val old = senseVoiceEngine
+        senseVoiceEngine = null
+        runCatching { old?.close() }
+        _senseVoiceState.update { it.copy(isLoaded = false, isLoading = false) }
+        refreshMemorySnapshot()
+    }
+
+    suspend fun deleteSenseVoice() {
+        unloadSenseVoice()
+        val dir = File(DesktopPlatform.modelsRootDir(), com.cohere.transcribe.desktop.model.SenseVoiceModelPack.SENSEVOICE_SMALL_INT8.id)
+        withContext(Dispatchers.IO) { runCatching { dir.deleteRecursively() } }
+        _senseVoiceState.update { it.copy(isDownloaded = false, isLoaded = false, downloadProgress = 0f, error = null) }
     }
 
     private fun currentLoadedTranslatorLabel(): String = when {
@@ -1288,14 +1505,18 @@ class DesktopEngineHub(
     }
 
     /**
-     * Runs a real on-device steady-state translation benchmark across all installed/available engines,
-     * unloads temporary benchmark engines afterward, and recommends the best engine for this machine.
+     * Runs a realistic end-to-end on-device benchmark:
+     * Real Audio Decode -> Silero VAD -> ASR (SenseVoice / Cohere / Dual-Model) -> Cache-Bypassed Translation.
+     * Always passes `bypassCache = true` so repeated runs NEVER report fake 1ms cache hits.
      */
     suspend fun runTranslationBenchmark(
         targetLanguage: TargetLanguage = prefs.targetLanguage,
-        includeOnline: Boolean = true
+        includeOnline: Boolean = true,
+        audioPreset: String = "auto",
+        customAudioFile: File? = null
     ): DesktopBenchmarkReport = withContext(Dispatchers.IO) {
         _isBenchmarkRunning.value = true
+        val runNumber = benchmarkRunCounter.incrementAndGet()
         val lang = _uiLanguage.value.resolve()
         val activeBackend = prefs.translatorBackend
         val activeCt2Mode = prefs.ct2PreferredMode
@@ -1304,25 +1525,190 @@ class DesktopEngineHub(
         val convertTw = prefs.convertChineseToTraditional
         val useGpu = prefs.ggufUseGpu
         val entries = ArrayList<DesktopBenchmarkEntry>()
+        val asrResults = ArrayList<DesktopAsrBenchmarkEntry>()
 
-        val warmupSrc: CohereLanguage
-        val warmupText: String
-        val samples: List<Pair<CohereLanguage, String>>
-        if (targetLanguage == TargetLanguage.EN) {
-            warmupSrc = CohereLanguage.ZH
-            warmupText = "你好。"
-            samples = listOf(
-                CohereLanguage.ZH to "今天我們來測試離線即時雙語字幕的翻譯速度與準確度。",
-                CohereLanguage.JA to "このソフトウェアは無料で高速なリアルタイム字幕を提供します。"
-            )
+        // Stage 1: Real audio load/decode + Silero VAD pass
+        val resolvedPreset = when {
+            customAudioFile != null -> "custom"
+            audioPreset == "en" || audioPreset == "ja" || audioPreset == "zh" -> audioPreset
+            prefs.sourceLanguage == CohereLanguage.JA -> "ja"
+            targetLanguage == TargetLanguage.EN -> "zh"
+            else -> "en"
+        }
+        val audioLabel = when (resolvedPreset) {
+            "custom" -> customAudioFile?.name ?: "custom.wav"
+            "ja" -> pickText(lang, "內建日文語音 (7.2s)", "Built-in JA Speech (7.2s)", "内蔵日本語音声 (7.2s)", "내장 일본어 (7.2s)", "内置日文语音 (7.2s)")
+            "zh" -> pickText(lang, "內建中文語音 (5.6s)", "Built-in ZH Speech (5.6s)", "内蔵中国語音声 (5.6s)", "내장 중국어 (5.6s)", "内置中文语音 (5.6s)")
+            else -> pickText(lang, "內建英文語音 (7.2s)", "Built-in EN Speech (7.2s)", "内蔵英語音声 (7.2s)", "내장 영어 (7.2s)", "内置英文语音 (7.2s)")
+        }
+        val decodeStartNs = System.nanoTime()
+        val wavSamples: FloatArray
+        val audioDurSec: Double
+        if (customAudioFile != null && customAudioFile.isFile) {
+            val decoded = com.cohere.transcribe.desktop.audio.DesktopMediaDecoder.decodeFile(customAudioFile)
+            wavSamples = decoded.samples
+            audioDurSec = decoded.samples.size / 16_000.0
         } else {
-            warmupSrc = CohereLanguage.EN
-            warmupText = "Hello."
-            samples = listOf(
-                CohereLanguage.EN to "Today we are testing real-time offline subtitle translation speed and quality.",
-                CohereLanguage.JA to "このソフトウェアは無料で高速なリアルタイム字幕を提供します。"
+            val wav = com.cohere.transcribe.core.WavBenchmarkReader.readBundledPreset(resolvedPreset)
+            wavSamples = wav.samples
+            audioDurSec = wav.durationSec
+        }
+        // Run real Silero VAD pass over 512-sample frames so decode+VAD time is genuinely measured
+        val vad = openSileroVadOrNull()
+        try {
+            if (vad != null) {
+                val frame = FloatArray(SileroVadEngine.FRAME_SAMPLES)
+                var pos = 0
+                while (pos + frame.size <= wavSamples.size) {
+                    System.arraycopy(wavSamples, pos, frame, 0, frame.size)
+                    runCatching { vad.predictSpeechProbability(frame) }
+                    pos += frame.size
+                }
+            }
+        } finally {
+            runCatching { vad?.close() }
+        }
+        val decodeAndVadMs = max(1L, (System.nanoTime() - decodeStartNs) / 1_000_000L)
+
+        // Stage 2: Real ASR (SenseVoice-Small INT8 + Cohere Transcribe 2.0)
+        val srcForAsr = when (resolvedPreset) {
+            "ja" -> CohereLanguage.JA
+            "zh" -> CohereLanguage.ZH
+            "en" -> CohereLanguage.EN
+            else -> prefs.sourceLanguage
+        }
+        var svMs = 0L
+        var svTranscript = ""
+        val hadSvLoaded = senseVoiceEngine != null
+        if (hadSvLoaded || com.cohere.transcribe.desktop.model.SenseVoiceModelPack.SENSEVOICE_SMALL_INT8.isDownloaded()) {
+            try {
+                if (!hadSvLoaded) loadSenseVoice((threads / 2).coerceIn(2, 4)).getOrThrow()
+                val sv = senseVoiceEngine ?: error("SenseVoice unavailable")
+                val svRes = sv.transcribe(wavSamples, srcForAsr)
+                svMs = svRes.inferenceTimeMs
+                svTranscript = svRes.text.trim()
+                asrResults.add(
+                    DesktopAsrBenchmarkEntry(
+                        engineId = "sensevoice_small_int8",
+                        engineName = "SenseVoice-Small INT8",
+                        status = DesktopBenchmarkStatus.MEASURED,
+                        asrMs = svRes.inferenceTimeMs,
+                        ttftMs = svRes.inferenceTimeMs,
+                        rtf = svRes.rtf,
+                        transcript = svTranscript,
+                        note = "${svRes.detectedLanguageCode} • ${svRes.eventTag}"
+                    )
+                )
+            } catch (t: Throwable) {
+                asrResults.add(
+                    DesktopAsrBenchmarkEntry(
+                        engineId = "sensevoice_small_int8",
+                        engineName = "SenseVoice-Small INT8",
+                        status = DesktopBenchmarkStatus.FAILED,
+                        note = t.message?.take(60).orEmpty()
+                    )
+                )
+            } finally {
+                if (!hadSvLoaded) unloadSenseVoice()
+            }
+        } else {
+            asrResults.add(
+                DesktopAsrBenchmarkEntry(
+                    engineId = "sensevoice_small_int8",
+                    engineName = "SenseVoice-Small INT8",
+                    status = DesktopBenchmarkStatus.NOT_INSTALLED,
+                    note = pickText(lang, "未下載 (228 MB)", "Not installed (228 MB)", "未導入 (228 MB)", "미설치 (228 MB)", "未下载 (228 MB)")
+                )
             )
         }
+
+        var cohereMs = 0L
+        var cohereTranscript = ""
+        val curCohere = engine
+        if (curCohere != null) {
+            try {
+                val cRes = curCohere.transcribe(
+                    audioSamples = wavSamples,
+                    language = srcForAsr,
+                    mode = prefs.transcriptMode,
+                    enableRepetitionGuard = true
+                )
+                cohereMs = cRes.inferenceTimeMs
+                cohereTranscript = cRes.text.trim()
+                asrResults.add(
+                    DesktopAsrBenchmarkEntry(
+                        engineId = prefs.selectedModelVariant.id,
+                        engineName = prefs.selectedModelVariant.displayName(lang),
+                        status = DesktopBenchmarkStatus.MEASURED,
+                        asrMs = cRes.inferenceTimeMs,
+                        ttftMs = cRes.firstTokenLatencyMs,
+                        rtf = cRes.rtf,
+                        transcript = cohereTranscript,
+                        note = cRes.modelInfo.providerLabel
+                    )
+                )
+            } catch (t: Throwable) {
+                asrResults.add(
+                    DesktopAsrBenchmarkEntry(
+                        engineId = prefs.selectedModelVariant.id,
+                        engineName = prefs.selectedModelVariant.displayName(lang),
+                        status = DesktopBenchmarkStatus.FAILED,
+                        note = t.message?.take(60).orEmpty()
+                    )
+                )
+            }
+        } else {
+            asrResults.add(
+                DesktopAsrBenchmarkEntry(
+                    engineId = prefs.selectedModelVariant.id,
+                    engineName = "Cohere Transcribe 2.0",
+                    status = DesktopBenchmarkStatus.NOT_INSTALLED,
+                    note = pickText(lang, "請先載入 Cohere 模型", "Load Cohere model first", "先に Cohere を読込", "Cohere 모델 먼저 로드", "请先加载 Cohere 模型")
+                )
+            )
+        }
+
+        if (svMs > 0L && cohereMs > 0L) {
+            asrResults.add(
+                DesktopAsrBenchmarkEntry(
+                    engineId = "dual_model",
+                    engineName = pickText(lang, "雙模型 (SV 首句 + Cohere 精修)", "Dual-Model (SV Draft + Cohere)", "デュアル (SV 先行 + Cohere)", "이중 모델 (SV 초안 + Cohere)", "双模型 (SV 首句 + Cohere 精修)"),
+                    status = DesktopBenchmarkStatus.MEASURED,
+                    asrMs = svMs,
+                    ttftMs = svMs,
+                    rtf = if (audioDurSec > 0.0) (svMs / 1000.0) / audioDurSec else 0.0,
+                    transcript = cohereTranscript.ifBlank { svTranscript },
+                    note = "首句 ${svMs}ms / 精修 ${cohereMs}ms"
+                )
+            )
+        }
+
+        val primaryAsrMs = when {
+            prefs.asrExecutionMode == com.cohere.transcribe.core.AsrExecutionMode.FAST_STREAMING && svMs > 0L -> svMs
+            prefs.asrExecutionMode == com.cohere.transcribe.core.AsrExecutionMode.DUAL_MODEL && svMs > 0L -> svMs
+            cohereMs > 0L -> cohereMs
+            svMs > 0L -> svMs
+            else -> 0L
+        }
+        val effectiveTranscript = when {
+            cohereTranscript.isNotBlank() -> cohereTranscript
+            svTranscript.isNotBlank() -> svTranscript
+            resolvedPreset == "ja" -> "うちの中学は弁当制で、持っていけない場合は、50円の学校販売のパンを買う。"
+            resolvedPreset == "zh" -> "開飯時間早上9點至下午5點。"
+            else -> "The tribal chieftain called for the boy, and presented him with fifty pieces of gold."
+        }
+        val sampleSrc = when (resolvedPreset) {
+            "ja" -> CohereLanguage.JA
+            "zh" -> CohereLanguage.ZH
+            "en" -> CohereLanguage.EN
+            else -> CohereLanguage.AUTO
+        }
+        val txTarget = if (sampleSrc == CohereLanguage.ZH && targetLanguage == TargetLanguage.ZH_TW) {
+            TargetLanguage.EN
+        } else {
+            targetLanguage
+        }
+        val samples = listOf(sampleSrc to effectiveTranscript)
 
         suspend fun measureEngine(
             id: DesktopGuideEngineId,
@@ -1331,7 +1717,8 @@ class DesktopEngineHub(
         ): DesktopBenchmarkEntry {
             val guide = DesktopModelGuideCatalog.engineGuide(id, lang)
             return try {
-                runCatching { block(warmupSrc, warmupText) }
+                // Warmup uses a distinct token with bypassCache=true so real sentence is ALWAYS cold-translated!
+                runCatching { block(sampleSrc, if (sampleSrc == CohereLanguage.JA) "テスト。" else if (sampleSrc == CohereLanguage.ZH) "你好。" else "Ready.") }
                 var totalMs = 0L
                 var totalChars = 0
                 var lastSample = ""
@@ -1345,6 +1732,7 @@ class DesktopEngineHub(
                 }
                 val avgMs = (totalMs / samples.size).coerceAtLeast(1L)
                 val charsPerSec = totalChars / (totalMs.coerceAtLeast(1L) / 1000.0)
+                val e2eMs = decodeAndVadMs + primaryAsrMs + avgMs
                 DesktopBenchmarkEntry(
                     engineId = id,
                     engineName = guide.title,
@@ -1352,11 +1740,12 @@ class DesktopEngineHub(
                     avgLatencyMs = avgMs,
                     charsPerSec = charsPerSec,
                     sampleTranslation = lastSample,
+                    e2eLatencyMs = e2eMs,
                     note = when {
-                        avgMs < 150L -> pickText(lang, "極速 (<150ms)", "Ultra Fast", "超高速", "초고속", "极速 (<150ms)")
-                        avgMs < 450L -> pickText(lang, "流暢 (150–450ms)", "Smooth", "快適", "쾌적", "流畅 (150–450ms)")
-                        avgMs < 900L -> pickText(lang, "一般 (450–900ms)", "Moderate", "標準", "보통", "一般 (450–900ms)")
-                        else -> pickText(lang, "偏慢 (>900ms)", "Heavy", "やや遅い", "다소 느림", "偏慢 (>900ms)")
+                        avgMs < 150L -> pickText(lang, "極速 (<150ms • 無快取)", "Ultra Fast (uncached)", "超高速 (非キャッシュ)", "초고속 (비캐시)", "极速 (<150ms • 无缓存)")
+                        avgMs < 450L -> pickText(lang, "流暢 (150–450ms • 無快取)", "Smooth (uncached)", "快適 (非キャッシュ)", "쾌적 (비캐시)", "流畅 (150–450ms • 无缓存)")
+                        avgMs < 900L -> pickText(lang, "一般 (450–900ms • 無快取)", "Moderate (uncached)", "標準 (非キャッシュ)", "보통 (비캐시)", "一般 (450–900ms • 无缓存)")
+                        else -> pickText(lang, "偏慢 (>900ms • 無快取)", "Heavy (uncached)", "やや遅い (非キャッシュ)", "다소 느림 (비캐시)", "偏慢 (>900ms • 无缓存)")
                     }
                 )
             } catch (ce: CancellationException) {
@@ -1383,7 +1772,7 @@ class DesktopEngineHub(
                         engineId = DesktopGuideEngineId.OPUS_MT_CT2,
                         engineName = opusGuide.title,
                         status = DesktopBenchmarkStatus.NOT_INSTALLED,
-                        note = pickText(lang, "請點擊「一鍵全裝 16 組 OPUS-MT 語言包」", "Install the 16-pack OPUS-MT bundle first", "16パック一括導入を実行してください", "OPUS-MT 16개 일괄 설치 필요", "请点击「一键全装 16 组 OPUS-MT」")
+                        note = pickText(lang, "請點擊「一鍵全裝 17 組 OPUS-MT 語言包」", "Install the 17-pack OPUS-MT bundle first", "17パック一括導入を実行してください", "OPUS-MT 17개 일괄 설치 필요", "请点击「一键全装 17 组 OPUS-MT」")
                     )
                 )
             } else {
@@ -1395,11 +1784,12 @@ class DesktopEngineHub(
                             ctranslate2.translate(
                                 text = text,
                                 sourceLanguage = src,
-                                targetLanguage = targetLanguage,
+                                targetLanguage = txTarget,
                                 preferredMode = "opus_mt",
                                 convertChineseToTraditional = convertTw,
                                 isInterim = false,
-                                numThreads = threads
+                                numThreads = threads,
+                                bypassCache = true
                             )
                         },
                         cleanup = { if (!keepCt2) ctranslate2.unload() }
@@ -1428,11 +1818,12 @@ class DesktopEngineHub(
                             ctranslate2.translate(
                                 text = text,
                                 sourceLanguage = src,
-                                targetLanguage = targetLanguage,
+                                targetLanguage = txTarget,
                                 preferredMode = "m2m100",
                                 convertChineseToTraditional = convertTw,
                                 isInterim = false,
-                                numThreads = threads
+                                numThreads = threads,
+                                bypassCache = true
                             )
                         },
                         cleanup = { if (!keepCt2) ctranslate2.unload() }
@@ -1460,10 +1851,11 @@ class DesktopEngineHub(
                             marianTranslator.translate(
                                 text = text,
                                 sourceLanguage = src,
-                                targetLanguage = targetLanguage,
+                                targetLanguage = txTarget,
                                 convertChineseToTraditional = convertTw,
                                 isInterim = false,
-                                numThreads = threads
+                                numThreads = threads,
+                                bypassCache = true
                             )
                         },
                         cleanup = { if (!keepMarian) marianTranslator.unload() }
@@ -1502,9 +1894,10 @@ class DesktopEngineHub(
                             translationRouter.localOnnx.translate(
                                 text = text,
                                 sourceLanguage = src,
-                                targetLanguage = targetLanguage,
+                                targetLanguage = txTarget,
                                 convertChineseToTraditional = convertTw,
-                                isInterim = false
+                                isInterim = false,
+                                bypassCache = true
                             )
                         },
                         cleanup = { if (!keepOnnx) translationRouter.localOnnx.unloadModel() }
@@ -1533,12 +1926,13 @@ class DesktopEngineHub(
                             embeddedGguf.translate(
                                 text = text,
                                 sourceLanguage = src,
-                                targetLanguage = targetLanguage,
+                                targetLanguage = txTarget,
                                 variant = downloadedHy,
                                 useGpu = useGpu,
                                 numThreads = threads,
                                 convertChineseToTraditional = convertTw,
-                                isInterim = false
+                                isInterim = false,
+                                bypassCache = true
                             )
                         },
                         cleanup = { if (!keepHy) embeddedGguf.unload() }
@@ -1567,12 +1961,13 @@ class DesktopEngineHub(
                             embeddedGguf.translate(
                                 text = text,
                                 sourceLanguage = src,
-                                targetLanguage = targetLanguage,
+                                targetLanguage = txTarget,
                                 variant = gemmaVariant,
                                 useGpu = useGpu,
                                 numThreads = threads,
                                 convertChineseToTraditional = convertTw,
-                                isInterim = false
+                                isInterim = false,
+                                bypassCache = true
                             )
                         },
                         cleanup = { if (!keepGemma) embeddedGguf.unload() }
@@ -1589,15 +1984,15 @@ class DesktopEngineHub(
                             translationRouter.googleDirect.translate(
                                 text = text,
                                 sourceCodeHint = src.code,
-                                targetLanguage = targetLanguage,
-                                isInterim = false
+                                targetLanguage = txTarget,
+                                isInterim = false,
+                                bypassCache = true
                             )
                         }
                     )
                 )
             }
 
-            // Pick best recommendation (favor measured offline <= 450ms, then fastest measured)
             val measured = entries.filter { it.status == DesktopBenchmarkStatus.MEASURED }
             val fastOffline = measured
                 .filter { it.engineId != DesktopGuideEngineId.GOOGLE_DIRECT && it.avgLatencyMs <= 450L }
@@ -1608,38 +2003,45 @@ class DesktopEngineHub(
             val reason = when {
                 fastOffline != null -> pickText(
                     lang,
-                    "實測推薦：${fastOffline.engineName}（平均 ${fastOffline.avgLatencyMs} ms，極速離線且穩定）",
-                    "Recommended: ${fastOffline.engineName} (${fastOffline.avgLatencyMs} ms avg, fast offline)",
-                    "推奨：${fastOffline.engineName}（平均 ${fastOffline.avgLatencyMs} ms・高速オフライン）",
-                    "추천: ${fastOffline.engineName} (평균 ${fastOffline.avgLatencyMs} ms, 빠른 오프라인)",
-                    "实测推荐：${fastOffline.engineName}（平均 ${fastOffline.avgLatencyMs} ms，极速离线且稳定）"
+                    "實測 #$runNumber 推薦：${fastOffline.engineName}（無快取翻譯 ${fastOffline.avgLatencyMs} ms • 端到端 ${fastOffline.e2eLatencyMs} ms）",
+                    "Run #$runNumber recommended: ${fastOffline.engineName} (uncached MT ${fastOffline.avgLatencyMs} ms • E2E ${fastOffline.e2eLatencyMs} ms)",
+                    "実測 #$runNumber 推奨：${fastOffline.engineName}（非キャッシュ ${fastOffline.avgLatencyMs} ms・E2E ${fastOffline.e2eLatencyMs} ms）",
+                    "실측 #$runNumber 추천: ${fastOffline.engineName} (비캐시 ${fastOffline.avgLatencyMs} ms · E2E ${fastOffline.e2eLatencyMs} ms)",
+                    "实测 #$runNumber 推荐：${fastOffline.engineName}（无缓存翻译 ${fastOffline.avgLatencyMs} ms • 端到端 ${fastOffline.e2eLatencyMs} ms）"
                 )
                 best != null && best.status == DesktopBenchmarkStatus.MEASURED -> pickText(
                     lang,
-                    "實測最快：${best.engineName}（平均 ${best.avgLatencyMs} ms）；若希望免網路極速字幕，建議一鍵全裝 OPUS-MT 全套語言包。",
-                    "Fastest measured: ${best.engineName} (${best.avgLatencyMs} ms). Install the OPUS-MT 16-pack bundle for fastest offline subtitles.",
-                    "最速実測：${best.engineName}（平均 ${best.avgLatencyMs} ms）。オフライン最速は OPUS-MT 全パックを推奨。",
-                    "최고 속도: ${best.engineName} (평균 ${best.avgLatencyMs} ms). 오프라인은 OPUS-MT 일괄 설치를 권장합니다.",
-                    "实测最快：${best.engineName}（平均 ${best.avgLatencyMs} ms）；若需离线极速字幕，建议一键全装 OPUS-MT。"
+                    "實測 #$runNumber 最快：${best.engineName}（無快取翻譯 ${best.avgLatencyMs} ms • 端到端 ${best.e2eLatencyMs} ms）",
+                    "Run #$runNumber fastest: ${best.engineName} (uncached MT ${best.avgLatencyMs} ms • E2E ${best.e2eLatencyMs} ms)",
+                    "実測 #$runNumber 最速：${best.engineName}（非キャッシュ ${best.avgLatencyMs} ms・E2E ${best.e2eLatencyMs} ms）",
+                    "실측 #$runNumber 최고: ${best.engineName} (비캐시 ${best.avgLatencyMs} ms · E2E ${best.e2eLatencyMs} ms)",
+                    "实测 #$runNumber 最快：${best.engineName}（无缓存翻译 ${best.avgLatencyMs} ms • 端到端 ${best.e2eLatencyMs} ms）"
                 )
                 else -> pickText(
                     lang,
-                    "尚未偵測到已安裝的離線翻譯包，預設推薦點擊「一鍵全裝全部 16 組 OPUS-MT 語言包」（0 MB 顯存、即時字幕最流暢）。",
-                    "No offline packs installed yet. Recommended default: install the 16-pack OPUS-MT bundle (0 MB VRAM, lowest latency).",
-                    "オフライン翻訳パックが未導入です。既定推奨の OPUS-MT 全 16 パック導入をおすすめします。",
-                    "설치된 오프라인 팩이 없습니다. 기본 추천인 OPUS-MT 16개 일괄 설치를 권장합니다.",
-                    "尚未安装离线翻译包，默认推荐点击「一键全装全部 16 组 OPUS-MT」（0 MB 显存、实时最流畅）。"
+                    "尚未偵測到已安裝的離線翻譯包，預設推薦點擊「一鍵全裝全部 17 組 OPUS-MT 語言包」（0 MB 顯存、含日→中單跳直譯）。",
+                    "No offline packs installed yet. Recommended: install the 17-pack OPUS-MT bundle (incl. direct JA→ZH).",
+                    "オフライン翻訳パック未導入。既定推奨の OPUS-MT 全 17 パック導入をおすすめします。",
+                    "설치된 오프라인 팩이 없습니다. OPUS-MT 17개 일괄 설치를 권장합니다.",
+                    "尚未安装离线翻译包，推荐点击「一键全装全部 17 组 OPUS-MT」（含日→中单跳直译）。"
                 )
             }
 
             val report = DesktopBenchmarkReport(
-                targetLanguage = targetLanguage,
+                targetLanguage = txTarget,
                 entries = entries.sortedWith(
                     compareBy<DesktopBenchmarkEntry> { it.status != DesktopBenchmarkStatus.MEASURED }
                         .thenBy { if (it.status == DesktopBenchmarkStatus.MEASURED) it.avgLatencyMs else Long.MAX_VALUE }
                 ),
                 recommendedEngineId = best?.engineId,
-                recommendationReason = reason
+                recommendationReason = reason,
+                audioLabel = audioLabel,
+                audioDurationSec = audioDurSec,
+                decodeAndVadMs = decodeAndVadMs,
+                asrResults = asrResults,
+                asrTranscript = effectiveTranscript,
+                cacheBypassed = true,
+                runNumber = runNumber
             )
             _benchmarkReport.value = report
             refreshMemorySnapshot()
@@ -1679,6 +2081,8 @@ class DesktopEngineHub(
         flushHistoryNow()
         runCatching { engine?.close() }
         engine = null
+        runCatching { senseVoiceEngine?.close() }
+        senseVoiceEngine = null
         translationRouter.close()
         bgIoScope.cancel()
     }

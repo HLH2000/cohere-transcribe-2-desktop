@@ -176,3 +176,47 @@ public enum IOSModelVariant: String, CaseIterable, Identifiable, Codable, Sendab
         physicalMemoryGB >= 10.0
     }
 }
+
+public enum IOSSenseVoicePack {
+    public static let id = "sensevoice_small_int8"
+    public static let displayNameZh = "SenseVoice-Small INT8（高速草稿）"
+    public static let totalApproxBytes: Int64 = 229_236_000
+
+    public static let files: [IOSModelFileSpec] = [
+        IOSModelFileSpec(
+            fileName: "model.int8.onnx",
+            urlString: "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/model.int8.onnx",
+            expectedSizeBytes: 228_897_000
+        ),
+        IOSModelFileSpec(
+            fileName: "tokens.txt",
+            urlString: "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/tokens.txt",
+            expectedSizeBytes: 339_000
+        )
+    ]
+
+    public static func directoryURL() -> URL {
+        let url = IOSModelVariant.modelsRootURL.appendingPathComponent(id, isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    public static func isDownloaded() -> Bool {
+        let dir = directoryURL()
+        let fm = FileManager.default
+        let okFiles = files.allSatisfy { spec in
+            let url = dir.appendingPathComponent(spec.fileName)
+            guard let attrs = try? fm.attributesOfItem(atPath: url.path),
+                  let size = attrs[.size] as? NSNumber else {
+                return false
+            }
+            return size.int64Value >= (spec.expectedSizeBytes * 90) / 100
+        }
+        return okFiles && resolvePaths() != nil
+    }
+
+    public static func resolvePaths() -> SenseVoiceModelPaths? {
+        SenseVoiceModelPaths.resolveFromDirectory(directoryURL())
+    }
+}
+

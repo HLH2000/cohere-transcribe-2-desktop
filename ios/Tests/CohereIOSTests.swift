@@ -395,7 +395,7 @@ final class CohereIOSTests: XCTestCase {
 
     @MainActor
     func testV3FeaturesAndClearSemantics() {
-        XCTAssertEqual(IOSMarianModelPack.allCases.count, 6)
+        XCTAssertEqual(IOSMarianModelPack.allCases.count, 7)
 
         let suiteName = "com.cohere.transcribe.tests.v3.\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suiteName) else {
@@ -745,5 +745,73 @@ final class CohereIOSTests: XCTestCase {
         XCTAssertEqual(TranscriptSanitizer.filterLiveTranscript("あはは", avgLogProb: -0.60, snrDb: 5.0), "")
         XCTAssertEqual(TranscriptSanitizer.filterLiveTranscript("[笑]"), "")
         XCTAssertEqual(TranscriptSanitizer.filterLiveTranscript("ふふふふふ"), "")
+    }
+
+    func testV34DualModelStabilizerClauseCacheDirectRouteAndWavReader() throws {
+        // 1. LocalAgreement-2 word-boundary stability
+        let stab = LocalAgreementStabilizer()
+        let first = stab.observe("Hello everyone welcome to the")
+        XCTAssertEqual(first.stablePrefix, "")
+        let second = stab.observe("Hello everyone welcome to our stream")
+        XCTAssertEqual(second.stablePrefix, "Hello everyone welcome to")
+        stab.reset()
+        XCTAssertEqual(stab.observe("你好世界").stablePrefix, "")
+
+        // 2. DualModelReconciler favors Cohere refinement and suppresses dual silence
+        let refined = DualModelReconciler.reconcile(
+            draftText: "50 pieces of code",
+            draftIsSpeech: true,
+            cohereText: "fifty pieces of gold",
+            cohereAvgLogProb: -0.3,
+            cohereNoSpeechProb: 0.05
+        )
+        XCTAssertTrue(refined.shouldUpdateDisplay)
+        XCTAssertTrue(refined.shouldRetranslate)
+        XCTAssertEqual(refined.finalText, "fifty pieces of gold")
+
+        let ghost = DualModelReconciler.reconcile(
+            draftText: "hmm",
+            draftIsSpeech: false,
+            cohereText: "",
+            cohereAvgLogProb: -3.0,
+            cohereNoSpeechProb: 0.85
+        )
+        XCTAssertEqual(ghost.finalText, "")
+        XCTAssertTrue(ghost.shouldUpdateDisplay)
+
+        // 3. IncrementalClauseTranslator splits 3+ word clauses and caches completed prefix
+        let clauses = IncrementalClauseTranslator.splitIntoClauses("Hello everyone today, welcome to the live stream,")
+        XCTAssertEqual(clauses.count, 2)
+        let ct = IncrementalClauseTranslator()
+        let k1 = ct.makeClauseKey(src: "en", tgt: "zh-TW", backend: "marian_mt", text: clauses[0])
+        ct.putClause(k1, "各位今天好，")
+        XCTAssertEqual(ct.getClause(k1), "各位今天好，")
+        XCTAssertEqual(ct.joinClauses(["各位今天好，", "歡迎來到直播，"], tgtCode: "zh-TW"), "各位今天好，歡迎來到直播，")
+
+        // 4. Direct zh -> ja MarianMT route
+        let packs: Set<IOSMarianModelPack> = [.zhJa, .zhEn, .enMul]
+        let plan = IOSMarianOnnxTranslator.planRoute(
+            sourceBase: "zh",
+            targetBase: "ja",
+            targetLanguage: .ja,
+            installedPacks: packs
+        )
+        XCTAssertEqual(plan, .direct(pack: .zhJa, prefixTag: nil))
+
+        // 5. Persistent asrExecutionMode default & round-trip
+        let suiteName = "com.cohere.transcribe.tests.v34.\(UUID().uuidString)"
+        if let defaults = UserDefaults(suiteName: suiteName) {
+            let prefs = IOSPreferences(defaults: defaults)
+            XCTAssertEqual(prefs.asrExecutionMode, .dualModel)
+            prefs.asrExecutionMode = .fastStreaming
+            let reloaded = IOSPreferences(defaults: defaults)
+            XCTAssertEqual(reloaded.asrExecutionMode, .fastStreaming)
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+
+        // 6. Bundled benchmark WAV reader
+        let enWav = try WavBenchmarkReader.loadBundled(preset: "en")
+        XCTAssertGreaterThan(enWav.samples.count, 16_000)
+        XCTAssertTrue(enWav.label.contains("英文"))
     }
 }
