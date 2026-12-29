@@ -784,7 +784,7 @@ final class CohereIOSTests: XCTestCase {
         XCTAssertEqual(clauses.count, 2)
         let ct = IncrementalClauseTranslator()
         let k1 = ct.makeClauseKey(src: "en", tgt: "zh-TW", backend: "marian_mt", text: clauses[0])
-        ct.putClause(k1, "各位今天好，")
+        ct.putClause(k1, value: "各位今天好，")
         XCTAssertEqual(ct.getClause(k1), "各位今天好，")
         XCTAssertEqual(ct.joinClauses(["各位今天好，", "歡迎來到直播，"], tgtCode: "zh-TW"), "各位今天好，歡迎來到直播，")
 
