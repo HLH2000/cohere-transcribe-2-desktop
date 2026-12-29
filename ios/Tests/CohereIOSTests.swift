@@ -672,9 +672,12 @@ final class CohereIOSTests: XCTestCase {
         var p: Float = 0.22
         let seg = LiveSpeechSegmenter(config: VadConfig(enableInterim: false, autoVadEnabled: true), speechProbProvider: { _ in p })
         for idx in 0..<140 {
-            let f = (0..<n).map { i -> Float in
-                let t = Double(idx * n + i) / Double(sr)
-                return Float(0.09 * (0.55 * sin(2.0 * Double.pi * 120.0 * t) + 0.30 * sin(2.0 * Double.pi * 240.0 * t) + 0.15 * sin(2.0 * Double.pi * 1046.0 * t)))
+            let f: [Float] = (0..<n).map { i in
+                let t: Double = Double(idx * n + i) / Double(sr)
+                let h1: Double = 0.55 * sin(2.0 * Double.pi * 120.0 * t)
+                let h2: Double = 0.30 * sin(2.0 * Double.pi * 240.0 * t)
+                let h3: Double = 0.15 * sin(2.0 * Double.pi * 1046.0 * t)
+                return Float(0.09 * (h1 + h2 + h3))
             }
             _ = seg.processSamples(f)
         }
@@ -692,9 +695,13 @@ final class CohereIOSTests: XCTestCase {
         p = 0.62
         var trailerEvents: [SegmenterEvent] = []
         for idx in 0..<45 {
-            let f = (0..<n).map { i -> Float in
-                let t = Double(idx * n + i) / Double(sr)
-                return Float(0.22 * (0.55 * sin(2.0 * Double.pi * 95.0 * t) + 0.20 * sin(2.0 * Double.pi * 190.0 * t) + 0.15 * sin(2.0 * Double.pi * 4800.0 * t) + 0.10 * nextGauss()))
+            let f: [Float] = (0..<n).map { i in
+                let t: Double = Double(idx * n + i) / Double(sr)
+                let h1: Double = 0.55 * sin(2.0 * Double.pi * 95.0 * t)
+                let h2: Double = 0.20 * sin(2.0 * Double.pi * 190.0 * t)
+                let h3: Double = 0.15 * sin(2.0 * Double.pi * 4800.0 * t)
+                let ns: Double = 0.10 * nextGauss()
+                return Float(0.22 * (h1 + h2 + h3 + ns))
             }
             trailerEvents.append(contentsOf: trailerSeg.processSamples(f))
         }
@@ -712,10 +719,15 @@ final class CohereIOSTests: XCTestCase {
         }
         var rescued = 0
         for idx in 0..<20 {
-            let env = 0.55 + 0.45 * sin(2.0 * Double.pi * 3.0 * Double(idx * n) / Double(sr))
-            let f = (0..<n).map { i -> Float in
-                let t = Double(idx * n + i) / Double(sr)
-                return Float(0.022 * env * (0.35 * sin(2.0 * Double.pi * 115.0 * t) + 0.30 * sin(2.0 * Double.pi * 480.0 * t) + 0.20 * sin(2.0 * Double.pi * 1150.0 * t) + 0.15 * nextGauss() * 0.7) + nextGauss() * 0.0012)
+            let env: Double = 0.55 + 0.45 * sin(2.0 * Double.pi * 3.0 * Double(idx * n) / Double(sr))
+            let f: [Float] = (0..<n).map { i in
+                let t: Double = Double(idx * n + i) / Double(sr)
+                let h1: Double = 0.35 * sin(2.0 * Double.pi * 115.0 * t)
+                let h2: Double = 0.30 * sin(2.0 * Double.pi * 480.0 * t)
+                let h3: Double = 0.20 * sin(2.0 * Double.pi * 1150.0 * t)
+                let br: Double = 0.15 * nextGauss() * 0.7
+                let bg: Double = nextGauss() * 0.0012
+                return Float(0.022 * env * (h1 + h2 + h3 + br) + bg)
             }
             let m = analyzer.analyzeFrame(f, length: n, rms: EnergyVadDetector.computeRms(f, length: n))
             if analyzer.fuseSpeechProbability(sileroProb: 0.36, metrics: m, autoVadEnabled: true) > 0.36 {
