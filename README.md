@@ -1,4 +1,4 @@
-**English** | [繁體中文 (台灣)](README.zh-TW.md)
+**English** | [繁體中文 ](README.zh-TW.md)
 
 # Cohere Transcribe 2.0
 
