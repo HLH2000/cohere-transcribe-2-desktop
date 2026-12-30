@@ -923,7 +923,7 @@ final class CohereIOSTests: XCTestCase {
             sourceText: "軟體測試",
             convertedText: "軟體特例",
             entries: [GlossaryEntry(canonical: "軟體", targetTerm: "软件特例")],
-            toTraditionalFn: { $0.replacingOccurrences(of: "软", with: "軟").replacingOccurrences(of: "体", with: "體") }
+            toTraditionalFn: { $0.replacingOccurrences(of: "软件", with: "軟體") }
         )
         XCTAssertEqual(preserved, "软件特例")
 
