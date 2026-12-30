@@ -121,6 +121,7 @@ fun TranscribeTab(
     permissionPermanentlyDenied: Boolean,
     onToggleNoHistoryMode: (Boolean) -> Unit,
     onClearLiveDisplayOnly: () -> Unit,
+    onExportLiveTxt: () -> Unit = {},
     onDismissOnboarding: () -> Unit,
     onReopenOnboarding: () -> Unit
 ) {
@@ -318,6 +319,7 @@ fun TranscribeTab(
                     onRequestOverlayPermission = onRequestOverlayPermission,
                     onNavigateToModels = onNavigateToModels,
                     onClearLiveDisplayOnly = onClearLiveDisplayOnly,
+                    onExportLiveTxt = onExportLiveTxt,
                     onCopy = onCopy,
                     onShare = onShare
                 )
@@ -443,12 +445,18 @@ fun TranscribeTab(
                                 ) {
                                     Text(pickText(lang, "儲存字幕檔", "Save File", "ファイル保存", "파일 저장", "保存字幕文件"))
                                 }
+                                if (state.mediaExportFormat != SubtitleExportFormat.TXT) {
+                                    OutlinedButton(
+                                        onClick = { onSaveMediaExport(SubtitleExportFormat.TXT, state.mediaExportTrack) }
+                                    ) {
+                                        Text(pickText(lang, ".TXT", ".TXT", ".TXT", ".TXT", ".TXT"))
+                                    }
+                                }
                                 OutlinedButton(
-                                    onClick = { onShareMediaExport(state.mediaExportFormat, state.mediaExportTrack) },
-                                    modifier = Modifier.weight(1f)
+                                    onClick = { onShareMediaExport(state.mediaExportFormat, state.mediaExportTrack) }
                                 ) {
                                     Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
                                     Text(strings.share)
                                 }
                             }
@@ -537,6 +545,7 @@ private fun LiveSubtitleWorkspace(
     onRequestOverlayPermission: () -> Unit,
     onNavigateToModels: () -> Unit,
     onClearLiveDisplayOnly: () -> Unit,
+    onExportLiveTxt: () -> Unit = {},
     onCopy: (String, String) -> Unit,
     onShare: (String) -> Unit
 ) {
@@ -727,6 +736,14 @@ private fun LiveSubtitleWorkspace(
                     )
                     if (live.recentLines.isNotEmpty() || live.interimOriginal.isNotBlank()) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (live.recentLines.isNotEmpty() || live.latestOriginal.isNotBlank()) {
+                                TextButton(onClick = onExportLiveTxt) {
+                                    Text(
+                                        pickText(lang, "匯出 .TXT", ".TXT", ".TXT", ".TXT", "导出 .TXT"),
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                            }
                             TextButton(onClick = onClearLiveDisplayOnly) {
                                 Text(
                                     pickText(lang, "清空畫面", "Clear", "消去", "지우기", "清空画面"),

@@ -67,13 +67,25 @@ class AndroidV3FeaturesTest {
         assertTrue(noisyTel.effectiveStartThreshold > 0.45f)
         assertEquals(com.cohere.transcribe.core.AutoVadNoiseLevel.BGM_NOISY, noisyTel.noiseLevel)
 
-        // Feed fast sustained speech (two hard-splits) so pace transitions to FAST
+        // Continuous speech without syllabic modulation or short inter-pause must NOT trigger FAST death spiral
         fakeProb = 0.9f
         val speechFrame = FloatArray(512) { 0.12f }
         repeat(280) { seg.processSamples(speechFrame) }
-        val fastTel = seg.autoVadTelemetry()
+        val normalTel = seg.autoVadTelemetry()
+        assertEquals(com.cohere.transcribe.core.AutoVadPace.NORMAL, normalTel.speechPace)
+        assertEquals(320, normalTel.effectiveHangoverMs)
+
+        // Explicit FAST profile tightens hangover to 230ms
+        val fastSeg = com.cohere.transcribe.core.LiveSpeechSegmenter(
+            config = com.cohere.transcribe.core.VadConfig(
+                autoVadEnabled = true,
+                autoVadProfile = com.cohere.transcribe.core.AutoVadProfile.FAST
+            ),
+            speechProbProvider = { fakeProb }
+        )
+        val fastTel = fastSeg.autoVadTelemetry()
         assertEquals(com.cohere.transcribe.core.AutoVadPace.FAST, fastTel.speechPace)
-        assertEquals(200, fastTel.effectiveHangoverMs)
+        assertEquals(230, fastTel.effectiveHangoverMs)
 
         // Verify dynamicInterimCooldownMs = -1 suppresses interims while keeping final splits
         var p = 0.92f
@@ -93,7 +105,7 @@ class AndroidV3FeaturesTest {
     @Test
     fun v35DefaultAsrModeGlossaryAndQwenPromptHint() {
         assertEquals(
-            com.cohere.transcribe.core.AsrExecutionMode.DUAL_PREVIEW_COHERE_FINAL,
+            com.cohere.transcribe.core.AsrExecutionMode.DUAL_MODEL,
             com.cohere.transcribe.core.AsrExecutionMode.fromId("unknown")
         )
         val entries = com.cohere.transcribe.core.GlossaryBiasing.parse("クライエント => クライアント -> 客戶端")

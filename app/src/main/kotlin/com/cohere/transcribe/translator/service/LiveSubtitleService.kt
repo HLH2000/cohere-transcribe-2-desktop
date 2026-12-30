@@ -30,6 +30,7 @@ import androidx.core.content.ContextCompat
 import com.cohere.transcribe.core.AutoVadNoiseLevel
 import com.cohere.transcribe.core.AutoVadPace
 import com.cohere.transcribe.core.CohereLanguage
+import com.cohere.transcribe.core.LiveSpeechSegmenter
 import com.cohere.transcribe.core.SegmenterEvent
 import com.cohere.transcribe.core.SileroVadEngine
 import com.cohere.transcribe.core.StickyLanguageTracker
@@ -96,7 +97,8 @@ class LiveSubtitleService : Service() {
         val effectiveSource: CohereLanguage,
         val readyNs: Long,
         val speechConfidence: Float,
-        val snrDb: Float
+        val snrDb: Float,
+        val previousOverlapText: String = ""
     )
 
     private data class RefinedEntry(
@@ -124,6 +126,9 @@ class LiveSubtitleService : Service() {
     @Volatile private var interimTranslationJob: Job? = null
     @Volatile private var asrRtfEma: Double = 0.25
     @Volatile private var lastInterimFastLane: Boolean = false
+    @Volatile private var activeSegmenter: LiveSpeechSegmenter? = null
+    @Volatile private var lastHardSplitCommittedText: String = ""
+    @Volatile private var nextSegmentHasOverlap: Boolean = false
     private var lastPushedLightTheme: Boolean = false
     private var sileroVad: SileroVadEngine? = null
 
@@ -422,10 +427,11 @@ class LiveSubtitleService : Service() {
             val vad = hub.openSileroVadOrNull()
             sileroVad = vad
             val (segmenter, vadName) = hub.createSegmenter(vad)
+            activeSegmenter = segmenter
             val initFastLane = shouldUseSenseVoiceFor(hub.prefs.sourceLanguage)
             lastInterimFastLane = initFastLane
             if (initFastLane) {
-                segmenter.dynamicInterimCooldownMs = 420
+                segmenter.dynamicInterimCooldownMs = 280
             }
 
             val recorder = try {
@@ -514,15 +520,15 @@ class LiveSubtitleService : Service() {
                         segmenter.dynamicInterimCooldownMs = if (isFast) {
                             when {
                                 rtf > 0.75 -> -1
-                                rtf > 0.45 -> 1_500
-                                rtf > 0.25 -> 650
-                                else -> 400
+                                rtf > 0.45 -> 1_100
+                                rtf > 0.25 -> 450
+                                else -> 280
                             }
                         } else {
                             when {
                                 rtf > 0.75 -> -1
-                                rtf > 0.45 -> 1_600
-                                else -> 850
+                                rtf > 0.45 -> 1_400
+                                else -> 650
                             }
                         }
                     }
@@ -561,13 +567,14 @@ class LiveSubtitleService : Service() {
                                 AutoVadPace.DELIBERATE -> pickText(lang, "慢語速", "Slow", "ゆっくり", "느림", "慢语速")
                             }
                             val thText = String.format(java.util.Locale.US, "%.2f", tel.effectiveStartThreshold)
+                            val rateText = String.format(java.util.Locale.US, "%.1f", tel.syllabicRateHz)
                             pickText(
                                 lang,
-                                "自動 VAD v3.6 • $regimeLabel • $paceLabel • 閾值 $thText • ${tel.effectiveHangoverMs}ms",
-                                "Auto-VAD v3.6 • $regimeLabel • $paceLabel • th $thText • ${tel.effectiveHangoverMs}ms",
-                                "自動 VAD v3.6 • $regimeLabel • $paceLabel • 閾値 $thText • ${tel.effectiveHangoverMs}ms",
-                                "자동 VAD v3.6 • $regimeLabel • $paceLabel • 임계 $thText • ${tel.effectiveHangoverMs}ms",
-                                "自动 VAD v3.6 • $regimeLabel • $paceLabel • 阈值 $thText • ${tel.effectiveHangoverMs}ms"
+                                "自動 VAD v4.0 • $regimeLabel • $paceLabel (${rateText}音節/s) • 閾值 $thText • ${tel.effectiveHangoverMs}ms",
+                                "Auto-VAD v4.0 • $regimeLabel • $paceLabel (${rateText}syl/s) • th $thText • ${tel.effectiveHangoverMs}ms",
+                                "自動 VAD v4.0 • $regimeLabel • $paceLabel (${rateText}音節/s) • 閾値 $thText • ${tel.effectiveHangoverMs}ms",
+                                "자동 VAD v4.0 • $regimeLabel • $paceLabel (${rateText}음절/s) • 임계 $thText • ${tel.effectiveHangoverMs}ms",
+                                "自动 VAD v4.0 • $regimeLabel • $paceLabel (${rateText}音节/s) • 阈值 $thText • ${tel.effectiveHangoverMs}ms"
                             )
                         } else {
                             ""
@@ -726,7 +733,7 @@ class LiveSubtitleService : Service() {
                 onStatus = onStatus,
                 onPartialTranslation = onPartialTranslation
             )
-            if (!out.isDownloadingModel && out.translatedText.isNotBlank() && (!isInterim || clauseTranslator.isClauseBoundaryEnded(text))) {
+            if (!out.isDownloadingModel && out.translatedText.isNotBlank() && (!isInterim || clauseTranslator.isClauseBoundaryEnded(text) || text.trim().length >= 6)) {
                 clauseTranslator.putClause(fullKey, out.translatedText)
             }
             return out
@@ -842,6 +849,9 @@ class LiveSubtitleService : Service() {
             lockedLanguage = synchronized(stickyLock) { stickyTracker.lockedLanguage }
         )
         if (filteredInterim.isBlank() || stopFlag.get() || isPaused.get() || !finalChannel.isEmpty) return
+
+        // Feed ASR semantic endpoint hint directly into Auto-VAD v4.0
+        activeSegmenter?.updateSemanticHint(filteredInterim)
 
         hub.updateLiveOverlayState {
             it.copy(
@@ -993,19 +1003,28 @@ class LiveSubtitleService : Service() {
                             )
                     ) {
                         if (filteredSv.isNotBlank()) {
-                            emitSenseVoiceFinal(
-                                itemId = java.util.UUID.randomUUID().toString(),
-                                filteredDraft = filteredSv,
-                                svRes = svRes,
-                                segment = segment,
-                                configuredSource = configuredSource,
-                                effectiveSource = effectiveSource,
-                                readyNs = readyNs,
-                                queueWaitMs = queueWaitMs,
-                                inputMode = inputMode,
-                                providerLabel = "穩準 • SV 中文",
-                                reasonTag = "${segment.reason} • SV中文"
-                            )
+                            val stitchedSv = stitchAndRecordOverlap(segment, filteredSv)
+                            if (stitchedSv.isNotBlank()) {
+                                emitSenseVoiceFinal(
+                                    itemId = java.util.UUID.randomUUID().toString(),
+                                    filteredDraft = stitchedSv,
+                                    svRes = svRes,
+                                    segment = segment,
+                                    configuredSource = configuredSource,
+                                    effectiveSource = effectiveSource,
+                                    readyNs = readyNs,
+                                    queueWaitMs = queueWaitMs,
+                                    inputMode = inputMode,
+                                    providerLabel = "穩準 • SV 中文",
+                                    reasonTag = "${segment.reason} • SV中文"
+                                )
+                            } else {
+                                hub.updateLiveOverlayState { cur ->
+                                    if (cur.interimOriginal.isEmpty() && cur.interimTranslated.isEmpty()) cur
+                                    else cur.copy(interimOriginal = "", interimTranslated = "")
+                                }
+                                overlay?.update(hub.liveOverlayState.value)
+                            }
                             return
                         }
                     } else if (filteredSv.isNotBlank()) {
@@ -1038,11 +1057,21 @@ class LiveSubtitleService : Service() {
                     return
                 }
                 if (filteredDraft.isNotBlank()) {
+                    val prevOverlap = if (nextSegmentHasOverlap) lastHardSplitCommittedText else ""
+                    val stitchedDraft = stitchAndRecordOverlap(segment, filteredDraft)
+                    if (stitchedDraft.isBlank()) {
+                        hub.updateLiveOverlayState { cur ->
+                            if (cur.interimOriginal.isEmpty() && cur.interimTranslated.isEmpty()) cur
+                            else cur.copy(interimOriginal = "", interimTranslated = "")
+                        }
+                        overlay?.update(hub.liveOverlayState.value)
+                        return
+                    }
                     val itemId = java.util.UUID.randomUUID().toString()
                     val isDualWithCohere = mode == com.cohere.transcribe.core.AsrExecutionMode.DUAL_MODEL && hub.engine != null
                     emitSenseVoiceFinal(
                         itemId = itemId,
-                        filteredDraft = filteredDraft,
+                        filteredDraft = stitchedDraft,
                         svRes = svRes,
                         segment = segment,
                         configuredSource = configuredSource,
@@ -1058,7 +1087,7 @@ class LiveSubtitleService : Service() {
                             PendingRefine(
                                 itemId = itemId,
                                 samples = segment.samples,
-                                draftText = filteredDraft,
+                                draftText = stitchedDraft,
                                 draftIsSpeech = svRes.isSpeechEvent,
                                 draftAvgLogProb = svRes.avgLogProb,
                                 draftDetectedLang = svRes.detectedLanguageCode,
@@ -1066,7 +1095,8 @@ class LiveSubtitleService : Service() {
                                 effectiveSource = effectiveSource,
                                 readyNs = readyNs,
                                 speechConfidence = segment.speechConfidence,
-                                snrDb = segment.snrDb
+                                snrDb = segment.snrDb,
+                                previousOverlapText = prevOverlap
                             )
                         )
                     }
@@ -1103,19 +1133,22 @@ class LiveSubtitleService : Service() {
 
         if (asrOnly == null) {
             if (fallbackSvResult != null && fallbackSvText.isNotBlank()) {
-                emitSenseVoiceFinal(
-                    itemId = java.util.UUID.randomUUID().toString(),
-                    filteredDraft = fallbackSvText,
-                    svRes = fallbackSvResult,
-                    segment = segment,
-                    configuredSource = configuredSource,
-                    effectiveSource = effectiveSource,
-                    readyNs = readyNs,
-                    queueWaitMs = queueWaitMs,
-                    inputMode = inputMode,
-                    providerLabel = "SV 備援",
-                    reasonTag = "${segment.reason} • SV"
-                )
+                val stitchedFb = stitchAndRecordOverlap(segment, fallbackSvText)
+                if (stitchedFb.isNotBlank()) {
+                    emitSenseVoiceFinal(
+                        itemId = java.util.UUID.randomUUID().toString(),
+                        filteredDraft = stitchedFb,
+                        svRes = fallbackSvResult,
+                        segment = segment,
+                        configuredSource = configuredSource,
+                        effectiveSource = effectiveSource,
+                        readyNs = readyNs,
+                        queueWaitMs = queueWaitMs,
+                        inputMode = inputMode,
+                        providerLabel = "SV 備援",
+                        reasonTag = "${segment.reason} • SV"
+                    )
+                }
             }
             return
         }
@@ -1135,19 +1168,22 @@ class LiveSubtitleService : Service() {
         )
         if (filteredFinal.isBlank()) {
             if (fallbackSvResult != null && fallbackSvText.isNotBlank()) {
-                emitSenseVoiceFinal(
-                    itemId = java.util.UUID.randomUUID().toString(),
-                    filteredDraft = fallbackSvText,
-                    svRes = fallbackSvResult,
-                    segment = segment,
-                    configuredSource = configuredSource,
-                    effectiveSource = effectiveSource,
-                    readyNs = readyNs,
-                    queueWaitMs = queueWaitMs,
-                    inputMode = inputMode,
-                    providerLabel = "SV 備援",
-                    reasonTag = "${segment.reason} • SV"
-                )
+                val stitchedFb = stitchAndRecordOverlap(segment, fallbackSvText)
+                if (stitchedFb.isNotBlank()) {
+                    emitSenseVoiceFinal(
+                        itemId = java.util.UUID.randomUUID().toString(),
+                        filteredDraft = stitchedFb,
+                        svRes = fallbackSvResult,
+                        segment = segment,
+                        configuredSource = configuredSource,
+                        effectiveSource = effectiveSource,
+                        readyNs = readyNs,
+                        queueWaitMs = queueWaitMs,
+                        inputMode = inputMode,
+                        providerLabel = "SV 備援",
+                        reasonTag = "${segment.reason} • SV"
+                    )
+                }
                 return
             }
             hub.updateLiveOverlayState { cur ->
@@ -1169,6 +1205,16 @@ class LiveSubtitleService : Service() {
             return
         }
 
+        val stitchedFinal = stitchAndRecordOverlap(segment, filteredFinal)
+        if (stitchedFinal.isBlank()) {
+            hub.updateLiveOverlayState { cur ->
+                if (cur.interimOriginal.isEmpty() && cur.interimTranslated.isEmpty()) cur
+                else cur.copy(interimOriginal = "", interimTranslated = "")
+            }
+            overlay?.update(hub.liveOverlayState.value)
+            return
+        }
+
         // Drop stale unstarted backlog in LOCAL_QWEN mode so local LLM subtitles stay live
         if (hub.prefs.translatorBackend == TranslatorBackend.LOCAL_QWEN) {
             while (translationChannel.tryReceive().isSuccess) {
@@ -1185,8 +1231,8 @@ class LiveSubtitleService : Service() {
         translationChannel.trySend(
             PendingTranslation(
                 asrResult = asrOnly.asrResult,
-                cleanRawText = filteredFinal,
-                displayTranscript = filteredFinal,
+                cleanRawText = stitchedFinal,
+                displayTranscript = stitchedFinal,
                 configuredSource = configuredSource,
                 effectiveSource = effectiveSource,
                 readyNs = readyNs,
@@ -1197,6 +1243,25 @@ class LiveSubtitleService : Service() {
                 seq = utteranceSeq.get()
             )
         )
+    }
+
+    private fun stitchAndRecordOverlap(segment: SegmenterEvent.FinalSegment, text: String): String {
+        val stitched = if (nextSegmentHasOverlap && lastHardSplitCommittedText.isNotBlank()) {
+            com.cohere.transcribe.core.BoundaryOverlapStitcher.deduplicateLeadingOverlap(
+                previousText = lastHardSplitCommittedText,
+                nextText = text
+            )
+        } else {
+            text
+        }
+        if (segment.hasOverlapCarryover && stitched.isNotBlank()) {
+            lastHardSplitCommittedText = stitched
+            nextSegmentHasOverlap = true
+        } else {
+            lastHardSplitCommittedText = ""
+            nextSegmentHasOverlap = false
+        }
+        return stitched
     }
 
     private suspend fun runRefineWorker() {
@@ -1213,7 +1278,7 @@ class LiveSubtitleService : Service() {
             }.getOrNull() ?: continue
 
             val alignedRefined = hub.applyGlossaryToTranscript(coRes.displayTranscript)
-            val filteredRefined = TranscriptSanitizer.filterLiveTranscript(
+            val filteredRefinedRaw = TranscriptSanitizer.filterLiveTranscript(
                 raw = alignedRefined,
                 avgLogProb = coRes.asrResult.avgLogProb,
                 noSpeechProb = coRes.asrResult.noSpeechProb,
@@ -1222,6 +1287,14 @@ class LiveSubtitleService : Service() {
                 expectedSource = req.configuredSource,
                 lockedLanguage = synchronized(stickyLock) { stickyTracker.lockedLanguage }
             )
+            val filteredRefined = if (req.previousOverlapText.isNotBlank() && filteredRefinedRaw.isNotBlank()) {
+                com.cohere.transcribe.core.BoundaryOverlapStitcher.deduplicateLeadingOverlap(
+                    previousText = req.previousOverlapText,
+                    nextText = filteredRefinedRaw
+                )
+            } else {
+                filteredRefinedRaw
+            }
             val outcome = com.cohere.transcribe.core.DualModelReconciler.reconcile(
                 draftText = req.draftText,
                 draftIsSpeech = req.draftIsSpeech,
@@ -1575,6 +1648,9 @@ class LiveSubtitleService : Service() {
         }
         pendingRefines.clear()
         committedLineIds.clear()
+        activeSegmenter = null
+        lastHardSplitCommittedText = ""
+        nextSegmentHasOverlap = false
         while (refineChannel.tryReceive().isSuccess) {
             // Drain stale refinements
         }

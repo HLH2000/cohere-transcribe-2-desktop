@@ -47,8 +47,10 @@ public final class IOSLiveController {
 
     private var committedLineIds: Set<String> = []
     private var pendingRefines: [String: PendingRefine] = [:]
+    private var lastHardSplitCommittedText: String = ""
+    private var nextSegmentHasOverlap: Bool = false
 
-    private var pendingFinal: (samples: [Float], reason: String, readyNs: UInt64)?
+    private var pendingFinal: (samples: [Float], reason: String, readyNs: UInt64, hadOverlap: Bool)?
     private var pendingInterim: [Float]?
 
     public init(hub: IOSEngineHub) {
@@ -84,6 +86,8 @@ public final class IOSLiveController {
         pendingInterim = nil
         committedLineIds.removeAll()
         pendingRefines.removeAll()
+        lastHardSplitCommittedText = ""
+        nextSegmentHasOverlap = false
         stickyTracker.reset()
         agreementStabilizer.reset()
         clauseTranslator.clear()
@@ -115,7 +119,7 @@ public final class IOSLiveController {
         lastInterimFastLane = initFastLane
         stateLock.unlock()
         if initFastLane {
-            segmenter.dynamicInterimCooldownMs = 420
+            segmenter.dynamicInterimCooldownMs = 280
         }
 
         hub.liveState = LiveSubtitleState(
@@ -200,6 +204,8 @@ public final class IOSLiveController {
         pendingInterim = nil
         committedLineIds.removeAll()
         pendingRefines.removeAll()
+        lastHardSplitCommittedText = ""
+        nextSegmentHasOverlap = false
         lastConfigSyncNs = 0
         lastPushedAutoStatus = ""
         asrRtfEma = 0.25
@@ -247,11 +253,11 @@ public final class IOSLiveController {
                 if rtf > 0.75 {
                     seg.dynamicInterimCooldownMs = -1
                 } else if rtf > 0.45 {
-                    seg.dynamicInterimCooldownMs = 1_500
+                    seg.dynamicInterimCooldownMs = 1_100
                 } else if rtf > 0.25 {
-                    seg.dynamicInterimCooldownMs = 650
+                    seg.dynamicInterimCooldownMs = 450
                 } else {
-                    seg.dynamicInterimCooldownMs = 400
+                    seg.dynamicInterimCooldownMs = 280
                 }
             } else {
                 if rtf > 0.75 {
@@ -278,11 +284,12 @@ public final class IOSLiveController {
                     scheduleWorkerIfNeeded()
                 }
             case .finalSegment(let segSamples, let reason):
+                let hadOverlap = seg.lastSegmentHadOverlapCarryover
                 stateLock.lock()
                 pendingInterim = nil
                 utteranceSeq &+= 1
                 agreementStabilizer.reset()
-                pendingFinal = (segSamples, reason, DispatchTime.now().uptimeNanoseconds)
+                pendingFinal = (segSamples, reason, DispatchTime.now().uptimeNanoseconds, hadOverlap)
                 stateLock.unlock()
                 scheduleWorkerIfNeeded()
             }
@@ -312,13 +319,14 @@ public final class IOSLiveController {
                     case .deliberate: paceLabel = iosPickText(lang, zhTW: "慢語速", en: "Slow", ja: "ゆっくり", ko: "느림", zhCN: "慢语速")
                     }
                     let thText = String(format: "%.2f", tel.effectiveStartThreshold)
+                    let rateText = String(format: "%.1fHz", tel.syllabicRateHz)
                     autoStatus = iosPickText(
                         lang,
-                        zhTW: "自動 VAD v3.6 • \(regimeLabel) • \(paceLabel) • 閾值 \(thText) • \(tel.effectiveHangoverMs)ms",
-                        en: "Auto-VAD v3.6 • \(regimeLabel) • \(paceLabel) • th \(thText) • \(tel.effectiveHangoverMs)ms",
-                        ja: "自動 VAD v3.6 • \(regimeLabel) • \(paceLabel) • 閾値 \(thText) • \(tel.effectiveHangoverMs)ms",
-                        ko: "자동 VAD v3.6 • \(regimeLabel) • \(paceLabel) • 임계 \(thText) • \(tel.effectiveHangoverMs)ms",
-                        zhCN: "自动 VAD v3.6 • \(regimeLabel) • \(paceLabel) • 阈值 \(thText) • \(tel.effectiveHangoverMs)ms"
+                        zhTW: "Auto-VAD v4.0 • \(regimeLabel) • \(paceLabel) \(rateText) • 閾值 \(thText) • \(tel.effectiveHangoverMs)ms",
+                        en: "Auto-VAD v4.0 • \(regimeLabel) • \(paceLabel) \(rateText) • th \(thText) • \(tel.effectiveHangoverMs)ms",
+                        ja: "Auto-VAD v4.0 • \(regimeLabel) • \(paceLabel) \(rateText) • 閾値 \(thText) • \(tel.effectiveHangoverMs)ms",
+                        ko: "Auto-VAD v4.0 • \(regimeLabel) • \(paceLabel) \(rateText) • 임계 \(thText) • \(tel.effectiveHangoverMs)ms",
+                        zhCN: "Auto-VAD v4.0 • \(regimeLabel) • \(paceLabel) \(rateText) • 阈值 \(thText) • \(tel.effectiveHangoverMs)ms"
                     )
                 } else {
                     autoStatus = ""
@@ -363,7 +371,12 @@ public final class IOSLiveController {
                 if let finalItem = self.pendingFinal {
                     self.pendingFinal = nil
                     self.stateLock.unlock()
-                    self.processFinal(finalItem.samples, reason: finalItem.reason, readyNs: finalItem.readyNs)
+                    self.processFinal(
+                        finalItem.samples,
+                        reason: finalItem.reason,
+                        readyNs: finalItem.readyNs,
+                        hadOverlap: finalItem.hadOverlap
+                    )
                     continue
                 }
                 if let interimSamples = self.pendingInterim, !self.isPaused {
@@ -473,7 +486,7 @@ public final class IOSLiveController {
                     onPartialTranslation: onPartialTranslation
                 )
             )
-            if !out.translatedText.isEmpty && (!isInterim || clauseTranslator.isClauseBoundaryEnded(clean)) {
+            if !out.translatedText.isEmpty && (!isInterim || clauseTranslator.isClauseBoundaryEnded(clean) || clean.count >= 6) {
                 clauseTranslator.putClause(fullKey, value: out.translatedText)
             }
             return out
@@ -616,6 +629,7 @@ public final class IOSLiveController {
             lockedLanguage: lockedForInterim
         )
         guard !display.isEmpty else { return }
+        activeSegmenter?.updateSemanticHint(display)
 
         let backend = hub.prefs.translatorBackend
         let autoTx = hub.prefs.autoTranslate
@@ -686,7 +700,29 @@ public final class IOSLiveController {
         }
     }
 
-    private func processFinal(_ samples: [Float], reason: String, readyNs: UInt64) {
+    private func stitchAndRecordOverlap(text: String, reason: String, hadOverlap: Bool) -> (stitched: String, prevForRefine: String) {
+        stateLock.lock()
+        let shouldStrip = nextSegmentHasOverlap && !lastHardSplitCommittedText.isEmpty
+        let prevText = shouldStrip ? lastHardSplitCommittedText : ""
+        stateLock.unlock()
+
+        let stitched = shouldStrip
+            ? BoundaryOverlapStitcher.deduplicateLeadingOverlap(previousText: prevText, nextText: text)
+            : text
+
+        stateLock.lock()
+        if hadOverlap && !stitched.isEmpty {
+            nextSegmentHasOverlap = true
+            lastHardSplitCommittedText = stitched
+        } else if reason != "hard_split" {
+            nextSegmentHasOverlap = false
+            lastHardSplitCommittedText = ""
+        }
+        stateLock.unlock()
+        return (stitched, prevText)
+    }
+
+    private func processFinal(_ samples: [Float], reason: String, readyNs: UInt64, hadOverlap: Bool) {
         let queueWaitMs = max(Int64(0), Int64((DispatchTime.now().uptimeNanoseconds - readyNs) / 1_000_000))
         let configured = hub.prefs.sourceLanguage
         let stickyEnabled = hub.prefs.enableStickyAutoLanguage
@@ -751,6 +787,8 @@ public final class IOSLiveController {
                             return
                         }
                         if !displaySv.isEmpty {
+                            let (stitchedSv, _) = stitchAndRecordOverlap(text: displaySv, reason: reason, hadOverlap: hadOverlap)
+                            guard !stitchedSv.isEmpty else { return }
                             let badge = hub.loadedEngine != nil ? "穩準雙模型 • SV 中文優先" : "SenseVoice CPU"
                             let meta = ModelMetadataInfo(
                                 layoutName: "SenseVoice-Small INT8",
@@ -763,12 +801,12 @@ public final class IOSLiveController {
                                 providerLabel: badge
                             )
                             let pseudoRes = TranscriptionResult(
-                                text: displaySv,
+                                text: stitchedSv,
                                 audioDurationSec: svRes.audioDurationSec,
                                 inferenceTimeMs: svRes.inferenceTimeMs,
                                 rtf: svRes.rtf,
                                 chunkCount: 1,
-                                tokenCount: displaySv.count,
+                                tokenCount: stitchedSv.count,
                                 modelInfo: meta,
                                 featureTimeMs: svRes.featureTimeMs,
                                 encoderTimeMs: 0,
@@ -779,7 +817,7 @@ public final class IOSLiveController {
                             )
                             emitFinalizedSubtitle(
                                 itemId: UUID().uuidString,
-                                display: displaySv,
+                                display: stitchedSv,
                                 asrRes: pseudoRes,
                                 reason: "\(reason) • \(badge)",
                                 readyNs: readyNs,
@@ -822,6 +860,8 @@ public final class IOSLiveController {
                         return
                     }
                     if !displaySv.isEmpty {
+                        let (stitchedSv, prevOverlapText) = stitchAndRecordOverlap(text: displaySv, reason: reason, hadOverlap: hadOverlap)
+                        guard !stitchedSv.isEmpty else { return }
                         let itemId = UUID().uuidString
                         let isDualWithCohere = asrMode == .dualModel && hub.loadedEngine != nil
                         let meta = ModelMetadataInfo(
@@ -835,12 +875,12 @@ public final class IOSLiveController {
                             providerLabel: isDualWithCohere ? "Dual • SV 先行" : "SenseVoice CPU"
                         )
                         let pseudoRes = TranscriptionResult(
-                            text: displaySv,
+                            text: stitchedSv,
                             audioDurationSec: svRes.audioDurationSec,
                             inferenceTimeMs: svRes.inferenceTimeMs,
                             rtf: svRes.rtf,
                             chunkCount: 1,
-                            tokenCount: displaySv.count,
+                            tokenCount: stitchedSv.count,
                             modelInfo: meta,
                             featureTimeMs: svRes.featureTimeMs,
                             encoderTimeMs: 0,
@@ -852,7 +892,7 @@ public final class IOSLiveController {
                         let emitReason = isDualWithCohere ? "\(reason) • SV" : reason
                         emitFinalizedSubtitle(
                             itemId: itemId,
-                            display: displaySv,
+                            display: stitchedSv,
                             asrRes: pseudoRes,
                             reason: emitReason,
                             readyNs: readyNs,
@@ -879,7 +919,7 @@ public final class IOSLiveController {
                                 itemId: itemId,
                                 engine: coEngine,
                                 samples: samples,
-                                draftText: displaySv,
+                                draftText: stitchedSv,
                                 draftIsSpeech: svRes.isSpeechEvent,
                                 draftAvgLogProb: svRes.avgLogProb,
                                 draftDetectedLang: svRes.detectedLanguageCode,
@@ -903,7 +943,8 @@ public final class IOSLiveController {
                                 qwenUseMetal: qwenUseMetal,
                                 captureMode: captureMode,
                                 glossaryEntries: glossaryEntries,
-                                glossaryHash: glossaryHash
+                                glossaryHash: glossaryHash,
+                                previousOverlapText: prevOverlapText
                             )
                         }
                         return
@@ -949,6 +990,8 @@ public final class IOSLiveController {
             enableRepetitionGuard: true
         ) else {
             if let draft = svDraftForSteady, !draft.text.isEmpty && draft.isSpeech {
+                let (stitchedDraft, _) = stitchAndRecordOverlap(text: draft.text, reason: reason, hadOverlap: hadOverlap)
+                guard !stitchedDraft.isEmpty else { return }
                 let meta = ModelMetadataInfo(
                     layoutName: "SenseVoice-Small INT8",
                     encoderInputName: "x",
@@ -960,12 +1003,12 @@ public final class IOSLiveController {
                     providerLabel: "SenseVoice 回退"
                 )
                 let fallbackRes = TranscriptionResult(
-                    text: draft.text,
+                    text: stitchedDraft,
                     audioDurationSec: draft.svRes.audioDurationSec,
                     inferenceTimeMs: draft.svRes.inferenceTimeMs,
                     rtf: draft.svRes.rtf,
                     chunkCount: 1,
-                    tokenCount: draft.text.count,
+                    tokenCount: stitchedDraft.count,
                     modelInfo: meta,
                     featureTimeMs: draft.svRes.featureTimeMs,
                     encoderTimeMs: 0,
@@ -976,7 +1019,7 @@ public final class IOSLiveController {
                 )
                 emitFinalizedSubtitle(
                     itemId: UUID().uuidString,
-                    display: draft.text,
+                    display: stitchedDraft,
                     asrRes: fallbackRes,
                     reason: "\(reason) • SV 回退",
                     readyNs: readyNs,
@@ -1022,7 +1065,7 @@ public final class IOSLiveController {
             lockedLanguage: lockedLang
         )
 
-        let finalDisplay: String
+        let rawFinalDisplay: String
         let finalReason: String
         let bypassClause: Bool
         if let draft = svDraftForSteady {
@@ -1036,15 +1079,16 @@ public final class IOSLiveController {
                 draftDetectedLang: draft.detectedLang,
                 configuredSource: configured
             )
-            finalDisplay = outcome.finalText
+            rawFinalDisplay = outcome.finalText
             finalReason = "\(reason) • \(outcome.sourceBadge)"
             bypassClause = (outcome.finalText == coDisplay && !coDisplay.isEmpty)
         } else {
-            finalDisplay = coDisplay
+            rawFinalDisplay = coDisplay
             finalReason = reason
             bypassClause = false
         }
 
+        let (finalDisplay, _) = stitchAndRecordOverlap(text: rawFinalDisplay, reason: reason, hadOverlap: hadOverlap)
         if finalDisplay.isEmpty {
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -1351,7 +1395,8 @@ public final class IOSLiveController {
         qwenUseMetal: Bool,
         captureMode: InputMode,
         glossaryEntries: [GlossaryEntry],
-        glossaryHash: String
+        glossaryHash: String,
+        previousOverlapText: String = ""
     ) {
         refineQueue.async { [weak self] in
             guard let self else { return }
@@ -1391,10 +1436,13 @@ public final class IOSLiveController {
                 expectedSource: configured,
                 lockedLanguage: locked
             )
+            let dedupedRefined = previousOverlapText.isEmpty
+                ? filteredRefined
+                : BoundaryOverlapStitcher.deduplicateLeadingOverlap(previousText: previousOverlapText, nextText: filteredRefined)
             let outcome = DualModelReconciler.reconcile(
                 draftText: draftText,
                 draftIsSpeech: draftIsSpeech,
-                cohereText: filteredRefined,
+                cohereText: dedupedRefined,
                 cohereAvgLogProb: coRes.avgLogProb,
                 cohereNoSpeechProb: coRes.noSpeechProb,
                 draftAvgLogProb: draftAvgLogProb,

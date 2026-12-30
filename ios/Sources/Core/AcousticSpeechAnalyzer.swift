@@ -31,6 +31,8 @@ public final class AcousticSpeechAnalyzer {
     private static let initialNoiseRms: Float = 0.004
     private static let minNoiseRmsFloor: Float = 0.0012
 
+    private let sampleRate: Int
+    private let frameSamples: Int
     private let fftSize = 512
     private let halfBins = 256
     private let acStartBin = 2
@@ -64,9 +66,12 @@ public final class AcousticSpeechAnalyzer {
     public private(set) var ambientFlatnessEma: Float = 0.22
     public private(set) var ambientSpeechBandEma: Float = 0.62
     public private(set) var peakSpeechRmsEma: Float = 0.06
+    public private(set) var syllabicRateHz: Float = 4.0
     public private(set) var hasRealAcousticStats: Bool = false
 
     public init(sampleRate: Int = 16_000, frameSamples: Int = 512) {
+        self.sampleRate = sampleRate
+        self.frameSamples = frameSamples
         let binHz = Double(sampleRate) / 512.0
         self.speechLowBin = max(2, Int(300.0 / binHz))
         self.speechHighBin = min(255, Int(3400.0 / binHz))
@@ -96,7 +101,6 @@ public final class AcousticSpeechAnalyzer {
         self.power = Array(repeating: 0.0, count: 257)
         self.modRing = Array(repeating: 0.0, count: Self.modRingSize)
         self.subWinMins = Array(repeating: Self.initialNoiseRms, count: Self.subWinCount)
-        _ = frameSamples
     }
 
     public func reset() {
@@ -113,6 +117,7 @@ public final class AcousticSpeechAnalyzer {
         ambientFlatnessEma = 0.22
         ambientSpeechBandEma = 0.62
         peakSpeechRmsEma = 0.06
+        syllabicRateHz = 4.0
         hasRealAcousticStats = false
     }
 
@@ -230,6 +235,28 @@ public final class AcousticSpeechAnalyzer {
                 varSum += d * d
             }
             syllabicModStd = Float(sqrt(varSum / Double(modCount)))
+
+            // Count chronological syllabic modulation peaks above mean + 0.35 * std (>= 3-frame / ~96 ms spacing)
+            if isValidSpectrum && modCount >= 10 && syllabicModStd > 0.25 {
+                let threshold = mean + 0.35 * Double(syllabicModStd)
+                let startChron = (modCount == Self.modRingSize) ? modIdx : 0
+                var peaks = 0
+                var lastPeakPos = -4
+                for k in 1..<(modCount - 1) {
+                    let prevV = Double(modRing[(startChron + k - 1) % Self.modRingSize])
+                    let curV = Double(modRing[(startChron + k) % Self.modRingSize])
+                    let nextV = Double(modRing[(startChron + k + 1) % Self.modRingSize])
+                    if curV >= threshold && curV >= prevV && curV > nextV && (k - lastPeakPos) >= 3 {
+                        peaks += 1
+                        lastPeakPos = k
+                    }
+                }
+                let windowSec = Double((modCount - 2) * frameSamples) / Double(sampleRate)
+                if windowSec > 0.15 && peaks > 0 {
+                    let instRate = min(9.0, max(1.0, Float(Double(peaks) / windowSec)))
+                    syllabicRateHz = min(9.0, max(1.0, 0.85 * syllabicRateHz + 0.15 * instRate))
+                }
+            }
         }
 
         let effFloor = max(noiseRmsFloor, Self.minNoiseRmsFloor)

@@ -86,6 +86,15 @@ struct HistoryExportView: View {
                         .buttonStyle(.borderedProminent)
                         .disabled(filteredItems.isEmpty)
                     }
+
+                    if let txtURL = makeTxtExportURL() {
+                        ShareLink(item: txtURL) {
+                            Label("匯出 .TXT", systemImage: "doc.text")
+                                .font(.caption.bold())
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(filteredItems.isEmpty)
+                    }
                 }
                 .padding(.horizontal)
                 .padding(.vertical, 8)
@@ -216,7 +225,23 @@ struct HistoryExportView: View {
         guard !content.isEmpty else { return nil }
         return IOSHistoryRepository.writeTempExportFile(
             content: content,
-            filename: "cohere_history.\(exportFormat.fileExtension)"
+            filename: "cohere_history.\(exportFormat.fileExtension)",
+            format: exportFormat
+        )
+    }
+
+    private func makeTxtExportURL() -> URL? {
+        guard !filteredItems.isEmpty else { return nil }
+        let content = IOSHistoryRepository.exportWithFormat(
+            filteredItems,
+            format: .txt,
+            trackMode: exportTrack
+        )
+        guard !content.isEmpty else { return nil }
+        return IOSHistoryRepository.writeTempExportFile(
+            content: content,
+            filename: "cohere_history.txt",
+            format: .txt
         )
     }
 }

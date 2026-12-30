@@ -208,7 +208,7 @@ jobs:
             CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip
 
   publish-ios-release:
-    name: Publish GitHub Release v3.6.0-ios
+    name: Publish GitHub Release v3.7.0-ios
     needs: [ build-and-test-ios ]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
@@ -229,13 +229,13 @@ jobs:
             CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Create or update GitHub Release v3.6.0-ios
+      - name: Create or update GitHub Release v3.7.0-ios
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd release-assets
-          if gh release view v3.6.0-ios --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload v3.6.0-ios \
+          if gh release view v3.7.0-ios --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload v3.7.0-ios \
               CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa \
               CohereTranscribe2-iOS-iPadOS-SingleApp-NoExt-unsigned.ipa \
               CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip \
@@ -243,20 +243,20 @@ jobs:
               --repo "${{ github.repository }}" \
               --clobber
           else
-            gh release create v3.6.0-ios \
+            gh release create v3.7.0-ios \
               CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa \
               CohereTranscribe2-iOS-iPadOS-SingleApp-NoExt-unsigned.ipa \
               CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip \
               SHA256SUMS.txt \
               --repo "${{ github.repository }}" \
-              --title "Cohere Transcribe 2.0 iOS / iPadOS v3.6.0-ios (Unified v3.6.0 / 淺色模式 + Auto-VAD v3.6 + ASR 實測 + 7 格式字幕匯出)" \
-              --notes "雲端虛擬 macOS (macos-15-intel, Xcode 16.4) 實機編譯並通過 iOS 模擬器單元測試（含 v3.6.0 字幕匯出 7 格式 × 3 軌道、VAD 時間軸切分、外觀主題循環與 Auto-VAD v3.6 測試）。
+              --title "Cohere Transcribe 2.0 iOS / iPadOS v3.7.0-ios (Unified v3.7.0 / 極速雙模預設 + Auto-VAD v4.0 + 一鍵 .TXT 匯出)" \
+              --notes "雲端虛擬 macOS (macos-15-intel, Xcode 16.4) 實機編譯並通過 iOS 模擬器單元測試（含 v3.7.0 Auto-VAD v4.0 多子演算法、抗爆破音誤切、語義尾音守護、288ms 重疊縫合、極速雙模預設與 UTF-8 BOM \`.TXT\` 匯出測試）。
 
-          **v3.6.0-ios 重點更新**：
-          - **外觀主題（深色 / 淺色 / 跟隨系統）**：主介面與紀錄／轉錄卡片改採語意化系統色，工具列一鍵切換主題。
-          - **Auto-VAD v3.6 與更低延遲**：微停頓智慧切句、廣播壓縮響度正規化谷值尋點、SenseVoice 快軌 400ms 動態預覽、\`preRollMs = 160\` 與 120ms 音量狀態更新。
-          - **步驟 1 獨立 ASR Benchmark 與介面精簡**：移除重複的上下步按鈕、收合重複 ASR 報表列，並於步驟 1 提供獨立語音模型速度實測。
-          - **影音 VAD 切分與 7 格式字幕匯出**：支援 \`SRT / VTT / ASS / TXT / TXT+時間軸 / LRC / JSON\` × \`雙語 / 僅譯文 / 僅原文\` 匯出與分享。
+          **v3.7.0-ios 重點更新**：
+          - **極速雙模型（推薦預設）**：預設採用 \`DUAL_MODEL\`，背景 Cohere 精修僅在實質內容修正時更新不閃爍。
+          - **Auto-VAD v4.0 自適應分段**：提供 \`自動偵測 / 長輩慢速 / 標準對話 / 快速直播\` 設定檔、音節率追蹤、64ms 爆破音抗誤切、多語語義尾音守護與 288ms 硬切重疊縫合。
+          - **更低即時延遲**：SenseVoice 快軌首句預覽加速至 280ms 並預熱單句翻譯快取。
+          - **一鍵 \`.TXT\` 匯出**：即時轉錄、影音檔案與紀錄頁面新增一鍵匯出 \`.TXT\`（UTF-8 BOM，避免 Windows 記事本亂碼）。
           - **CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa**：完整版（含 ReplayKit Broadcast Extension）。
           - **CohereTranscribe2-iOS-iPadOS-SingleApp-NoExt-unsigned.ipa**：單包相容版（不含 Extension）。
           - **CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip**：完整 XcodeGen 原始碼專案包。"

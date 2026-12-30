@@ -70,7 +70,7 @@ class V34CoreTest {
             cohereNoSpeechProb = 0.05f
         )
         assertEquals("Hello, world.", punctOnly.finalText)
-        assertTrue(punctOnly.shouldUpdateDisplay)
+        assertFalse(punctOnly.shouldUpdateDisplay)
         assertFalse(punctOnly.shouldRetranslate)
 
         val substantive = DualModelReconciler.reconcile(

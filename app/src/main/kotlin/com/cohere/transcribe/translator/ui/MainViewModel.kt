@@ -103,6 +103,7 @@ data class MainUiState(
     // VAD & Live Subtitle settings
     val liveCaptureSource: LiveCaptureSource = LiveCaptureSource.SYSTEM_PLAYBACK,
     val autoVadEnabled: Boolean = true,
+    val autoVadProfile: com.cohere.transcribe.core.AutoVadProfile = com.cohere.transcribe.core.AutoVadProfile.AUTO,
     val autoVadStatus: String = "",
     val overlayHistoryLines: Int = 1,
     val vadThreshold: Float = 0.45f,
@@ -170,7 +171,7 @@ data class MainUiState(
     val asrBenchmarkReport: AndroidAsrBenchmarkReport? = null,
     val isAsrBenchmarkRunning: Boolean = false,
     val asrBenchAudioPreset: String = "auto",
-    val asrExecutionMode: com.cohere.transcribe.core.AsrExecutionMode = com.cohere.transcribe.core.AsrExecutionMode.DUAL_PREVIEW_COHERE_FINAL,
+    val asrExecutionMode: com.cohere.transcribe.core.AsrExecutionMode = com.cohere.transcribe.core.AsrExecutionMode.DUAL_MODEL,
     val userGlossaryText: String = "",
     val senseVoiceState: com.cohere.transcribe.translator.service.AppEngineHub.AndroidSenseVoiceState = com.cohere.transcribe.translator.service.AppEngineHub.AndroidSenseVoiceState(),
     val history: List<HistoryItem> = emptyList()
@@ -222,6 +223,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             apiModel = prefs.apiModel,
             liveCaptureSource = prefs.liveCaptureSource,
             autoVadEnabled = prefs.autoVadEnabled,
+            autoVadProfile = prefs.autoVadProfile,
             overlayHistoryLines = prefs.overlayHistoryLines,
             vadThreshold = prefs.vadThreshold,
             vadHangoverMs = prefs.vadHangoverMs,
@@ -498,6 +500,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(autoVadEnabled = enabled) }
     }
 
+    fun setAutoVadProfile(profile: com.cohere.transcribe.core.AutoVadProfile) {
+        prefs.autoVadProfile = profile
+        _uiState.update { it.copy(autoVadProfile = profile) }
+    }
+
     fun setOverlayHistoryLines(lines: Int) {
         val clamped = lines.coerceIn(0, 2)
         prefs.overlayHistoryLines = clamped
@@ -509,15 +516,51 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 selectedVariant = prefs.selectedModelVariant,
+                asrExecutionMode = prefs.asrExecutionMode,
                 numThreads = prefs.numThreads,
                 translatorBackend = prefs.translatorBackend,
                 autoTranslate = prefs.autoTranslate,
                 autoVadEnabled = prefs.autoVadEnabled,
+                autoVadProfile = prefs.autoVadProfile,
                 liveInterimEnabled = prefs.liveInterimEnabled,
                 overlayHistoryLines = prefs.overlayHistoryLines,
                 statusMessage = msg
             )
         }
+    }
+
+    fun buildLiveTxtExportContent(): Pair<String, String> {
+        val live = hub.liveOverlayState.value
+        val segs = if (live.recentLines.isNotEmpty()) {
+            live.recentLines.reversed().mapIndexed { idx, line ->
+                com.cohere.transcribe.core.TimedTranscriptSegment(
+                    index = idx + 1,
+                    startMs = idx * 3_000L,
+                    endMs = idx * 3_000L + 2_800L,
+                    originalText = line.originalText,
+                    translatedText = line.translatedText
+                )
+            }
+        } else if (live.latestOriginal.isNotBlank() || live.latestTranslated.isNotBlank()) {
+            listOf(
+                com.cohere.transcribe.core.TimedTranscriptSegment(
+                    index = 1,
+                    startMs = 0L,
+                    endMs = 3_000L,
+                    originalText = live.latestOriginal,
+                    translatedText = live.latestTranslated
+                )
+            )
+        } else {
+            emptyList()
+        }
+        val content = com.cohere.transcribe.core.SubtitleExporter.export(
+            segs,
+            com.cohere.transcribe.core.SubtitleExportFormat.TXT,
+            com.cohere.transcribe.core.SubtitleTrackMode.BILINGUAL
+        )
+        val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())
+        return "cohere-live-$stamp.txt" to content
     }
 
     fun setVadThreshold(value: Float) {

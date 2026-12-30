@@ -430,7 +430,56 @@ struct LiveTranscribeView: View {
             ]
         let content = SubtitleExporter.export(segments: segs, format: hub.mediaExportFormat, trackMode: hub.mediaExportTrack, title: stem)
         guard !content.isEmpty else { return nil }
-        return IOSHistoryRepository.writeTempExportFile(content: content, filename: "\(stem).\(hub.mediaExportFormat.fileExtension)")
+        return IOSHistoryRepository.writeTempExportFile(
+            content: content,
+            filename: "\(stem).\(hub.mediaExportFormat.fileExtension)",
+            format: hub.mediaExportFormat
+        )
+    }
+
+    private var mediaTxtExportURL: URL? {
+        guard !hub.mediaSegments.isEmpty || !hub.mediaResultOriginal.isEmpty || !hub.mediaResultTranslated.isEmpty else {
+            return nil
+        }
+        let stem = hub.mediaSourceFileStem.isEmpty ? "cohere-subtitles" : hub.mediaSourceFileStem
+        let segs: [TimedTranscriptSegment] = !hub.mediaSegments.isEmpty
+            ? hub.mediaSegments
+            : [
+                TimedTranscriptSegment(
+                    index: 1,
+                    startMs: 0,
+                    endMs: 5_000,
+                    originalText: hub.mediaResultOriginal,
+                    translatedText: hub.mediaResultTranslated
+                )
+            ]
+        let content = SubtitleExporter.export(segments: segs, format: .txt, trackMode: hub.mediaExportTrack, title: stem)
+        guard !content.isEmpty else { return nil }
+        return IOSHistoryRepository.writeTempExportFile(content: content, filename: "\(stem).txt", format: .txt)
+    }
+
+    private var liveTxtExportURL: URL? {
+        guard !hub.liveState.recentLines.isEmpty else { return nil }
+        let ordered = Array(hub.liveState.recentLines.reversed())
+        var segments: [TimedTranscriptSegment] = []
+        var cursorMs: Int64 = 0
+        for (idx, line) in ordered.enumerated() {
+            let startMs = cursorMs
+            let endMs = startMs + 2_000
+            cursorMs = endMs + 100
+            segments.append(
+                TimedTranscriptSegment(
+                    index: idx + 1,
+                    startMs: startMs,
+                    endMs: endMs,
+                    originalText: line.originalText,
+                    translatedText: line.translatedText
+                )
+            )
+        }
+        let content = SubtitleExporter.export(segments: segments, format: .txt, trackMode: .bilingual, title: "Cohere Live Subtitles")
+        guard !content.isEmpty else { return nil }
+        return IOSHistoryRepository.writeTempExportFile(content: content, filename: "cohere_live.txt", format: .txt)
     }
 
     private var mediaImportCard: some View {
@@ -510,6 +559,14 @@ struct LiveTranscribeView: View {
                         .buttonStyle(.bordered)
 
                         Spacer()
+
+                        if let txtUrl = mediaTxtExportURL {
+                            ShareLink(item: txtUrl) {
+                                Label(".TXT", systemImage: "doc.text")
+                                    .font(.caption.bold())
+                            }
+                            .buttonStyle(.bordered)
+                        }
 
                         if let url = mediaExportURL {
                             ShareLink(item: url) {
@@ -678,6 +735,12 @@ struct LiveTranscribeView: View {
                 Divider()
                 HStack {
                     Spacer()
+                    if let liveTxt = liveTxtExportURL {
+                        ShareLink(item: liveTxt) {
+                            Label("匯出 .TXT", systemImage: "doc.text")
+                                .font(.caption2.bold())
+                        }
+                    }
                     Button(copiedLiveBanner ? "✓ \(strings.copiedShort)" : strings.copyBilingual) {
                         let text = hub.liveState.recentLines.prefix(10).reversed().map { line in
                             line.translatedText.isEmpty ? line.originalText : "\(line.originalText)\n\(line.translatedText)"

@@ -1,23 +1,23 @@
 import Foundation
 
 public enum IOSAsrExecutionMode: String, CaseIterable, Identifiable, Codable, Sendable {
-    case dualPreviewCohereFinal = "dual_preview_cohere_final"
     case dualModel = "dual_model"
+    case dualPreviewCohereFinal = "dual_preview_cohere_final"
     case fastStreaming = "fast_streaming"
     case cohereOnly = "cohere_only"
 
     public var id: String { rawValue }
 
     public static func fromId(_ id: String) -> IOSAsrExecutionMode {
-        allCases.first(where: { $0.rawValue == id }) ?? .dualPreviewCohereFinal
+        allCases.first(where: { $0.rawValue == id }) ?? .dualModel
     }
 
     public func shortLabel(in lang: IOSResolvedLanguage) -> String {
         switch self {
-        case .dualPreviewCohereFinal:
-            return iosPickText(lang, zhTW: "穩準雙模型", en: "Steady Dual", ja: "安定デュアル", ko: "안정 듀얼", zhCN: "稳准双模型")
         case .dualModel:
-            return iosPickText(lang, zhTW: "極速雙模型", en: "Fast Dual", ja: "高速デュアル", ko: "고속 듀얼", zhCN: "极速双模型")
+            return iosPickText(lang, zhTW: "極速雙模型（推薦預設）", en: "Turbo Dual (Default)", ja: "高速デュアル（推奨）", ko: "고속 듀얼 (기본 권장)", zhCN: "极速双模型（推荐默认）")
+        case .dualPreviewCohereFinal:
+            return iosPickText(lang, zhTW: "穩準雙模型（零重寫）", en: "Steady Dual (Zero-Rewrite)", ja: "安定デュアル（書換なし）", ko: "안정 듀얼 (무재작성)", zhCN: "稳准双模型（零重写）")
         case .fastStreaming:
             return iosPickText(lang, zhTW: "極速 SV", en: "Fast SV", ja: "高速 SV", ko: "고속 SV", zhCN: "极速 SV")
         case .cohereOnly:
@@ -258,10 +258,9 @@ public enum DualModelReconciler {
 
         if !refined.isEmpty && cohereAvgLogProb > -2.5 {
             let changedSubstantively = normalizeForDiff(draft) != normalizeForDiff(refined)
-            let changedText = draft != refined
             return DualModelReconcileOutcome(
                 finalText: refined,
-                shouldUpdateDisplay: changedText,
+                shouldUpdateDisplay: changedSubstantively,
                 shouldRetranslate: changedSubstantively,
                 sourceBadge: "Cohere 精修"
             )
@@ -290,6 +289,140 @@ public enum DualModelReconciler {
             }
         }
         return out
+    }
+}
+
+/// Deduplicates repeated words/characters introduced by hard-split audio overlap (~288 ms carryover).
+public enum BoundaryOverlapStitcher {
+    private struct WordSpan {
+        let start: Int
+        let end: Int
+        let norm: String
+    }
+
+    public static func deduplicateLeadingOverlap(previousText: String, nextText: String) -> String {
+        let prev = previousText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let next = nextText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if prev.isEmpty || next.isEmpty { return next }
+
+        let nextHasSpaces = next.contains(" ")
+        let prevHasSpaces = prev.contains(" ")
+        let nextCjkCount = next.reduce(0) { acc, ch in acc + (isCjk(ch) ? 1 : 0) }
+        let useCjkMode = nextCjkCount > 0 && (!nextHasSpaces || nextCjkCount >= next.count / 3)
+
+        if !useCjkMode && prevHasSpaces {
+            let prevWords = extractNormalizedWords(prev)
+            let nextSpans = extractWordSpans(next)
+            if !prevWords.isEmpty && !nextSpans.isEmpty {
+                let maxK = min(4, min(prevWords.count, nextSpans.count))
+                for k in stride(from: maxK, through: 1, by: -1) {
+                    var matched = true
+                    for i in 0..<k {
+                        if prevWords[prevWords.count - k + i] != nextSpans[i].norm {
+                            matched = false
+                            break
+                        }
+                    }
+                    if matched {
+                        if k == nextSpans.count {
+                            return nextSpans.count <= 2 ? "" : next
+                        }
+                        let chars = Array(next)
+                        let tailStart = nextSpans[k].start
+                        return String(chars[tailStart...]).trimmingCharacters(in: .whitespaces)
+                    }
+                }
+            }
+            return next
+        }
+
+        // CJK character-level suffix/prefix overlap (1..6 non-punctuation chars)
+        let prevNorm = prev.lowercased().filter { $0.isLetter || $0.isNumber }
+        if prevNorm.isEmpty { return next }
+        let nextChars = Array(next)
+        var nextPositions: [Int] = []
+        var nextNormChars: [Character] = []
+        for i in 0..<nextChars.count {
+            let ch = nextChars[i]
+            if ch.isLetter || ch.isNumber {
+                nextPositions.append(i)
+                nextNormChars.append(contentsOf: String(ch).lowercased())
+            }
+        }
+        if nextNormChars.isEmpty { return next }
+        let prevNormChars = Array(prevNorm)
+        let maxK = min(6, min(prevNormChars.count, nextNormChars.count))
+        for k in stride(from: maxK, through: 1, by: -1) {
+            var matched = true
+            for i in 0..<k {
+                if prevNormChars[prevNormChars.count - k + i] != nextNormChars[i] {
+                    matched = false
+                    break
+                }
+            }
+            if matched {
+                if k == nextNormChars.count {
+                    return nextNormChars.count <= 4 ? "" : next
+                }
+                if k == 1 && !isCjk(nextNormChars[0]) { continue }
+                let cutIdx = nextPositions[k]
+                var tail = String(nextChars[cutIdx...])
+                let trimSet: Set<Character> = [" ", "\t", "\n", "\r", "，", "。", "、", "；", ";", ","]
+                while let first = tail.first, trimSet.contains(first) {
+                    tail.removeFirst()
+                }
+                return tail
+            }
+        }
+        return next
+    }
+
+    private static func extractNormalizedWords(_ text: String) -> [String] {
+        var out: [String] = []
+        var buf = ""
+        for ch in text {
+            if ch.isWhitespace {
+                if !buf.isEmpty {
+                    out.append(buf)
+                    buf = ""
+                }
+            } else if ch.isLetter || ch.isNumber || ch == "'" {
+                buf.append(contentsOf: String(ch).lowercased())
+            }
+        }
+        if !buf.isEmpty { out.append(buf) }
+        return out
+    }
+
+    private static func extractWordSpans(_ text: String) -> [WordSpan] {
+        let chars = Array(text)
+        var out: [WordSpan] = []
+        var i = 0
+        while i < chars.count {
+            while i < chars.count && chars[i].isWhitespace { i += 1 }
+            if i >= chars.count { break }
+            let start = i
+            var norm = ""
+            while i < chars.count && !chars[i].isWhitespace {
+                let ch = chars[i]
+                if ch.isLetter || ch.isNumber || ch == "'" {
+                    norm.append(contentsOf: String(ch).lowercased())
+                }
+                i += 1
+            }
+            if !norm.isEmpty {
+                out.append(WordSpan(start: start, end: i, norm: norm))
+            }
+        }
+        return out
+    }
+
+    private static func isCjk(_ ch: Character) -> Bool {
+        guard let scalar = ch.unicodeScalars.first else { return false }
+        let code = scalar.value
+        return (code >= 0x3040 && code <= 0x9FFF) ||
+            (code >= 0xAC00 && code <= 0xD7AF) ||
+            (code >= 0xF900 && code <= 0xFAFF)
     }
 }
 

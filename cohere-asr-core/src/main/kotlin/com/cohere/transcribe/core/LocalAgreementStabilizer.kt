@@ -201,13 +201,12 @@ object DualModelReconciler {
             }
         }
 
-        // Cohere produced a usable high-precision refinement
+        // Cohere produced a usable high-precision refinement (low-churn gate skips trivial punctuation/casing flicker)
         if (refined.isNotEmpty() && cohereAvgLogProb > -2.5f) {
             val changedSubstantively = normalizeForDiff(draft) != normalizeForDiff(refined)
-            val changedText = draft != refined
             return ReconcileOutcome(
                 finalText = refined,
-                shouldUpdateDisplay = changedText,
+                shouldUpdateDisplay = changedSubstantively,
                 shouldRetranslate = changedSubstantively,
                 sourceBadge = "Cohere 精修"
             )
@@ -237,5 +236,120 @@ object DualModelReconciler {
             if (ch.isLetterOrDigit()) sb.append(ch)
         }
         return sb.toString()
+    }
+}
+
+/**
+ * Deduplicates overlapping edge words/characters produced when Auto-VAD v4.0 keeps a
+ * ~288 ms audio overlap across forced hard-splits.
+ */
+object BoundaryOverlapStitcher {
+    private data class WordSpan(val start: Int, val end: Int, val norm: String)
+
+    fun deduplicateLeadingOverlap(previousText: String, nextText: String): String {
+        val prev = previousText.trim()
+        val next = nextText.trim()
+        if (prev.isEmpty() || next.isEmpty()) return next
+
+        val nextHasSpaces = next.contains(' ')
+        val prevHasSpaces = prev.contains(' ')
+        val nextCjkCount = next.count { isCjk(it) }
+        val useCjkMode = nextCjkCount > 0 && (!nextHasSpaces || nextCjkCount >= next.length / 3)
+
+        if (!useCjkMode && prevHasSpaces) {
+            val prevWords = extractNormalizedWords(prev)
+            val nextSpans = extractWordSpans(next)
+            if (prevWords.isNotEmpty() && nextSpans.isNotEmpty()) {
+                val maxK = minOf(4, prevWords.size, nextSpans.size)
+                for (k in maxK downTo 1) {
+                    var match = true
+                    for (i in 0 until k) {
+                        if (prevWords[prevWords.size - k + i] != nextSpans[i].norm) {
+                            match = false
+                            break
+                        }
+                    }
+                    if (match) {
+                        if (k == nextSpans.size) {
+                            return if (nextSpans.size <= 2) "" else next
+                        }
+                        val tailStart = nextSpans[k].start
+                        return next.substring(tailStart).trimStart()
+                    }
+                }
+            }
+            return next
+        }
+
+        // CJK character-level suffix/prefix overlap (1..6 non-punctuation chars)
+        val prevNormChars = prev.filter { it.isLetterOrDigit() }.lowercase()
+        if (prevNormChars.isEmpty()) return next
+        val nextPositions = ArrayList<Int>(next.length)
+        val nextNormSb = StringBuilder(next.length)
+        for (i in next.indices) {
+            val ch = next[i]
+            if (ch.isLetterOrDigit()) {
+                nextPositions.add(i)
+                nextNormSb.append(ch.lowercaseChar())
+            }
+        }
+        val nextNormChars = nextNormSb.toString()
+        if (nextNormChars.isEmpty()) return next
+
+        val maxK = minOf(6, prevNormChars.length, nextNormChars.length)
+        for (k in maxK downTo 1) {
+            if (prevNormChars.regionMatches(prevNormChars.length - k, nextNormChars, 0, k)) {
+                if (k == nextNormChars.length) {
+                    return if (nextNormChars.length <= 4) "" else next
+                }
+                // For 1-char CJK overlap, require CJK ideograph to avoid stripping common Latin prefixes
+                if (k == 1 && !isCjk(nextNormChars[0])) continue
+                val cutIdx = nextPositions[k]
+                return next.substring(cutIdx).trimStart { it.isWhitespace() || it in "，。、；;," }
+            }
+        }
+        return next
+    }
+
+    private fun extractNormalizedWords(text: String): List<String> {
+        val out = ArrayList<String>()
+        val sb = StringBuilder()
+        for (ch in text) {
+            if (ch.isWhitespace()) {
+                if (sb.isNotEmpty()) {
+                    out.add(sb.toString())
+                    sb.setLength(0)
+                }
+            } else if (ch.isLetterOrDigit() || ch == '\'') {
+                sb.append(ch.lowercaseChar())
+            }
+        }
+        if (sb.isNotEmpty()) out.add(sb.toString())
+        return out
+    }
+
+    private fun extractWordSpans(text: String): List<WordSpan> {
+        val out = ArrayList<WordSpan>()
+        var i = 0
+        while (i < text.length) {
+            while (i < text.length && text[i].isWhitespace()) i++
+            if (i >= text.length) break
+            val start = i
+            val norm = StringBuilder()
+            while (i < text.length && !text[i].isWhitespace()) {
+                val ch = text[i]
+                if (ch.isLetterOrDigit() || ch == '\'') norm.append(ch.lowercaseChar())
+                i++
+            }
+            if (norm.isNotEmpty()) {
+                out.add(WordSpan(start, i, norm.toString()))
+            }
+        }
+        return out
+    }
+
+    private fun isCjk(ch: Char): Boolean {
+        val code = ch.code
+        return code in 0x3040..0x9FFF || code in 0xAC00..0xD7AF || code in 0xF900..0xFAFF
     }
 }

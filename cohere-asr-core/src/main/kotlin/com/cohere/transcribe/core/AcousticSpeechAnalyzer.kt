@@ -101,6 +101,9 @@ class AcousticSpeechAnalyzer(
     @Volatile var peakSpeechRmsEma: Float = 0.06f
         private set
 
+    @Volatile var syllabicRateHz: Float = 4.0f
+        private set
+
     @Volatile var hasRealAcousticStats: Boolean = false
         private set
 
@@ -130,6 +133,7 @@ class AcousticSpeechAnalyzer(
         ambientFlatnessEma = 0.22f
         ambientSpeechBandEma = 0.62f
         peakSpeechRmsEma = 0.06f
+        syllabicRateHz = 4.0f
         hasRealAcousticStats = false
     }
 
@@ -246,6 +250,28 @@ class AcousticSpeechAnalyzer(
                 varSum += d * d
             }
             syllabicModStd = sqrt(varSum / modCount).toFloat()
+
+            // Count chronological syllabic modulation peaks above mean + 0.35 * std (>= 3-frame / ~96 ms spacing)
+            if (isValidSpectrum && modCount >= 10 && syllabicModStd > 0.25f) {
+                val threshold = mean + 0.35 * syllabicModStd
+                val startChron = if (modCount == MOD_RING_SIZE) modIdx else 0
+                var peaks = 0
+                var lastPeakPos = -4
+                for (k in 1 until modCount - 1) {
+                    val prevV = modRing[(startChron + k - 1) % MOD_RING_SIZE]
+                    val curV = modRing[(startChron + k) % MOD_RING_SIZE]
+                    val nextV = modRing[(startChron + k + 1) % MOD_RING_SIZE]
+                    if (curV >= threshold && curV >= prevV && curV > nextV && (k - lastPeakPos) >= 3) {
+                        peaks++
+                        lastPeakPos = k
+                    }
+                }
+                val windowSec = ((modCount - 2) * frameSamples).toDouble() / sampleRate.toDouble()
+                if (windowSec > 0.15 && peaks > 0) {
+                    val instRate = (peaks.toDouble() / windowSec).toFloat().coerceIn(1.0f, 9.0f)
+                    syllabicRateHz = (0.85f * syllabicRateHz + 0.15f * instRate).coerceIn(1.0f, 9.0f)
+                }
+            }
         }
 
         val effFloor = max(noiseRmsFloor, MIN_NOISE_RMS_FLOOR)

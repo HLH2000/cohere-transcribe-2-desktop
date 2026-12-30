@@ -14,9 +14,9 @@ class V35CoreTest {
     )
 
     @Test
-    fun asrExecutionModeDefaultsToDualPreviewCohereFinal() {
-        assertEquals(AsrExecutionMode.DUAL_PREVIEW_COHERE_FINAL, AsrExecutionMode.fromId(null))
-        assertEquals(AsrExecutionMode.DUAL_PREVIEW_COHERE_FINAL, AsrExecutionMode.fromId("unknown"))
+    fun asrExecutionModeDefaultsToDualModel() {
+        assertEquals(AsrExecutionMode.DUAL_MODEL, AsrExecutionMode.fromId(null))
+        assertEquals(AsrExecutionMode.DUAL_MODEL, AsrExecutionMode.fromId("unknown"))
         assertEquals(AsrExecutionMode.DUAL_PREVIEW_COHERE_FINAL, AsrExecutionMode.fromId("dual_preview_cohere_final"))
         assertEquals(AsrExecutionMode.DUAL_MODEL, AsrExecutionMode.fromId("dual_model"))
         assertEquals(AsrExecutionMode.FAST_STREAMING, AsrExecutionMode.fromId("fast_streaming"))

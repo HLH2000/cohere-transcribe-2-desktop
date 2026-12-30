@@ -150,10 +150,20 @@ public final class IOSHistoryRepository {
         return SubtitleExporter.export(segments: segments, format: format, trackMode: trackMode, title: "Cohere Transcribe History")
     }
 
-    public static func writeTempExportFile(content: String, filename: String) -> URL? {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
+    public static func writeTempExportFile(
+        content: String,
+        filename: String,
+        format: SubtitleExportFormat? = nil
+    ) -> URL? {
+        let safeName = format.map { SubtitleExporter.ensureExtension(fileName: filename, format: $0) } ?? filename
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(safeName)
         do {
-            try content.write(to: url, atomically: true, encoding: .utf8)
+            if let format {
+                let data = SubtitleExporter.encodeForFile(content: content, format: format)
+                try data.write(to: url, options: .atomic)
+            } else {
+                try content.write(to: url, atomically: true, encoding: .utf8)
+            }
             return url
         } catch {
             return nil

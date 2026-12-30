@@ -215,6 +215,10 @@ fun MainScreen(
                         permissionPermanentlyDenied = permissionPermanentlyDenied,
                         onToggleNoHistoryMode = viewModel::setNoHistoryMode,
                         onClearLiveDisplayOnly = viewModel::clearLiveDisplayOnly,
+                        onExportLiveTxt = {
+                            val (name, content) = viewModel.buildLiveTxtExportContent()
+                            if (content.isNotBlank()) onSaveExportFile(name, content)
+                        },
                         onDismissOnboarding = { viewModel.setOnboardingDismissed(true) },
                         onReopenOnboarding = { viewModel.setOnboardingDismissed(false) }
                     )
@@ -269,6 +273,7 @@ fun MainScreen(
                         onCpuAllowSpinningToggled = viewModel::setCpuAllowSpinning,
                         onApplyThreads = viewModel::applyThreadReload,
                         onAutoVadEnabledToggled = viewModel::setAutoVadEnabled,
+                        onAutoVadProfileSelected = viewModel::setAutoVadProfile,
                         onOverlayHistoryLinesChanged = viewModel::setOverlayHistoryLines,
                         onApplySmartAutoConfig = viewModel::applySmartAutoConfig,
                         onVadThresholdChanged = viewModel::setVadThreshold,

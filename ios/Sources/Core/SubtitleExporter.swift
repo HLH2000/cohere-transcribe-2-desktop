@@ -473,6 +473,25 @@ public enum SubtitleExporter {
         return String(format: "%02d:%02d.%02d", m, s, cs)
     }
 
+    /// Guarantees the chosen filename carries the extension matching `format`.
+    public static func ensureExtension(fileName: String, format: SubtitleExportFormat) -> String {
+        let trimmed = fileName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let base = trimmed.isEmpty ? "cohere-subtitles" : trimmed
+        let ext = ".\(format.fileExtension)"
+        if base.lowercased().hasSuffix(ext.lowercased()) {
+            return base
+        }
+        return base + ext
+    }
+
+    /// Encodes subtitle text for file output, prepending UTF-8 BOM for `.txt` formats so
+    /// Windows Notepad opens CJK text without mojibake.
+    public static func encodeForFile(content: String, format: SubtitleExportFormat) -> Data {
+        let needsBom = format == .txt || format == .txtTimestamps
+        let payload = (needsBom && !content.hasPrefix("\u{FEFF}")) ? "\u{FEFF}\(content)" : content
+        return Data(payload.utf8)
+    }
+
     private static func escapeAss(_ raw: String) -> String {
         return raw
             .replacingOccurrences(of: "\r\n", with: "\\N")

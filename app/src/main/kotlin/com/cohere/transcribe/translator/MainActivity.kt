@@ -36,16 +36,27 @@ class MainActivity : ComponentActivity() {
     private var hasRecordPermission by mutableStateOf(false)
     private var pendingLiveStartAfterPermission = false
     private var pendingExportContent: String? = null
+    private var pendingExportIsTxt: Boolean = false
 
     private val exportDocumentLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("*/*")
     ) { uri: Uri? ->
         val content = pendingExportContent
+        val isTxt = pendingExportIsTxt
         pendingExportContent = null
+        pendingExportIsTxt = false
         if (uri != null && content != null) {
             runCatching {
                 contentResolver.openOutputStream(uri)?.use { out ->
-                    out.write(content.toByteArray(Charsets.UTF_8))
+                    val bytes = if (isTxt) {
+                        com.cohere.transcribe.core.SubtitleExporter.encodeForFile(
+                            content,
+                            com.cohere.transcribe.core.SubtitleExportFormat.TXT
+                        )
+                    } else {
+                        content.toByteArray(Charsets.UTF_8)
+                    }
+                    out.write(bytes)
                 } ?: error("無法開啟寫入串流")
             }.onSuccess {
                 Toast.makeText(this, "✓ 已儲存匯出檔案", Toast.LENGTH_SHORT).show()
@@ -147,6 +158,7 @@ class MainActivity : ComponentActivity() {
                     },
                     onSaveExportFile = { filename, content ->
                         pendingExportContent = content
+                        pendingExportIsTxt = filename.lowercase().endsWith(".txt")
                         exportDocumentLauncher.launch(filename)
                     },
                     permissionPermanentlyDenied = permissionPermanentlyDenied,

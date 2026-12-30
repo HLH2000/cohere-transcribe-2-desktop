@@ -258,6 +258,16 @@ fun HistoryTab(
                         Text(pickText(lang, "儲存", "Save", "保存", "저장", "保存"))
                     }
                 }
+                if (exportFormat != SubtitleExportFormat.TXT) {
+                    item {
+                        TextButton(onClick = {
+                            val exported = HistoryRepository.exportWithFormat(filtered, SubtitleExportFormat.TXT, exportTrack)
+                            if (exported.isNotBlank()) onSaveExportFile("cohere-history.txt", exported)
+                        }) {
+                            Text(pickText(lang, "匯出 .TXT", ".TXT", ".TXT", ".TXT", "导出 .TXT"))
+                        }
+                    }
+                }
                 item {
                     TextButton(onClick = {
                         val exported = HistoryRepository.exportWithFormat(filtered, exportFormat, exportTrack)

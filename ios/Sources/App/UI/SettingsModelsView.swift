@@ -331,13 +331,21 @@ struct SettingsModelsView: View {
             hub.pipManager.applyAppearance(showOriginal: prefs.pipShowOriginal, fontSize: newSize, aspectPreset: prefs.pipAspectPreset, historyLineCount: prefs.overlayHistoryLines, autoTranslate: prefs.autoTranslate)
         }
 
-        Section(iosPickText(lang, zhTW: "自適應自動 VAD v3.6（免手動調整）", en: "Adaptive Auto-VAD v3.6", ja: "適応型自動 VAD v3.6", ko: "적응형 자동 VAD v3.6", zhCN: "自适应自动 VAD v3.6")) {
-            Toggle(iosPickText(lang, zhTW: "啟用自動 VAD v3.6（線上底噪 + 廣播壓縮響度 + 語速追蹤）", en: "Enable Auto-VAD v3.6 (noise floor + AGC + pace)", ja: "自動 VAD v3.6 を有効化", ko: "자동 VAD v3.6 사용", zhCN: "启用自动 VAD v3.6"), isOn: $prefs.autoVadEnabled)
+        Section(iosPickText(lang, zhTW: "自適應自動 VAD v4.0（免手動調整）", en: "Adaptive Auto-VAD v4.0", ja: "適応型自動 VAD v4.0", ko: "적응형 자동 VAD v4.0", zhCN: "自适应自动 VAD v4.0")) {
+            Toggle(iosPickText(lang, zhTW: "啟用自動 VAD v4.0（多子演算法 + 音節率 + 語義尾音守護）", en: "Enable Auto-VAD v4.0 (multi-algo + syllabic rate + semantic guard)", ja: "自動 VAD v4.0 を有効化", ko: "자동 VAD v4.0 사용", zhCN: "启用自动 VAD v4.0"), isOn: $prefs.autoVadEnabled)
+            if prefs.autoVadEnabled {
+                Picker(iosPickText(lang, zhTW: "語速設定檔", en: "Pace Profile", ja: "話速プロファイル", ko: "말속도 프로필", zhCN: "语速配置"), selection: $prefs.autoVadProfile) {
+                    ForEach(AutoVadProfile.allCases) { profile in
+                        Text(profile.displayName(in: lang)).tag(profile)
+                    }
+                }
+                .pickerStyle(.segmented)
+            }
             Text(
                 !hub.liveState.autoVadStatus.isEmpty
                     ? hub.liveState.autoVadStatus
                     : (prefs.autoVadEnabled
-                        ? iosPickText(lang, zhTW: "自動 VAD v3.6 待命中：微停頓切句、廣播壓縮正規化谷值尋點與 RTF 動態預覽", en: "Auto-VAD v3.6 armed: micro-dip soft-split, broadcast RMS valley & live RTF cadence", ja: "自動 VAD v3.6 待機中", ko: "자동 VAD v3.6 대기 중", zhCN: "自动 VAD v3.6 待命中")
+                        ? iosPickText(lang, zhTW: "Auto-VAD v4.0 待命中：抗爆破音誤切、語義完整提早定稿、288ms 重疊縫合", en: "Auto-VAD v4.0 armed: plosive immunity, semantic endpoint guard, 288ms overlap stitch", ja: "Auto-VAD v4.0 待機中", ko: "Auto-VAD v4.0 대기 중", zhCN: "Auto-VAD v4.0 待命中")
                         : iosPickText(lang, zhTW: "已切換為手動 VAD 模式", en: "Manual VAD mode active", ja: "手動 VAD モード", ko: "수동 VAD 모드", zhCN: "已切换为手动 VAD"))
             )
             .font(.caption2)
@@ -495,7 +503,7 @@ private struct IOSSenseVoiceSection: View {
     private var lang: IOSResolvedLanguage { prefs.resolvedUiLanguage }
 
     var body: some View {
-        Section(iosPickText(lang, zhTW: "辨識架構模式（v3.5 穩準雙模型）", en: "ASR Execution Mode (v3.5 Steady Dual)", ja: "認識モード（v3.5 安定デュアル）", ko: "인식 모드 (v3.5 안정 듀얼)", zhCN: "识别架构模式（v3.5 稳准双模型）")) {
+        Section(iosPickText(lang, zhTW: "辨識架構模式（v3.7 極速雙模型推薦預設）", en: "ASR Execution Mode (v3.7 Turbo Dual Default)", ja: "認識モード（v3.7 高速デュアル推奨）", ko: "인식 모드 (v3.7 고속 듀얼 기본)", zhCN: "识别架构模式（v3.7 极速双模型推荐默认）")) {
             Picker(iosPickText(lang, zhTW: "辨識模式", en: "ASR Mode", ja: "認識モード", ko: "인식 모드", zhCN: "识别模式"), selection: $prefs.asrExecutionMode) {
                 ForEach(IOSAsrExecutionMode.allCases) { mode in
                     Text(mode.shortLabel(in: lang)).tag(mode)
@@ -505,11 +513,11 @@ private struct IOSSenseVoiceSection: View {
 
             Text(iosPickText(
                 lang,
-                zhTW: "推薦「穩準雙模型」：實測 11 段多語音檔綜合錯誤率 3.20%（中文優先 SenseVoice、日英交由 Cohere 精準定稿，零跳格重寫）。另提供「極速雙模型 / 極速 SV / 僅 Cohere」。",
-                en: "Recommended: Steady Dual (3.20% empirical 11-clip error) — SenseVoice leads ZH while Cohere commits JA/EN once with zero post-commit flicker. Also supports Fast Dual, Fast SV, and Cohere Only.",
-                ja: "推奨「安定デュアル」（11音声実測エラー率 3.20%）：中国語は SenseVoice、日英は Cohere で1回確定（書き換えチラつきなし）。",
-                ko: "권장 '안정 듀얼' (11개 음성 실측 오류율 3.20%): 중국어는 SenseVoice 우선, 일/영은 Cohere로 단일 확정하여 깜빡임을 없앱니다.",
-                zhCN: "推荐“稳准双模型”：实测 11 段多语音综合错误率 3.20%（中文优先 SenseVoice、日英交由 Cohere 精准定稿，零跳格重写）。"
+                zhTW: "推薦預設「極速雙模型」：SenseVoice 先行出句（低延遲），背景 Cohere 2.0 精準定稿，僅在實質內容修正時更新不閃爍。另提供「穩準雙模型（零重寫）/ 極速 SV / 僅 Cohere」。",
+                en: "Recommended Default: Turbo Dual — SenseVoice delivers ultra-fast first draft while Cohere 2.0 refines in background with low-churn updates. Also supports Steady Dual (zero-rewrite), Fast SV, and Cohere Only.",
+                ja: "推奨デフォルト「高速デュアル」：SenseVoice が先行出力し、Cohere 2.0 が背景で低フリッカー精修します。",
+                ko: "기본 권장 '고속 듀얼': SenseVoice가 빠르게 초안을 출력하고 Cohere 2.0이 백그라운드에서 저깜빡임으로 정교화합니다.",
+                zhCN: "推荐默认“极速双模型”：SenseVoice 先行出句（低延迟），后台 Cohere 2.0 精准定稿，仅实质修正时更新不闪烁。"
             ))
             .font(.caption2)
             .foregroundColor(.secondary)

@@ -197,9 +197,15 @@ class AppPreferences(context: Context) {
 
     var asrExecutionMode: com.cohere.transcribe.core.AsrExecutionMode
         get() = com.cohere.transcribe.core.AsrExecutionMode.fromId(
-            prefs.getString("asr_execution_mode", com.cohere.transcribe.core.AsrExecutionMode.DUAL_PREVIEW_COHERE_FINAL.id)
+            prefs.getString("asr_execution_mode", com.cohere.transcribe.core.AsrExecutionMode.DUAL_MODEL.id)
         )
         set(value) = prefs.edit().putString("asr_execution_mode", value.id).apply()
+
+    var autoVadProfile: com.cohere.transcribe.core.AutoVadProfile
+        get() = com.cohere.transcribe.core.AutoVadProfile.fromId(
+            prefs.getString(KEY_AUTO_VAD_PROFILE, com.cohere.transcribe.core.AutoVadProfile.AUTO.id)
+        )
+        set(value) = prefs.edit().putString(KEY_AUTO_VAD_PROFILE, value.id).apply()
 
     var userGlossaryText: String
         get() = prefs.getString(KEY_USER_GLOSSARY_TEXT, "").orEmpty()
@@ -244,6 +250,7 @@ class AppPreferences(context: Context) {
         private const val KEY_NO_HISTORY_MODE = "no_history_mode"
         private const val KEY_ONBOARDING_DISMISSED = "onboarding_dismissed"
         private const val KEY_AUTO_VAD_ENABLED = "auto_vad_enabled"
+        private const val KEY_AUTO_VAD_PROFILE = "auto_vad_profile"
         private const val KEY_OVERLAY_HISTORY_LINES = "overlay_history_lines"
         private const val KEY_USER_GLOSSARY_TEXT = "user_glossary_text"
         private const val KEY_THEME_MODE = "theme_mode"

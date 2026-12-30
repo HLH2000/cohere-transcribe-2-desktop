@@ -537,9 +537,17 @@ final class CohereIOSTests: XCTestCase {
         fakeProb = 0.9
         let speechFrame = Array(repeating: Float(0.12), count: 512)
         for _ in 0..<280 { _ = seg.processSamples(speechFrame) }
-        let fastTel = seg.autoVadTelemetry()
+        let normalTel = seg.autoVadTelemetry()
+        XCTAssertEqual(normalTel.speechPace, .normal)
+        XCTAssertEqual(normalTel.effectiveHangoverMs, 320)
+
+        let fastSeg = LiveSpeechSegmenter(
+            config: VadConfig(autoVadEnabled: true, autoVadProfile: .fast),
+            speechProbProvider: { _ in fakeProb }
+        )
+        let fastTel = fastSeg.autoVadTelemetry()
         XCTAssertEqual(fastTel.speechPace, .fast)
-        XCTAssertEqual(fastTel.effectiveHangoverMs, 200)
+        XCTAssertEqual(fastTel.effectiveHangoverMs, 230)
 
         // Verify Silero digital-silence bypass constants and dynamic interim suppression
         XCTAssertEqual(SileroVadEngine.digitalSilenceThreshold, 0.0005, accuracy: 1e-6)
@@ -804,7 +812,7 @@ final class CohereIOSTests: XCTestCase {
         let suiteName = "com.cohere.transcribe.tests.v34.\(UUID().uuidString)"
         if let defaults = UserDefaults(suiteName: suiteName) {
             let prefs = IOSPreferences(defaults: defaults)
-            XCTAssertEqual(prefs.asrExecutionMode, .dualPreviewCohereFinal)
+            XCTAssertEqual(prefs.asrExecutionMode, .dualModel)
             prefs.asrExecutionMode = .fastStreaming
             let reloaded = IOSPreferences(defaults: defaults)
             XCTAssertEqual(reloaded.asrExecutionMode, .fastStreaming)
@@ -1086,5 +1094,115 @@ final class CohereIOSTests: XCTestCase {
         }
         XCTAssertTrue(hasInterim, "Expected fast-lane interim snapshot with 400ms cooldown")
         XCTAssertTrue(hasFinal, "Expected Auto-VAD v3.6 final split on broadcast-loudness micro-dip/hard-split")
+    }
+
+    func testV37AutoVadV4DualDefaultAndTxtBomExport() throws {
+        // 1. Plosive 64ms dip immunity (no premature soft_split after softSplitMs)
+        var dipStep = 0
+        let dipSeg = LiveSpeechSegmenter(
+            config: VadConfig(autoVadEnabled: true, autoVadProfile: .normal),
+            speechProbProvider: { _ in
+                dipStep += 1
+                return (dipStep >= 82 && dipStep <= 83) ? 0.12 : 0.90
+            }
+        )
+        let toneFrame: [Float] = (0..<512).map { i in
+            Float(0.08 * sin(2.0 * Double.pi * 420.0 * Double(i) / 16_000.0))
+        }
+        var dipEvents: [SegmenterEvent] = []
+        for _ in 0..<95 {
+            dipEvents.append(contentsOf: dipSeg.processSamples(toneFrame))
+        }
+        let hadSoftSplit = dipEvents.contains { ev in
+            if case .finalSegment(_, let reason) = ev { return reason == "soft_split" }
+            return false
+        }
+        XCTAssertFalse(hadSoftSplit, "64ms plosive dip must not cause premature soft_split")
+
+        // 2. Profile timings & no FAST death spiral on continuous speech
+        let flatFrame = Array(repeating: Float(0.08), count: 512)
+        let autoSeg = LiveSpeechSegmenter(config: VadConfig(autoVadEnabled: true, autoVadProfile: .auto), speechProbProvider: { _ in 0.92 })
+        for _ in 0..<320 { _ = autoSeg.processSamples(flatFrame) }
+        XCTAssertEqual(autoSeg.autoVadTelemetry().speechPace, .normal)
+        XCTAssertEqual(autoSeg.autoVadTelemetry().effectiveHardSplitMs, 4_600)
+
+        let delibSeg = LiveSpeechSegmenter(config: VadConfig(autoVadEnabled: true, autoVadProfile: .deliberate), speechProbProvider: { _ in 0.9 })
+        XCTAssertEqual(delibSeg.autoVadTelemetry().effectiveHangoverMs, 460)
+        XCTAssertEqual(delibSeg.autoVadTelemetry().effectiveSoftSplitMs, 3_200)
+        XCTAssertEqual(delibSeg.autoVadTelemetry().effectiveHardSplitMs, 5_800)
+
+        let fastSeg = LiveSpeechSegmenter(config: VadConfig(autoVadEnabled: true, autoVadProfile: .fast), speechProbProvider: { _ in 0.9 })
+        XCTAssertEqual(fastSeg.autoVadTelemetry().effectiveHangoverMs, 230)
+        XCTAssertEqual(fastSeg.autoVadTelemetry().effectiveSoftSplitMs, 2_000)
+        XCTAssertEqual(fastSeg.autoVadTelemetry().effectiveHardSplitMs, 3_600)
+
+        // 3. Semantic endpoint evaluator & early commit / dangling deferral
+        XCTAssertEqual(SemanticEndpointEvaluator.classify("we are going to the"), .danglingContinuation)
+        XCTAssertEqual(SemanticEndpointEvaluator.classify("這是一個非常重要的"), .danglingContinuation)
+        XCTAssertEqual(SemanticEndpointEvaluator.classify("今日は東京の"), .danglingContinuation)
+        XCTAssertEqual(SemanticEndpointEvaluator.classify("오늘 회의에서"), .danglingContinuation)
+        XCTAssertEqual(SemanticEndpointEvaluator.classify("Thank you for watching."), .completeClause)
+        XCTAssertEqual(SemanticEndpointEvaluator.classify("今天非常感謝大家。"), .completeClause)
+        XCTAssertEqual(SemanticEndpointEvaluator.classify("I met Dr."), .neutral)
+
+        var pComplete: Float = 0.92
+        let completeSeg = LiveSpeechSegmenter(config: VadConfig(autoVadEnabled: true, autoVadProfile: .normal), speechProbProvider: { _ in pComplete })
+        for _ in 0..<24 { _ = completeSeg.processSamples(flatFrame) }
+        completeSeg.updateSemanticHint("Thank you for watching.")
+        pComplete = 0.05
+        var earlyEvents: [SegmenterEvent] = []
+        for _ in 0..<8 { earlyEvents.append(contentsOf: completeSeg.processSamples(flatFrame)) }
+        XCTAssertTrue(earlyEvents.contains { if case .finalSegment(_, let r) = $0 { return r == "pause" }; return false })
+
+        var pDangling: Float = 0.92
+        let danglingSeg = LiveSpeechSegmenter(config: VadConfig(autoVadEnabled: true, autoVadProfile: .normal), speechProbProvider: { _ in pDangling })
+        for _ in 0..<24 { _ = danglingSeg.processSamples(flatFrame) }
+        danglingSeg.updateSemanticHint("we decided to go to")
+        pDangling = 0.05
+        var deferredEvents: [SegmenterEvent] = []
+        for _ in 0..<12 { deferredEvents.append(contentsOf: danglingSeg.processSamples(flatFrame)) }
+        XCTAssertFalse(deferredEvents.contains { if case .finalSegment = $0 { return true }; return false })
+
+        // 4. Hard-split ~288ms overlap carryover & BoundaryOverlapStitcher
+        let overlapSeg = LiveSpeechSegmenter(config: VadConfig(autoVadEnabled: true, autoVadProfile: .normal), speechProbProvider: { _ in 0.92 })
+        var sawHardSplit = false
+        for _ in 0..<170 {
+            let evs = overlapSeg.processSamples(flatFrame)
+            if evs.contains(where: { if case .finalSegment(_, let r) = $0 { return r == "hard_split" }; return false }) {
+                sawHardSplit = true
+                XCTAssertTrue(overlapSeg.lastSegmentHadOverlapCarryover)
+            }
+        }
+        XCTAssertTrue(sawHardSplit)
+        XCTAssertEqual(
+            BoundaryOverlapStitcher.deduplicateLeadingOverlap(previousText: "Hello everyone we are", nextText: "we are going to the market"),
+            "going to the market"
+        )
+        XCTAssertEqual(
+            BoundaryOverlapStitcher.deduplicateLeadingOverlap(previousText: "我們今天要來", nextText: "今天要來持續優化字幕速度"),
+            "持續優化字幕速度"
+        )
+
+        // 5. DualModel default + low-churn refine gate
+        XCTAssertEqual(IOSAsrExecutionMode.allCases.first, .dualModel)
+        XCTAssertEqual(IOSAsrExecutionMode.fromId("unknown"), .dualModel)
+        let punctOnly = DualModelReconciler.reconcile(
+            draftText: "Hello world",
+            draftIsSpeech: true,
+            cohereText: "Hello, world.",
+            cohereAvgLogProb: -0.2,
+            cohereNoSpeechProb: 0.05
+        )
+        XCTAssertFalse(punctOnly.shouldUpdateDisplay)
+        XCTAssertFalse(punctOnly.shouldRetranslate)
+
+        // 6. SubtitleExporter ensureExtension + UTF-8 BOM for .txt / .txtTimestamps
+        XCTAssertEqual(SubtitleExporter.ensureExtension(fileName: "transcript", format: .txt), "transcript.txt")
+        let txtBytes = [UInt8](SubtitleExporter.encodeForFile(content: "你好世界\n", format: .txt))
+        XCTAssertEqual(Array(txtBytes.prefix(3)), [0xEF, 0xBB, 0xBF])
+        let txtTsBytes = [UInt8](SubtitleExporter.encodeForFile(content: "[00:00.0] 你好\n", format: .txtTimestamps))
+        XCTAssertEqual(Array(txtTsBytes.prefix(3)), [0xEF, 0xBB, 0xBF])
+        let srtBytes = [UInt8](SubtitleExporter.encodeForFile(content: "1\n00:00:00,000 --> 00:00:01,000\nHi\n", format: .srt))
+        XCTAssertNotEqual(Array(srtBytes.prefix(3)), [0xEF, 0xBB, 0xBF])
     }
 }

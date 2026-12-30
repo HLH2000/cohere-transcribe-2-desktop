@@ -345,4 +345,44 @@ class DesktopV3FeaturesTest {
             router.close()
         }
     }
+
+    @Test
+    fun v37RoundedClipRectAndDualDefaultPrefs() {
+        val rect = com.cohere.transcribe.desktop.platform.NativeWindowBridge.computeRoundedClipRect(
+            cardLeft = 10f,
+            cardTop = 8f,
+            cardRight = 410f,
+            cardBottom = 108f,
+            rootW = 420f,
+            rootH = 120f,
+            physW = 840,
+            physH = 240,
+            cornerRadiusDp = 12f,
+            scaleX = 2.0
+        )
+        assertNotNull(rect)
+        assertEquals(20, rect!![0])
+        assertEquals(16, rect[1])
+        assertEquals(821, rect[2]) // exclusive +1 bound
+        assertEquals(217, rect[3]) // exclusive +1 bound
+        assertEquals(48, rect[4])  // 12dp * 2 * 2.0 scale
+
+        val invalid = com.cohere.transcribe.desktop.platform.NativeWindowBridge.computeRoundedClipRect(
+            0f, 0f, 0f, 0f, 0f, 0f, 0, 0, 12f, 1.0
+        )
+        assertEquals(null, invalid)
+
+        val dir = Files.createTempDirectory("cohere-v37-prefs").toFile()
+        try {
+            val prefsFile = File(dir, "prefs.json")
+            val prefs = DesktopPreferences(prefsFile)
+            assertEquals(com.cohere.transcribe.core.AsrExecutionMode.DUAL_MODEL, prefs.asrExecutionMode)
+            assertEquals(com.cohere.transcribe.core.AutoVadProfile.AUTO, prefs.autoVadProfile)
+            prefs.autoVadProfile = com.cohere.transcribe.core.AutoVadProfile.DELIBERATE
+            val reloaded = DesktopPreferences(prefsFile)
+            assertEquals(com.cohere.transcribe.core.AutoVadProfile.DELIBERATE, reloaded.autoVadProfile)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

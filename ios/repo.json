@@ -16,6 +16,15 @@
       "tintColor": "#38BDF8",
       "versions": [
         {
+          "version": "3.7.0",
+          "buildVersion": "12",
+          "date": "2026-12-30",
+          "localizedDescription": "全平台同步 v3.7.0：極速雙模型（DUAL_MODEL）扶正為推薦預設（低閃爍背景精修）、Auto-VAD v4.0 多子演算法自適應分段（自動偵測／長輩慢速／標準對話／快速直播、音節率追蹤、64ms 爆破音抗誤切、多語語義尾音守護、288ms 硬切重疊縫合）、SenseVoice 快軌加速至 280ms 預覽並預熱單句快取，以及即時／影音／紀錄一鍵匯出 UTF-8 BOM .TXT。",
+          "downloadURL": "https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/download/v3.7.0-ios/CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa",
+          "size": 16900000,
+          "minOSVersion": "18.0"
+        },
+        {
           "version": "3.6.0",
           "buildVersion": "11",
           "date": "2026-12-30",
@@ -124,6 +133,15 @@
       "iconURL": "https://raw.githubusercontent.com/HLH2000/cohere-transcribe-2-desktop/main/ios/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
       "tintColor": "#10B981",
       "versions": [
+        {
+          "version": "3.7.0",
+          "buildVersion": "12",
+          "date": "2026-12-30",
+          "localizedDescription": "全平台同步 v3.7.0：極速雙模型（DUAL_MODEL）扶正為推薦預設（低閃爍背景精修）、Auto-VAD v4.0 多子演算法自適應分段（自動偵測／長輩慢速／標準對話／快速直播、音節率追蹤、64ms 爆破音抗誤切、多語語義尾音守護、288ms 硬切重疊縫合）、SenseVoice 快軌加速至 280ms 預覽並預熱單句快取，以及即時／影音／紀錄一鍵匯出 UTF-8 BOM .TXT。",
+          "downloadURL": "https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/download/v3.7.0-ios/CohereTranscribe2-iOS-iPadOS-SingleApp-NoExt-unsigned.ipa",
+          "size": 16500000,
+          "minOSVersion": "18.0"
+        },
         {
           "version": "3.6.0",
           "buildVersion": "11",

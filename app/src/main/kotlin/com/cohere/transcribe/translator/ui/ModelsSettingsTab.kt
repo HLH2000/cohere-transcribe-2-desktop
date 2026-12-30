@@ -130,6 +130,7 @@ fun ModelsSettingsTab(
     onCpuAllowSpinningToggled: (Boolean) -> Unit,
     onApplyThreads: () -> Unit,
     onAutoVadEnabledToggled: (Boolean) -> Unit,
+    onAutoVadProfileSelected: (com.cohere.transcribe.core.AutoVadProfile) -> Unit = {},
     onOverlayHistoryLinesChanged: (Int) -> Unit,
     onApplySmartAutoConfig: () -> Unit,
     onVadThresholdChanged: (Float) -> Unit,
@@ -290,8 +291,8 @@ fun ModelsSettingsTab(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         val modes = listOf(
-                            com.cohere.transcribe.core.AsrExecutionMode.DUAL_PREVIEW_COHERE_FINAL to pickText(lang, "穩準雙模型（預設）", "Stable Dual (Def)", "安定デュアル（既定）", "안정 듀얼 (기본)", "稳准双模型（默认）"),
-                            com.cohere.transcribe.core.AsrExecutionMode.DUAL_MODEL to pickText(lang, "極速雙模型（精修）", "Turbo Dual (Ref)", "高速デュアル（精修）", "고속 듀얼 (보정)", "极速双模型（精修）"),
+                            com.cohere.transcribe.core.AsrExecutionMode.DUAL_MODEL to pickText(lang, "極速雙模型（推薦預設）", "Turbo Dual (Rec)", "高速デュアル（推奨）", "고속 듀얼 (권장)", "极速双模型（推荐）"),
+                            com.cohere.transcribe.core.AsrExecutionMode.DUAL_PREVIEW_COHERE_FINAL to pickText(lang, "穩準雙模型（零改字）", "Stable Dual", "安定デュアル", "안정 듀얼", "稳准双模型（零改字）"),
                             com.cohere.transcribe.core.AsrExecutionMode.FAST_STREAMING to pickText(lang, "極速 SenseVoice", "Fast SenseVoice", "高速 SenseVoice", "고속 SenseVoice", "极速 SenseVoice"),
                             com.cohere.transcribe.core.AsrExecutionMode.COHERE_ONLY to pickText(lang, "僅 Cohere 精準", "Cohere Precision", "Cohere 精度優先", "Cohere 정밀", "仅 Cohere 精准")
                         )
@@ -305,21 +306,21 @@ fun ModelsSettingsTab(
                     }
                     Text(
                         text = when (state.asrExecutionMode) {
-                            com.cohere.transcribe.core.AsrExecutionMode.DUAL_PREVIEW_COHERE_FINAL -> pickText(
-                                lang,
-                                "SenseVoice 負責即時預覽；終稿依語言自動路由一次出句（中/粵用 SenseVoice、日/英用 Cohere），11 段實測綜合錯誤率 3.20%、零閃爍改字。",
-                                "SenseVoice drives live previews; final utterances commit once per language (ZH/YUE: SenseVoice, JA/EN: Cohere — 3.20% error, zero rewrite flash).",
-                                "SenseVoice がリアルタイム下書きを担当し、確定文は言語別に1回のみ出力（総合誤り率 3.20%）。",
-                                "SenseVoice가 실시간 초안을 담당하고 확정 문장은 언어별 최적 엔진으로 1회 출력 (종합 오류율 3.20%).",
-                                "SenseVoice 负责实时预览；终稿按语言自动路由一次出句（中/粤用 SenseVoice、日/英用 Cohere），综合错误率 3.20%。"
-                            )
                             com.cohere.transcribe.core.AsrExecutionMode.DUAL_MODEL -> pickText(
                                 lang,
-                                "極速雙模型以 SenseVoice-Small (~228 MB) 快速出句，背景再由 Cohere 2.0 原地精修（內建中文抗 BGM 保護）。",
-                                "Turbo Dual emits fast drafts via SenseVoice-Small (~228 MB), then refines in-place with Cohere 2.0 (with ZH BGM guard).",
-                                "高速デュアルは SenseVoice-Small で即時出力し、Cohere 2.0 が裏で精密修正します。",
-                                "고속 듀얼은 SenseVoice-Small로 즉시 출력하고 Cohere 2.0이 백그라운드에서 보정합니다.",
-                                "极速双模型以 SenseVoice-Small (~228 MB) 快速出句，后台再由 Cohere 2.0 原地精修。"
+                                "推薦預設：SenseVoice-Small (~228 MB) 秒出首句，背景再由 Cohere 2.0 原地低干擾精修（內建中文抗 BGM 保護）。",
+                                "Recommended: SenseVoice-Small (~228 MB) emits instant drafts, then Cohere 2.0 refines asynchronously with low-churn gating & ZH BGM guard.",
+                                "推奨既定：SenseVoice-Small が即時出力し、Cohere 2.0 が裏で低干渉修正します。",
+                                "권장 기본: SenseVoice-Small로 즉시 출력하고 Cohere 2.0이 백그라운드에서 저간섭 보정합니다.",
+                                "推荐默认：SenseVoice-Small (~228 MB) 秒出首句，Cohere 2.0 后台低干扰精修（内置中文抗 BGM 保护）。"
+                            )
+                            com.cohere.transcribe.core.AsrExecutionMode.DUAL_PREVIEW_COHERE_FINAL -> pickText(
+                                lang,
+                                "SenseVoice 負責即時預覽；終稿依語言自動路由一次出句（中/粵用 SenseVoice、日/英用 Cohere），零閃爍改字。",
+                                "SenseVoice drives live previews; final utterances commit once per language with zero rewrite flash.",
+                                "SenseVoice がリアルタイム下書きを担当し、確定文は言語別に1回のみ出力します。",
+                                "SenseVoice가 실시간 초안을 담당하고 확정 문장은 언어별 최적 엔진으로 1회 출력합니다.",
+                                "SenseVoice 负责实时预览；终稿按语言自动路由一次出句，零闪烁改字。"
                             )
                             com.cohere.transcribe.core.AsrExecutionMode.FAST_STREAMING -> pickText(
                                 lang,
@@ -1425,14 +1426,38 @@ fun ModelsSettingsTab(
                 }
 
                 AndroidSectionCard(
-                    title = pickText(lang, "自適應自動 VAD v3.6（免手動調整）", "Adaptive Auto-VAD v3.6", "適応型自動 VAD v3.6", "적응형 자동 VAD v3.6", "自适应自动 VAD v3.6")
+                    title = pickText(lang, "自適應自動 VAD v4.0（四子演算法）", "Adaptive Auto-VAD v4.0", "適応型自動 VAD v4.0", "적응형 자동 VAD v4.0", "自适应自动 VAD v4.0")
                 ) {
                     ToggleSettingRow(
-                        title = pickText(lang, "啟用自動 VAD（線上底噪 + 語速追蹤）", "Enable Auto-VAD (noise floor + speech pace)", "自動 VAD を有効化", "자동 VAD 사용", "启用自动 VAD（底噪 + 语速追踪）"),
-                        subtitle = pickText(lang, "自動偵測 BGM 吵雜度與說話快慢，動態調整切句閾值與停頓。", "Tracks ambient/BGM floor and speaking pace automatically.", "BGM や話速を自動追跡し閾値を調整します。", "배경 소음과 말하기 속도를 자동 추적합니다.", "自动检测 BGM 嘈杂度与语速并动态调参。"),
+                        title = pickText(lang, "啟用自動 VAD（語速＋韻律＋語意守衛）", "Enable Auto-VAD (cadence + prosody + semantic guard)", "自動 VAD v4.0 を有効化", "자동 VAD v4.0 사용", "启用自动 VAD（语速+韵律+语义守卫）"),
+                        subtitle = pickText(lang, "自動偵測長輩慢速／一般／快速語速，防子音誤切與懸空詞斷句。", "Adapts to elder/deliberate vs fast speech, rejects consonant dips, and guards dangling words.", "話速を自動判定し子音誤分割と途中切断を防ぎます。", "화속을 자동 감지하고 자음 오분할과 중간 절단을 방지합니다.", "自动检测慢速/一般/快速语速，防辅音误切与悬空词断句。"),
                         checked = state.autoVadEnabled,
                         onCheckedChange = onAutoVadEnabledToggled
                     )
+                    if (state.autoVadEnabled) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            com.cohere.transcribe.core.AutoVadProfile.entries.forEach { profile ->
+                                FilterChip(
+                                    selected = state.autoVadProfile == profile,
+                                    onClick = { onAutoVadProfileSelected(profile) },
+                                    label = {
+                                        Text(
+                                            when (profile) {
+                                                com.cohere.transcribe.core.AutoVadProfile.AUTO -> pickText(lang, "自動偵測（推薦）", "Auto (Rec)", "自動（推奨）", "자동 (권장)", "自动检测（推荐）")
+                                                com.cohere.transcribe.core.AutoVadProfile.DELIBERATE -> pickText(lang, "長輩慢速", "Slow/Elder", "ゆっくり", "느린 말", "长辈慢速")
+                                                com.cohere.transcribe.core.AutoVadProfile.NORMAL -> pickText(lang, "標準對話", "Normal", "標準会話", "표준 대화", "标准对话")
+                                                com.cohere.transcribe.core.AutoVadProfile.FAST -> pickText(lang, "快速直播", "Fast", "早口・配信", "빠른 말", "快速直播")
+                                            },
+                                            fontSize = 11.5.sp
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                    }
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = if (state.autoVadEnabled) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f) else MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -1442,7 +1467,7 @@ fun ModelsSettingsTab(
                         Text(
                             text = when {
                                 liveAutoVadStatus.isNotBlank() -> liveAutoVadStatus
-                                state.autoVadEnabled -> pickText(lang, "Auto-VAD v3.6 待命中：開始即時辨識後將顯示即時底噪／語速狀態", "Auto-VAD v3.6 armed: live telemetry appears once capture starts", "Auto-VAD v3.6 待機中", "Auto-VAD v3.6 대기 중", "Auto-VAD v3.6 待命中：开始识别后显示实时状态")
+                                state.autoVadEnabled -> pickText(lang, "Auto-VAD v4.0 待命中：開始即時辨識後將顯示音節率／底噪／語速狀態", "Auto-VAD v4.0 armed: live telemetry appears once capture starts", "Auto-VAD v4.0 待機中", "Auto-VAD v4.0 대기 중", "Auto-VAD v4.0 待命中：开始识别后显示实时状态")
                                 else -> pickText(lang, "已切換為手動 VAD 模式", "Manual VAD mode active", "手動 VAD モード", "수동 VAD 모드", "已切换为手动 VAD 模式")
                             },
                             style = MaterialTheme.typography.labelSmall,

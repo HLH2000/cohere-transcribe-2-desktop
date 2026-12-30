@@ -272,8 +272,8 @@ jobs:
             Write-Error "No MSI produced"
             exit 1
           }
-          Copy-Item $msi.FullName "CohereTranscribe2-3.6.0.msi" -Force
-          Get-Item "CohereTranscribe2-Windows-x64-Portable.zip", "CohereTranscribe2-3.6.0.msi" | Format-Table Name, Length
+          Copy-Item $msi.FullName "CohereTranscribe2-3.7.0.msi" -Force
+          Get-Item "CohereTranscribe2-Windows-x64-Portable.zip", "CohereTranscribe2-3.7.0.msi" | Format-Table Name, Length
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
@@ -281,7 +281,7 @@ jobs:
           name: cohere-transcribe-windows-x64
           path: |
             CohereTranscribe2-Windows-x64-Portable.zip
-            CohereTranscribe2-3.6.0.msi
+            CohereTranscribe2-3.7.0.msi
 
   build-macos:
     name: macOS Apple Silicon (DMG)
@@ -490,7 +490,7 @@ jobs:
           path: CohereTranscribe2-macOS-arm64.dmg
 
   publish-release:
-    name: Publish GitHub Release v3.6.0
+    name: Publish GitHub Release v3.7.0
     needs: [ build-windows, build-macos ]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
@@ -505,35 +505,35 @@ jobs:
         run: |
           cd release-assets
           ls -lh
-          sha256sum CohereTranscribe2-macOS-arm64.dmg CohereTranscribe2-3.6.0.msi CohereTranscribe2-Windows-x64-Portable.zip > SHA256SUMS.txt
+          sha256sum CohereTranscribe2-macOS-arm64.dmg CohereTranscribe2-3.7.0.msi CohereTranscribe2-Windows-x64-Portable.zip > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Create or update GitHub Release v3.6.0
+      - name: Create or update GitHub Release v3.7.0
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd release-assets
-          if gh release view v3.6.0 --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload v3.6.0 \
+          if gh release view v3.7.0 --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload v3.7.0 \
               CohereTranscribe2-macOS-arm64.dmg \
-              CohereTranscribe2-3.6.0.msi \
+              CohereTranscribe2-3.7.0.msi \
               CohereTranscribe2-Windows-x64-Portable.zip \
               SHA256SUMS.txt \
               --repo "${{ github.repository }}" \
               --clobber
           else
-            gh release create v3.6.0 \
+            gh release create v3.7.0 \
               CohereTranscribe2-macOS-arm64.dmg \
-              CohereTranscribe2-3.6.0.msi \
+              CohereTranscribe2-3.7.0.msi \
               CohereTranscribe2-Windows-x64-Portable.zip \
               SHA256SUMS.txt \
               --repo "${{ github.repository }}" \
-              --title "Cohere Transcribe 2.0 Desktop v3.6.0 (Light Mode + Auto-VAD v3.6 + ASR Benchmark + 7-Format Export)" \
-              --notes "Desktop v3.6.0 synchronizes all 4 platforms with Light/Dark/System themes, Auto-VAD v3.6, Step 1 dedicated ASR Benchmark, simplified UI, floating overlay pill clipping fixes, and 7-format timed subtitle export:
+              --title "Cohere Transcribe 2.0 Desktop v3.7.0 (No Dark Box + Turbo Dual Default + Auto-VAD v4.0 + .TXT Export)" \
+              --notes "Desktop v3.7.0 synchronizes all 4 platforms with the Windows overlay backing fix, Turbo Dual-Model default, Auto-VAD v4.0 adaptive segmentation, lower live latency, and 1-click UTF-8 BOM \`.TXT\` export:
 
-          - **Light / Dark / System Theme**: Adaptive Material 3 Light & Dark palettes across main workspace and floating subtitle overlay with a 1-click theme cycle toggle.
-          - **Auto-VAD v3.6 & Lower Latency**: Broadcast-loudness normalized RMS valley hard-split, micro-dip soft-split, 400 ms fast-lane interim cadence on SenseVoice, 160 ms pre-roll, and 120 ms meter updates.
-          - **Floating Overlay & UI Simplification**: Fixed clipped CJK header pills, removed duplicate benchmark headers/buttons and redundant step navigation, and added dedicated Step 1 ASR Benchmark.
-          - **Timed Media Slicing & 7-Format Subtitle Export**: VAD-guided media segmentation and export to \`SRT / VTT / ASS / TXT / TXT+timestamps / LRC / JSON\` × \`Bilingual / Translated / Original\`.
-          - **Assets**: \`CohereTranscribe2-3.6.0.msi\`, \`CohereTranscribe2-Windows-x64-Portable.zip\`, \`CohereTranscribe2-macOS-arm64.dmg\`, \`SHA256SUMS.txt\`."
+          - **Windows Overlay Backing Fix**: Removed \`DWMNCRP_DISABLED\` and applied DPI-aware Win32 \`SetWindowRgn\` rounded clipping matching the inner card bounds so the dark-grey rectangular backing box is eliminated.
+          - **Turbo Dual-Model Default**: \`DUAL_MODEL\` is now the Recommended Default with low-churn Cohere refinement (no punctuation flicker) and two-tone streaming text.
+          - **Auto-VAD v4.0 Adaptive Segmentation**: Multi-sub-algorithm pace profiles (\`AUTO / Deliberate / Normal / Fast\`), syllabic-rate peak tracking, 64 ms plosive-dip immunity, multilingual semantic endpoint guards, and 288 ms hard-split overlap stitching.
+          - **Lower Live Latency & 1-Click \`.TXT\` Export**: 280 ms SenseVoice interim cadence, single-clause interim cache warming, and UTF-8 BOM \`.TXT\` export across Live, Media, and History views.
+          - **Assets**: \`CohereTranscribe2-3.7.0.msi\`, \`CohereTranscribe2-Windows-x64-Portable.zip\`, \`CohereTranscribe2-macOS-arm64.dmg\`, \`SHA256SUMS.txt\`."
           fi

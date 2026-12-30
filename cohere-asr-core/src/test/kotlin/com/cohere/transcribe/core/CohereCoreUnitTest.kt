@@ -833,7 +833,7 @@ class CohereCoreUnitTest {
         assertFalse(noisySeg.isSpeaking)
         assertTrue(spikeEvents.isEmpty())
 
-        // 3. Fast continuous speech triggers hard_split and tightens timings
+        // 3. Continuous speech without syllabic modulation or short inter-pause stays NORMAL (no hard-split death spiral)
         currentProb = 0.92f
         val fastSeg = LiveSpeechSegmenter(
             config = VadConfig(autoVadEnabled = true, enableInterim = false),
@@ -846,11 +846,21 @@ class CohereCoreUnitTest {
                 if (ev is SegmenterEvent.FinalSegment && ev.reason == "hard_split") hardSplits++
             }
         }
-        assertTrue("Expected at least 2 hard splits in 9s continuous speech, got $hardSplits", hardSplits >= 2)
-        val fastTel = fastSeg.autoVadTelemetry()
+        assertTrue("Expected at least 1 hard split in 9s continuous speech, got $hardSplits", hardSplits >= 1)
+        val autoContTel = fastSeg.autoVadTelemetry()
+        assertEquals(AutoVadPace.NORMAL, autoContTel.speechPace)
+        assertEquals(320, autoContTel.effectiveHangoverMs)
+        assertEquals(4_600, autoContTel.effectiveHardSplitMs)
+
+        // Explicit FAST profile tightens hangover to 230ms and hard split to 3600ms
+        val explicitFastSeg = LiveSpeechSegmenter(
+            config = VadConfig(autoVadEnabled = true, autoVadProfile = AutoVadProfile.FAST, enableInterim = false),
+            speechProbProvider = { currentProb }
+        )
+        val fastTel = explicitFastSeg.autoVadTelemetry()
         assertEquals(AutoVadPace.FAST, fastTel.speechPace)
-        assertEquals(200, fastTel.effectiveHangoverMs)
-        assertEquals(2_600, fastTel.effectiveHardSplitMs)
+        assertEquals(230, fastTel.effectiveHangoverMs)
+        assertEquals(3_600, fastTel.effectiveHardSplitMs)
 
         // 4. Slow deliberate utterances with long pauses relax timings
         var slowProb = 0.02f

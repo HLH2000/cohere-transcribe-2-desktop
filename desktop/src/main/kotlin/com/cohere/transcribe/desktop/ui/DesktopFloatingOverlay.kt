@@ -41,10 +41,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -329,14 +334,58 @@ fun DesktopFloatingOverlayWindow(
             )
         }
 
+        var rootW by remember { mutableStateOf(0f) }
+        var rootH by remember { mutableStateOf(0f) }
+        var cardLeft by remember { mutableStateOf(0f) }
+        var cardTop by remember { mutableStateOf(0f) }
+        var cardRight by remember { mutableStateOf(0f) }
+        var cardBottom by remember { mutableStateOf(0f) }
+        var lastClipKey by remember { mutableStateOf("") }
+
+        val clipKey = "${cardLeft.roundToInt()},${cardTop.roundToInt()},${cardRight.roundToInt()},${cardBottom.roundToInt()},${rootW.roundToInt()},${rootH.roundToInt()},${window.width},${window.height}"
+        LaunchedEffect(window, clipKey) {
+            if (DesktopPlatform.currentOs == DesktopOs.WINDOWS && rootW > 1f && rootH > 1f && cardRight > cardLeft && cardBottom > cardTop) {
+                if (clipKey != lastClipKey) {
+                    lastClipKey = clipKey
+                    NativeWindowBridge.applyOverlayRoundedClipRegion(
+                        window = window,
+                        cardLeft = cardLeft,
+                        cardTop = cardTop,
+                        cardRight = cardRight,
+                        cardBottom = cardBottom,
+                        rootW = rootW,
+                        rootH = rootH,
+                        cornerRadiusDp = 14f
+                    )
+                }
+            }
+        }
+
         Box(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .onGloballyPositioned { coords ->
+                    val sz = coords.size
+                    rootW = sz.width.toFloat()
+                    rootH = sz.height.toFloat()
+                },
             contentAlignment = Alignment.BottomCenter
         ) {
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
                     .wrapContentHeight()
+                    .onGloballyPositioned { coords ->
+                        val b = coords.boundsInRoot()
+                        if (abs(b.left - cardLeft) >= 1f || abs(b.top - cardTop) >= 1f ||
+                            abs(b.right - cardRight) >= 1f || abs(b.bottom - cardBottom) >= 1f
+                        ) {
+                            cardLeft = b.left
+                            cardTop = b.top
+                            cardRight = b.right
+                            cardBottom = b.bottom
+                        }
+                    }
                     .hoverable(hoverSource)
                     .pointerInput(Unit) {
                         detectDragGestures(
@@ -576,16 +625,39 @@ fun DesktopFloatingOverlayWindow(
                     }
 
                     if (effectiveShowOriginal && stack.currentOrig.isNotBlank()) {
-                        Text(
-                            text = stack.currentOrig,
-                            color = origTextColor,
-                            fontSize = (fontSizeSp - 5f).coerceAtLeast(12f).sp,
-                            fontStyle = if (state.interimOriginal.isNotBlank()) FontStyle.Italic else FontStyle.Normal,
-                            softWrap = true,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                        val isStreamingOrig = state.interimOriginal.isNotBlank()
+                        val stable = if (isStreamingOrig) state.interimStablePrefix else ""
+                        if (isStreamingOrig && stable.isNotEmpty() && stack.currentOrig.startsWith(stable)) {
+                            val tentative = stack.currentOrig.substring(stable.length)
+                            Text(
+                                text = buildAnnotatedString {
+                                    withStyle(SpanStyle(color = primaryTextColor.copy(alpha = 0.88f), fontStyle = FontStyle.Normal)) {
+                                        append(stable)
+                                    }
+                                    if (tentative.isNotEmpty()) {
+                                        withStyle(SpanStyle(color = origTextColor.copy(alpha = 0.72f), fontStyle = FontStyle.Italic)) {
+                                            append(tentative)
+                                        }
+                                    }
+                                },
+                                fontSize = (fontSizeSp - 5f).coerceAtLeast(12f).sp,
+                                softWrap = true,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else {
+                            Text(
+                                text = stack.currentOrig,
+                                color = if (isStreamingOrig) origTextColor.copy(alpha = 0.78f) else origTextColor,
+                                fontSize = (fontSizeSp - 5f).coerceAtLeast(12f).sp,
+                                fontStyle = if (isStreamingOrig) FontStyle.Italic else FontStyle.Normal,
+                                softWrap = true,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
                     }
 
                     if (stack.currentTrans.isNotBlank()) {

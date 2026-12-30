@@ -217,6 +217,9 @@ public final class IOSPreferences: ObservableObject {
     @Published public var autoVadEnabled: Bool {
         didSet { defaults.set(autoVadEnabled, forKey: "auto_vad_enabled") }
     }
+    @Published public var autoVadProfile: AutoVadProfile {
+        didSet { defaults.set(autoVadProfile.rawValue, forKey: "auto_vad_profile") }
+    }
     @Published public var overlayHistoryLines: Int {
         didSet {
             let clamped = min(2, max(0, overlayHistoryLines))
@@ -225,7 +228,7 @@ public final class IOSPreferences: ObservableObject {
         }
     }
 
-    // v3.5.0 Dual-Model ASR execution mode & user glossary
+    // v3.5.0 / v3.7.0 Dual-Model ASR execution mode (default: Turbo Dual) & user glossary
     @Published public var asrExecutionMode: IOSAsrExecutionMode {
         didSet { defaults.set(asrExecutionMode.rawValue, forKey: "asr_execution_mode") }
     }
@@ -272,9 +275,10 @@ public final class IOSPreferences: ObservableObject {
         self.noHistoryMode = defaults.object(forKey: "no_history_mode") as? Bool ?? false
         self.onboardingDismissed = defaults.object(forKey: "onboarding_dismissed") as? Bool ?? false
         self.autoVadEnabled = defaults.object(forKey: "auto_vad_enabled") as? Bool ?? true
+        self.autoVadProfile = AutoVadProfile.fromId(defaults.string(forKey: "auto_vad_profile"))
         let storedLines = defaults.object(forKey: "overlay_history_lines") as? Int ?? 1
         self.overlayHistoryLines = min(2, max(0, storedLines))
-        self.asrExecutionMode = IOSAsrExecutionMode.fromId(defaults.string(forKey: "asr_execution_mode") ?? "dual_preview_cohere_final")
+        self.asrExecutionMode = IOSAsrExecutionMode.fromId(defaults.string(forKey: "asr_execution_mode") ?? "dual_model")
         self.userGlossaryText = defaults.string(forKey: "user_glossary_text") ?? ""
         self.themeMode = IOSThemeMode.fromId(defaults.string(forKey: "theme_mode") ?? "dark")
     }
@@ -295,7 +299,8 @@ public final class IOSPreferences: ObservableObject {
             minInterimMs: 650,
             enableInterim: liveInterimEnabled,
             enableStrictVadFilter: enableStrictVadFilter,
-            autoVadEnabled: autoVadEnabled
+            autoVadEnabled: autoVadEnabled,
+            autoVadProfile: autoVadProfile
         )
     }
 }

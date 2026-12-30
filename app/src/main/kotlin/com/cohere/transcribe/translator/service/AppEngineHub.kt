@@ -1153,12 +1153,12 @@ class AppEngineHub(context: Context) {
             }
 
             val recMode = when {
-                svMs > 0L && cohereMs > 0L -> AsrExecutionMode.DUAL_PREVIEW_COHERE_FINAL
+                svMs > 0L && cohereMs > 0L -> AsrExecutionMode.DUAL_MODEL
                 svMs > 0L -> AsrExecutionMode.FAST_STREAMING
                 else -> AsrExecutionMode.COHERE_ONLY
             }
             val reason = when {
-                svMs > 0L && cohereMs > 0L -> "實測 #$runNumber 推薦：穩準雙模型（SV 首句 ${svMs}ms / Cohere 精修 ${cohereMs}ms）"
+                svMs > 0L && cohereMs > 0L -> "實測 #$runNumber 推薦：極速雙模型（SV 首句 ${svMs}ms / Cohere 精修 ${cohereMs}ms）"
                 svMs > 0L -> "實測 #$runNumber 推薦：極速 SenseVoice（${svMs}ms • RTF ${"%.3f".format(if (wav.durationSec > 0) (svMs / 1000.0) / wav.durationSec else 0.0)}）"
                 cohereMs > 0L -> "實測 #$runNumber 推薦：Cohere 精準（${cohereMs}ms • RTF ${"%.3f".format(if (wav.durationSec > 0) (cohereMs / 1000.0) / wav.durationSec else 0.0)}）"
                 else -> "請先下載或載入 SenseVoice / Cohere 模型後再執行實測。"
@@ -1187,27 +1187,29 @@ class AppEngineHub(context: Context) {
 
     /**
      * One-click smart auto-configuration for Android: selects optimal CPU thread count,
-     * fast Cohere Nano INT8 ASR, offline MarianMT / Bergamot translator, adaptive Auto-VAD,
-     * live interim preview, and 2-line animated floating subtitles (current + previous).
+     * fast Cohere Nano INT8 ASR, Turbo Dual-Model (`DUAL_MODEL`), offline MarianMT translator,
+     * adaptive Auto-VAD v4.0, live interim preview, and 2-line animated floating subtitles.
      */
     fun applySmartAutoConfig(): String {
         val cores = Runtime.getRuntime().availableProcessors()
         val optimalThreads = (cores / 2).coerceIn(4, 6)
         prefs.selectedModelVariant = CohereModelVariant.COHERE_2_NANO_INT8
+        prefs.asrExecutionMode = AsrExecutionMode.DUAL_MODEL
         prefs.numThreads = optimalThreads
         prefs.translatorBackend = TranslatorBackend.BERGAMOT_MARIAN
         prefs.autoTranslate = true
         prefs.autoVadEnabled = true
+        prefs.autoVadProfile = com.cohere.transcribe.core.AutoVadProfile.AUTO
         prefs.liveInterimEnabled = true
         prefs.overlayHistoryLines = 1
         val lang = uiLanguage.value.resolve()
         return com.cohere.transcribe.core.pickText(
             lang,
-            "已套用自動最佳配置：Nano INT8 ($optimalThreads 執行緒) • MarianMT • 自動 VAD • 雙行字幕",
-            "Smart Auto-Config applied: Nano INT8 (${optimalThreads}T) • MarianMT • Auto-VAD • 2-line overlay",
-            "自動最適構成を適用: Nano INT8 (${optimalThreads}T) • MarianMT • 自動 VAD • 2行字幕",
-            "자동 최적 구성 적용: Nano INT8 (${optimalThreads}T) • MarianMT • 자동 VAD • 2줄 자막",
-            "已应用自动最佳配置：Nano INT8 ($optimalThreads 线程) • MarianMT • 自动 VAD • 双行字幕"
+            "已套用自動最佳配置：極速雙模 ($optimalThreads 執行緒) • MarianMT • Auto-VAD v4.0 • 雙行字幕",
+            "Smart Auto-Config applied: Turbo Dual (${optimalThreads}T) • MarianMT • Auto-VAD v4.0 • 2-line overlay",
+            "自動最適構成を適用: 高速デュアル (${optimalThreads}T) • MarianMT • Auto-VAD v4.0 • 2行字幕",
+            "자동 최적 구성 적용: 고속 듀얼 (${optimalThreads}T) • MarianMT • Auto-VAD v4.0 • 2줄 자막",
+            "已应用自动最佳配置：极速双模 ($optimalThreads 线程) • MarianMT • Auto-VAD v4.0 • 双行字幕"
         )
     }
 
@@ -1239,7 +1241,8 @@ class AppEngineHub(context: Context) {
             minInterimMs = 650,
             enableInterim = prefs.liveInterimEnabled,
             enableStrictVadFilter = prefs.enableStrictVadFilter,
-            autoVadEnabled = prefs.autoVadEnabled
+            autoVadEnabled = prefs.autoVadEnabled,
+            autoVadProfile = prefs.autoVadProfile
         )
     }
 

@@ -17,12 +17,130 @@ data class VadConfig(
     val minInterimMs: Int = 800,
     val enableInterim: Boolean = true,
     val enableStrictVadFilter: Boolean = false,
-    val autoVadEnabled: Boolean = false
+    val autoVadEnabled: Boolean = false,
+    val autoVadProfile: AutoVadProfile = AutoVadProfile.AUTO
 )
 
 enum class AutoVadNoiseLevel { QUIET, MODERATE, BGM_NOISY }
 
 enum class AutoVadPace { FAST, NORMAL, DELIBERATE }
+
+enum class AutoVadProfile(val id: String) {
+    AUTO("auto"),
+    DELIBERATE("deliberate"),
+    NORMAL("normal"),
+    FAST("fast");
+
+    companion object {
+        fun fromId(raw: String?): AutoVadProfile {
+            val norm = raw?.trim()?.lowercase().orEmpty()
+            return entries.firstOrNull { it.id == norm } ?: AUTO
+        }
+    }
+}
+
+enum class SemanticBoundaryState {
+    NEUTRAL,
+    COMPLETE_CLAUSE,
+    DANGLING_CONTINUATION
+}
+
+/**
+ * Lightweight multilingual semantic endpoint classifier for ASR-assisted Auto-VAD v4.0.
+ * - Detects completed clause/sentence endings so fast speech commits promptly.
+ * - Detects dangling function words / particles (e.g., "and", "to", "的", "の", "을") so
+ *   soft-splits never chop a noun phrase or trigger hallucinated continuations.
+ */
+object SemanticEndpointEvaluator {
+    private val ABBREVIATIONS = setOf("mr.", "mrs.", "ms.", "dr.", "st.", "u.s.", "e.g.", "i.e.")
+
+    private val EN_DANGLING = setOf(
+        "and", "or", "but", "nor", "so", "yet", "to", "of", "the", "a", "an",
+        "in", "on", "at", "for", "with", "by", "from", "as", "into", "about",
+        "that", "which", "who", "whom", "whose", "if", "because", "while",
+        "when", "where", "than", "our", "your", "their", "my", "his", "her",
+        "its", "this", "these", "those", "new", "very", "more", "most", "not",
+        "is", "are", "was", "were", "be", "been", "have", "has", "had",
+        "will", "would", "can", "could", "should", "may", "might", "must",
+        "do", "does", "did"
+    )
+
+    private val ZH_DANGLING = listOf(
+        "因為", "所以", "但是", "而且", "如果", "以及", "非常", "十分", "一個", "這個", "那個", "我們", "他們",
+        "的", "得", "地", "和", "與", "跟", "及", "或", "把", "被", "在", "將", "從", "對", "向", "給", "讓", "而", "且", "但", "若", "如"
+    )
+
+    private val JA_DANGLING = listOf(
+        "けれど", "という", "そして", "しかし", "けど", "ので", "のに", "から", "まで", "より", "って", "また",
+        "の", "が", "を", "に", "は", "で", "と", "へ", "も", "や", "て"
+    )
+
+    private val KO_DANGLING = listOf(
+        "그리고", "하지만", "그런데", "그래서", "에서", "으로", "하고", "또는",
+        "은", "는", "이", "가", "을", "를", "의", "에", "로", "와", "과", "및"
+    )
+
+    private val TRAILING_WRAPPERS = setOf('"', '\'', '”', '’', '」', '』', ')', '）', ']', '】')
+
+    fun classify(text: String): SemanticBoundaryState {
+        var clean = text.trim()
+        while (clean.isNotEmpty() && clean.last() in TRAILING_WRAPPERS) {
+            clean = clean.dropLast(1).trimEnd()
+        }
+        if (clean.isEmpty()) return SemanticBoundaryState.NEUTRAL
+
+        val lastChar = clean.last()
+        if (lastChar in charArrayOf('.', '?', '!', '。', '？', '！', '…', ';', '；')) {
+            val lastToken = clean.substringAfterLast(' ').lowercase()
+            if (lastToken !in ABBREVIATIONS) {
+                return SemanticBoundaryState.COMPLETE_CLAUSE
+            }
+        }
+        if (lastChar in charArrayOf(',', '，', '、')) {
+            val wordCount = clean.split(Regex("\\s+")).count { it.any { c -> c.isLetterOrDigit() } }
+            if (clean.length >= 14 || wordCount >= 4) {
+                return SemanticBoundaryState.COMPLETE_CLAUSE
+            }
+        }
+
+        // Check trailing English token (only when the tail ends with ASCII letter)
+        if (lastChar in 'a'..'z' || lastChar in 'A'..'Z') {
+            val lastWord = clean.substringAfterLast(' ')
+                .trim { !it.isLetter() && it != '\'' }
+                .lowercase()
+            if (lastWord in EN_DANGLING) {
+                return SemanticBoundaryState.DANGLING_CONTINUATION
+            }
+        }
+
+        // Check trailing Korean particle (space-separated suffix or bare particle)
+        val hasHangul = clean.any { it.code in 0xAC00..0xD7AF }
+        if (hasHangul) {
+            val tailWord = clean.substringAfterLast(' ').trim()
+            if (tailWord.length <= 4 && KO_DANGLING.any { tailWord == it || (tailWord.length >= 2 && tailWord.endsWith(it)) }) {
+                return SemanticBoundaryState.DANGLING_CONTINUATION
+            }
+        }
+
+        // Check trailing Japanese kana particle/conjunction
+        val hasKana = clean.any { it.code in 0x3040..0x30FF }
+        if (hasKana) {
+            if (JA_DANGLING.any { clean.endsWith(it) }) {
+                return SemanticBoundaryState.DANGLING_CONTINUATION
+            }
+        }
+
+        // Check trailing Chinese dangling char / suffix
+        val hasCjk = clean.any { it.code in 0x4E00..0x9FFF }
+        if (hasCjk) {
+            if (ZH_DANGLING.any { clean.endsWith(it) }) {
+                return SemanticBoundaryState.DANGLING_CONTINUATION
+            }
+        }
+
+        return SemanticBoundaryState.NEUTRAL
+    }
+}
 
 data class AutoVadTelemetry(
     val enabled: Boolean,
@@ -36,7 +154,9 @@ data class AutoVadTelemetry(
     val noiseLevel: AutoVadNoiseLevel,
     val speechPace: AutoVadPace,
     val regime: AutoVadRegime = AutoVadRegime.STUDIO_CLEAN,
-    val snrDb: Float = 0f
+    val snrDb: Float = 0f,
+    val syllabicRateHz: Float = 4.0f,
+    val activeProfile: AutoVadProfile = AutoVadProfile.AUTO
 )
 
 sealed class SegmenterEvent {
@@ -59,7 +179,8 @@ sealed class SegmenterEvent {
         val samples: FloatArray,
         val reason: String,
         val speechConfidence: Float = 1.0f,
-        val snrDb: Float = 15.0f
+        val snrDb: Float = 15.0f,
+        val hasOverlapCarryover: Boolean = false
     ) : SegmenterEvent() {
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
@@ -67,6 +188,7 @@ sealed class SegmenterEvent {
             return reason == other.reason &&
                 speechConfidence == other.speechConfidence &&
                 snrDb == other.snrDb &&
+                hasOverlapCarryover == other.hasOverlapCarryover &&
                 samples.contentEquals(other.samples)
         }
 
@@ -75,6 +197,7 @@ sealed class SegmenterEvent {
             result = 31 * result + reason.hashCode()
             result = 31 * result + speechConfidence.hashCode()
             result = 31 * result + snrDb.hashCode()
+            result = 31 * result + hasOverlapCarryover.hashCode()
             return result
         }
     }
@@ -83,14 +206,11 @@ sealed class SegmenterEvent {
 /**
  * Low-latency streaming speech segmenter built for 512-sample (32 ms @ 16 kHz) VAD frames.
  *
- * Designed for YouTube/speaker live subtitles and continuous conversation:
- * - Pre-roll ring buffer prevents clipping initial syllables.
- * - Dual-threshold hysteresis rejects brief noise spikes.
- * - Optional adaptive Auto-VAD tracks ambient/BGM noise floor and speaking pace online via EMA.
- * - Pause endpointing commits promptly after short silences (default 300 ms) with an active-speech check.
- * - Soft-split breaks at natural micro-pauses (~96 ms dip) after ~2.2 s of continuous speech.
- * - Hard-split breaks at the smoothed 3-frame probability + RMS valley in the trailing 1.2 s window
- *   and preserves suffix frames as the start of the next utterance (zero dropped speech!).
+ * Auto-VAD v4.0 fuses four sub-algorithms:
+ * 1. Speaker Cadence & Syllabic-Rate Profiler (adaptive Deliberate/Elder vs Normal vs Fast/Youth, no hard-split spiral).
+ * 2. Prosodic Pause vs Plosive/Fricative Consonant Filter (eliminates 64 ms mid-word chops).
+ * 3. ASR-Assisted Semantic Endpoint Guard (early commit on punctuation, defer on dangling words/particles).
+ * 4. Hard-Split Context Overlap (~288 ms carryover) paired with `BoundaryOverlapStitcher`.
  */
 class LiveSpeechSegmenter(
     val sampleRate: Int = 16_000,
@@ -125,7 +245,7 @@ class LiveSpeechSegmenter(
 
     private val acousticAnalyzer = AcousticSpeechAnalyzer(sampleRate = sampleRate, frameSamples = frameSamples)
 
-    private var inSpeech = false
+    @Volatile private var inSpeech = false
     private var consecutiveStartFrames = 0
     private var trailingSilenceFrames = 0
     private var framesSinceLastInterim = 0
@@ -146,16 +266,21 @@ class LiveSpeechSegmenter(
     private val manualInterimSuppressTailFrames = max(1, (450.0 / frameMs).toInt())
     private val autoInterimSuppressTailFrames = max(1, (650.0 / frameMs).toInt())
 
-    // Adaptive Auto-VAD v3.6 online state
+    // Adaptive Auto-VAD v4.0 online state
     @Volatile private var ambientProbEma = 0.05f
     @Volatile private var ambientRmsEma = 0.004f
     @Volatile private var activeSpeechRmsEma = 0.05f
     @Volatile private var utteranceDurationEmaMs = 2_400f
     @Volatile private var interPauseEmaMs = 550f
-    @Volatile private var recentHardSplitRatio = 0f
+    @Volatile private var voicedDutyCycleEma = 0.80f
+    @Volatile private var syllabicRateEmaHz = 4.0f
+    @Volatile private var intraPauseRateEma = 0.15f
+    @Volatile private var semanticState: SemanticBoundaryState = SemanticBoundaryState.NEUTRAL
     @Volatile private var lastSnrDb = 0f
     private var framesSinceLastEmission = 0
-    private var microDipFrames = 0
+    private var prosodicDipFrames = 0
+    private var utteranceActiveFrames = 0
+    private var utteranceIntraPauseFrames = 0
 
     /**
      * Optional controller-driven interim cooldown override based on live ASR RTF.
@@ -173,6 +298,11 @@ class LiveSpeechSegmenter(
 
     val isSpeaking: Boolean
         get() = inSpeech
+
+    fun updateSemanticHint(transcript: String) {
+        if (!inSpeech) return
+        semanticState = SemanticEndpointEvaluator.classify(transcript)
+    }
 
     private fun ensureConfigCache(cfg: VadConfig) {
         if (cfg === cachedConfigRef) return
@@ -220,7 +350,9 @@ class LiveSpeechSegmenter(
                 noiseLevel = noise,
                 speechPace = pace,
                 regime = regime,
-                snrDb = lastSnrDb
+                snrDb = lastSnrDb,
+                syllabicRateHz = syllabicRateEmaHz,
+                activeProfile = cfg.autoVadProfile
             )
         }
         val effStart = resolveAutoStartThreshold(regime)
@@ -237,7 +369,9 @@ class LiveSpeechSegmenter(
             noiseLevel = noise,
             speechPace = pace,
             regime = regime,
-            snrDb = lastSnrDb
+            snrDb = lastSnrDb,
+            syllabicRateHz = syllabicRateEmaHz,
+            activeProfile = cfg.autoVadProfile
         )
     }
 
@@ -257,17 +391,28 @@ class LiveSpeechSegmenter(
         return (effectiveStart * 0.64f).coerceIn(0.24f, 0.48f)
     }
 
-    private fun resolveSpeechPace(): AutoVadPace = when {
-        utteranceDurationEmaMs > 3_000f || recentHardSplitRatio > 0.35f || interPauseEmaMs < 350f -> AutoVadPace.FAST
-        utteranceDurationEmaMs < 1_500f && interPauseEmaMs > 700f -> AutoVadPace.DELIBERATE
-        else -> AutoVadPace.NORMAL
+    private fun resolveSpeechPace(): AutoVadPace {
+        return when (config.autoVadProfile) {
+            AutoVadProfile.DELIBERATE -> AutoVadPace.DELIBERATE
+            AutoVadProfile.NORMAL -> AutoVadPace.NORMAL
+            AutoVadProfile.FAST -> AutoVadPace.FAST
+            AutoVadProfile.AUTO -> when {
+                syllabicRateEmaHz < 3.3f ||
+                    (voicedDutyCycleEma < 0.74f && interPauseEmaMs > 580f) ||
+                    (utteranceDurationEmaMs < 1_500f && interPauseEmaMs > 700f) ||
+                    intraPauseRateEma > 0.45f -> AutoVadPace.DELIBERATE
+                syllabicRateEmaHz > 5.2f ||
+                    (voicedDutyCycleEma > 0.90f && interPauseEmaMs < 300f) -> AutoVadPace.FAST
+                else -> AutoVadPace.NORMAL
+            }
+        }
     }
 
     private fun resolveAutoHangoverMs(pace: AutoVadPace, regime: AutoVadRegime): Int {
         val base = when (pace) {
-            AutoVadPace.FAST -> 200
-            AutoVadPace.DELIBERATE -> 400
-            AutoVadPace.NORMAL -> 240
+            AutoVadPace.FAST -> 230
+            AutoVadPace.DELIBERATE -> 460
+            AutoVadPace.NORMAL -> 320
         }
         if (!acousticAnalyzer.hasRealAcousticStats || regime != AutoVadRegime.REVERB_CROWD) return base
         return when (pace) {
@@ -278,25 +423,27 @@ class LiveSpeechSegmenter(
     }
 
     private fun resolveAutoSoftSplitMs(pace: AutoVadPace): Int = when (pace) {
-        AutoVadPace.FAST -> 1_350
-        AutoVadPace.DELIBERATE -> 2_200
-        AutoVadPace.NORMAL -> 1_600
+        AutoVadPace.FAST -> 2_000
+        AutoVadPace.DELIBERATE -> 3_200
+        AutoVadPace.NORMAL -> 2_400
     }
 
     private fun resolveAutoHardSplitMs(pace: AutoVadPace): Int = when (pace) {
-        AutoVadPace.FAST -> 2_600
-        AutoVadPace.DELIBERATE -> 4_100
-        AutoVadPace.NORMAL -> 3_100
+        AutoVadPace.FAST -> 3_600
+        AutoVadPace.DELIBERATE -> 5_800
+        AutoVadPace.NORMAL -> 4_600
     }
 
-    private fun recordEmittedSegment(segmentFrames: Int, isHardSplit: Boolean) {
+    private fun recordEmittedSegment(segmentFrames: Int) {
         val segMs = (segmentFrames * frameMs).toFloat()
         utteranceDurationEmaMs = (0.78f * utteranceDurationEmaMs + 0.22f * segMs).coerceIn(400f, 8_000f)
-        recentHardSplitRatio = if (isHardSplit) {
-            (recentHardSplitRatio + 0.35f).coerceAtMost(1f)
-        } else {
-            (recentHardSplitRatio * 0.72f).coerceAtLeast(0f)
-        }
+        val totalTracked = (utteranceActiveFrames + utteranceIntraPauseFrames).coerceAtLeast(1)
+        val duty = (utteranceActiveFrames.toFloat() / totalTracked.toFloat()).coerceIn(0.2f, 1.0f)
+        voicedDutyCycleEma = (0.80f * voicedDutyCycleEma + 0.20f * duty).coerceIn(0.2f, 1.0f)
+        val pauseRatio = (utteranceIntraPauseFrames.toFloat() / totalTracked.toFloat()).coerceIn(0f, 0.9f)
+        intraPauseRateEma = (0.80f * intraPauseRateEma + 0.20f * pauseRatio).coerceIn(0f, 0.9f)
+        utteranceActiveFrames = 0
+        utteranceIntraPauseFrames = 0
     }
 
     private data class SegmentQuality(
@@ -401,10 +548,15 @@ class LiveSpeechSegmenter(
         activeSpeechRmsEma = 0.05f
         utteranceDurationEmaMs = 2_400f
         interPauseEmaMs = 550f
-        recentHardSplitRatio = 0f
+        voicedDutyCycleEma = 0.80f
+        syllabicRateEmaHz = 4.0f
+        intraPauseRateEma = 0.15f
+        semanticState = SemanticBoundaryState.NEUTRAL
         lastSnrDb = 0f
         framesSinceLastEmission = 0
-        microDipFrames = 0
+        prosodicDipFrames = 0
+        utteranceActiveFrames = 0
+        utteranceIntraPauseFrames = 0
         lastSpeechProb = 0f
         lastFrameRms = 0f
     }
@@ -453,13 +605,28 @@ class LiveSpeechSegmenter(
         val minSpeechFrames = cachedMinSpeechFrames
         val softSplitFrames: Int
         val hardSplitFrames: Int
+        val activePace = if (autoVad) resolveSpeechPace() else AutoVadPace.NORMAL
+        val sem = if (autoVad && inSpeech) semanticState else SemanticBoundaryState.NEUTRAL
         if (autoVad) {
-            val pace = resolveSpeechPace()
             effectiveStart = resolveAutoStartThreshold(regime)
             effectiveEnd = resolveAutoEndThreshold(effectiveStart)
-            hangoverFrames = max(1, (resolveAutoHangoverMs(pace, regime) / frameMs).toInt())
-            softSplitFrames = max(minSpeechFrames + 1, (resolveAutoSoftSplitMs(pace) / frameMs).toInt())
-            hardSplitFrames = max(softSplitFrames + 1, (resolveAutoHardSplitMs(pace) / frameMs).toInt())
+            var effHangoverMs = resolveAutoHangoverMs(activePace, regime)
+            var effHardSplitMs = resolveAutoHardSplitMs(activePace)
+            when (sem) {
+                SemanticBoundaryState.COMPLETE_CLAUSE -> {
+                    if (speechFrames.size >= minSpeechFrames * 2) {
+                        effHangoverMs = max(180, (effHangoverMs * 0.70f).toInt())
+                    }
+                }
+                SemanticBoundaryState.DANGLING_CONTINUATION -> {
+                    effHangoverMs = min(700, effHangoverMs + 220)
+                    effHardSplitMs += 900
+                }
+                SemanticBoundaryState.NEUTRAL -> Unit
+            }
+            hangoverFrames = max(1, (effHangoverMs / frameMs).toInt())
+            softSplitFrames = max(minSpeechFrames + 1, (resolveAutoSoftSplitMs(activePace) / frameMs).toInt())
+            hardSplitFrames = max(softSplitFrames + 1, (effHardSplitMs / frameMs).toInt())
         } else {
             effectiveStart = cfg.startThreshold
             effectiveEnd = cfg.endThreshold
@@ -509,7 +676,10 @@ class LiveSpeechSegmenter(
                     }
                     inSpeech = true
                     trailingSilenceFrames = 0
-                    microDipFrames = 0
+                    prosodicDipFrames = 0
+                    utteranceActiveFrames = 0
+                    utteranceIntraPauseFrames = 0
+                    semanticState = SemanticBoundaryState.NEUTRAL
                     framesSinceLastInterim = 0
                     clearSpeechBuffers()
                     val count = preRollCount.coerceAtMost(maxPreRollFrames)
@@ -550,20 +720,30 @@ class LiveSpeechSegmenter(
 
         if (autoVad && prob >= effectiveStart) {
             activeSpeechRmsEma = (0.90f * activeSpeechRmsEma + 0.10f * rms).coerceIn(0.005f, 0.5f)
+            if (acousticAnalyzer.hasRealAcousticStats) {
+                syllabicRateEmaHz = (0.92f * syllabicRateEmaHz + 0.08f * acousticAnalyzer.syllabicRateHz).coerceIn(1.0f, 9.0f)
+            }
         }
-        if (prob < effectiveStart * 0.85f && (prob < effectiveEnd || (rms > 1e-6f && rms < activeSpeechRmsEma * 0.42f))) {
-            microDipFrames++
+        val isUnvoicedFricative = metrics.isValidSpectrum && metrics.zcr > 0.22f && metrics.highFreqRatio > 0.35f
+        if (
+            !isUnvoicedFricative &&
+            prob < effectiveStart * 0.80f &&
+            (prob < effectiveEnd || (rms > 1e-6f && rms < activeSpeechRmsEma * 0.36f))
+        ) {
+            prosodicDipFrames++
         } else {
-            microDipFrames = 0
+            prosodicDipFrames = 0
         }
 
         if (prob >= effectiveEnd) {
             trailingSilenceFrames = 0
+            utteranceActiveFrames++
             if (autoVad) {
                 acousticAnalyzer.updateAmbientStats(metrics, rawProb, isSpeechActive = true)
             }
         } else {
             trailingSilenceFrames++
+            utteranceIntraPauseFrames++
             if (autoVad && trailingSilenceFrames >= 2 && prob < effectiveStart * 0.85f) {
                 ambientProbEma += 0.008f * (rawProb - ambientProbEma)
                 if (rms > 1e-6f) {
@@ -575,19 +755,20 @@ class LiveSpeechSegmenter(
 
         val currentCount = speechFrames.size
 
-        // 1. Natural pause endpointing (with Auto-VAD v3 pre-ASR acoustic speech gate)
+        // 1. Natural pause endpointing (with Auto-VAD v4.0 semantic timing + acoustic gate)
         if (trailingSilenceFrames >= hangoverFrames) {
             val dropTail = (trailingSilenceFrames - tailKeepFrames).coerceAtLeast(0)
             val endExclusive = (currentCount - dropTail).coerceAtLeast(0)
             val quality = evaluateSegmentQuality(endExclusive, effectiveEnd, minSpeechFrames, useStrictFilter)
             if (quality.accepted) {
-                if (autoVad) recordEmittedSegment(endExclusive, isHardSplit = false)
+                if (autoVad) recordEmittedSegment(endExclusive)
                 events.add(
                     SegmenterEvent.FinalSegment(
                         samples = flattenFrames(0, endExclusive),
                         reason = "pause",
                         speechConfidence = quality.confidence,
-                        snrDb = quality.snrDb
+                        snrDb = quality.snrDb,
+                        hasOverlapCarryover = false
                     )
                 )
             } else if (autoVad && endExclusive >= minSpeechFrames) {
@@ -596,43 +777,54 @@ class LiveSpeechSegmenter(
             }
             inSpeech = false
             trailingSilenceFrames = 0
-            microDipFrames = 0
+            prosodicDipFrames = 0
+            utteranceActiveFrames = 0
+            utteranceIntraPauseFrames = 0
+            semanticState = SemanticBoundaryState.NEUTRAL
             framesSinceLastInterim = 0
             framesSinceLastEmission = 0
             clearSpeechBuffers()
             return
         }
 
-        // 2. Soft-split on brief dip once speech exceeds softSplitMs (catches AGC-compressed breath dips)
+        // 2. Prosodic soft-split (rejects 64ms plosive dips; deferred on dangling continuation words)
+        val requiredAutoDipFrames = when {
+            sem == SemanticBoundaryState.COMPLETE_CLAUSE -> 3
+            activePace == AutoVadPace.DELIBERATE -> 5
+            else -> 4
+        }
         val softDipTriggered = if (autoVad) {
-            trailingSilenceFrames >= 3 || microDipFrames >= 2
+            trailingSilenceFrames >= requiredAutoDipFrames || prosodicDipFrames >= requiredAutoDipFrames
         } else {
             trailingSilenceFrames >= softDipFrames
         }
-        if (currentCount >= softSplitFrames && softDipTriggered) {
-            val activeDip = max(trailingSilenceFrames, microDipFrames)
+        val softSplitAllowed = !autoVad || sem != SemanticBoundaryState.DANGLING_CONTINUATION
+        if (currentCount >= softSplitFrames && softDipTriggered && softSplitAllowed) {
+            val activeDip = max(trailingSilenceFrames, prosodicDipFrames)
             val dropTail = (activeDip - tailKeepFrames / 2).coerceAtLeast(0)
             val endExclusive = (currentCount - dropTail).coerceAtLeast(minSpeechFrames)
             val quality = evaluateSegmentQuality(endExclusive, effectiveEnd, minSpeechFrames, useStrictFilter)
             if (quality.accepted) {
-                if (autoVad) recordEmittedSegment(endExclusive, isHardSplit = false)
+                if (autoVad) recordEmittedSegment(endExclusive)
                 events.add(
                     SegmenterEvent.FinalSegment(
                         samples = flattenFrames(0, endExclusive),
                         reason = "soft_split",
                         speechConfidence = quality.confidence,
-                        snrDb = quality.snrDb
+                        snrDb = quality.snrDb,
+                        hasOverlapCarryover = false
                     )
                 )
             }
-            keepSuffixAsNextUtterance(endExclusive)
+            keepSuffixAsNextUtterance(endExclusive, overlapFrames = 0)
             trailingSilenceFrames = 0
-            microDipFrames = 0
+            prosodicDipFrames = 0
+            semanticState = SemanticBoundaryState.NEUTRAL
             framesSinceLastInterim = 0
             return
         }
 
-        // 3. Hard-split within trailing 1.2 s window (segment-normalized RMS valley if strict/Auto-VAD enabled)
+        // 3. Hard-split within trailing 1.2 s window with ~288 ms overlap carryover for stitching
         if (currentCount >= hardSplitFrames) {
             val searchStart = (currentCount - hardSearchFrames).coerceAtLeast(minSpeechFrames)
             var bestIdx = currentCount - 1
@@ -677,26 +869,29 @@ class LiveSpeechSegmenter(
                 }
             }
             val splitExclusive = (bestIdx + 1).coerceIn(minSpeechFrames, currentCount)
+            val overlapFrames = if (autoVad) min(9, (splitExclusive - minSpeechFrames).coerceAtLeast(0)) else 0
             val quality = evaluateSegmentQuality(splitExclusive, effectiveEnd, minSpeechFrames, useStrictFilter)
             if (quality.accepted) {
-                if (autoVad) recordEmittedSegment(splitExclusive, isHardSplit = true)
+                if (autoVad) recordEmittedSegment(splitExclusive)
                 events.add(
                     SegmenterEvent.FinalSegment(
                         samples = flattenFrames(0, splitExclusive),
                         reason = "hard_split",
                         speechConfidence = quality.confidence,
-                        snrDb = quality.snrDb
+                        snrDb = quality.snrDb,
+                        hasOverlapCarryover = overlapFrames > 0
                     )
                 )
             }
-            keepSuffixAsNextUtterance(splitExclusive)
+            keepSuffixAsNextUtterance(splitExclusive, overlapFrames = overlapFrames)
             trailingSilenceFrames = 0
-            microDipFrames = 0
+            prosodicDipFrames = 0
+            semanticState = SemanticBoundaryState.NEUTRAL
             framesSinceLastInterim = 0
             return
         }
 
-        // 4. Periodic interim preview snapshot (allows fast ASR <600ms cadence or load throttling)
+        // 4. Periodic interim preview snapshot (allows fast ASR ~260ms initial draft & load throttling)
         val cooldownOverride = dynamicInterimCooldownMs
         if (cfg.enableInterim && cooldownOverride >= 0) {
             val effInterimIntervalMs = when {
@@ -709,10 +904,10 @@ class LiveSpeechSegmenter(
             } else {
                 max(1, (effInterimIntervalMs / frameMs).toInt())
             }
-            val effMinInterimFrames = if (cooldownOverride in 1..600) {
-                min(cachedMinInterimFrames, max(1, (cooldownOverride / frameMs).toInt()))
-            } else {
-                cachedMinInterimFrames
+            val effMinInterimFrames = when {
+                cooldownOverride in 1..400 -> max(minSpeechFrames, (260.0 / frameMs).toInt())
+                cooldownOverride in 401..600 -> min(cachedMinInterimFrames, max(1, (cooldownOverride / frameMs).toInt()))
+                else -> cachedMinInterimFrames
             }
             val suppressTailFrames = when {
                 cooldownOverride in 1..550 -> max(1, (300.0 / frameMs).toInt())
@@ -761,20 +956,21 @@ class LiveSpeechSegmenter(
         return result
     }
 
-    private fun keepSuffixAsNextUtterance(splitExclusive: Int) {
-        if (splitExclusive >= speechFrames.size) {
+    private fun keepSuffixAsNextUtterance(splitExclusive: Int, overlapFrames: Int = 0) {
+        val keepFrom = (splitExclusive - overlapFrames.coerceAtLeast(0)).coerceAtLeast(0)
+        if (keepFrom >= speechFrames.size) {
             clearSpeechBuffers()
             inSpeech = false
             return
         }
-        val remainingFrames = ArrayList(speechFrames.subList(splitExclusive, speechFrames.size))
-        val remainingProbs = ArrayList(speechFrameProbs.subList(splitExclusive, speechFrameProbs.size))
-        val remainingRms = ArrayList(speechFrameRms.subList(splitExclusive, speechFrameRms.size))
-        val remainingFlat = ArrayList(speechFrameFlatness.subList(splitExclusive, speechFrameFlatness.size))
-        val remainingTonal = ArrayList(speechFrameTonal.subList(splitExclusive, speechFrameTonal.size))
-        val remainingSnr = ArrayList(speechFrameSnr.subList(splitExclusive, speechFrameSnr.size))
-        val remainingSpeechBand = ArrayList(speechFrameSpeechBand.subList(splitExclusive, speechFrameSpeechBand.size))
-        val remainingValid = ArrayList(speechFrameValidSpec.subList(splitExclusive, speechFrameValidSpec.size))
+        val remainingFrames = ArrayList(speechFrames.subList(keepFrom, speechFrames.size))
+        val remainingProbs = ArrayList(speechFrameProbs.subList(keepFrom, speechFrameProbs.size))
+        val remainingRms = ArrayList(speechFrameRms.subList(keepFrom, speechFrameRms.size))
+        val remainingFlat = ArrayList(speechFrameFlatness.subList(keepFrom, speechFrameFlatness.size))
+        val remainingTonal = ArrayList(speechFrameTonal.subList(keepFrom, speechFrameTonal.size))
+        val remainingSnr = ArrayList(speechFrameSnr.subList(keepFrom, speechFrameSnr.size))
+        val remainingSpeechBand = ArrayList(speechFrameSpeechBand.subList(keepFrom, speechFrameSpeechBand.size))
+        val remainingValid = ArrayList(speechFrameValidSpec.subList(keepFrom, speechFrameValidSpec.size))
         clearSpeechBuffers()
         speechFrames.addAll(remainingFrames)
         speechFrameProbs.addAll(remainingProbs)

@@ -485,6 +485,29 @@ object SubtitleExporter {
             .replace("}", ")")
     }
 
+    /**
+     * Ensures the target filename ends with the format's canonical extension (case-insensitive).
+     */
+    fun ensureExtension(fileName: String, format: SubtitleExportFormat): String {
+        val trimmed = fileName.trim().ifEmpty { "cohere-subtitles" }
+        val ext = ".${format.extension}"
+        return if (trimmed.lowercase(Locale.ROOT).endsWith(ext.lowercase(Locale.ROOT))) {
+            trimmed
+        } else {
+            "$trimmed$ext"
+        }
+    }
+
+    /**
+     * Encodes subtitle text for file output. Prepends a UTF-8 BOM for `.txt` formats so
+     * Windows Notepad opens Traditional Chinese / Japanese / Korean text without mojibake.
+     */
+    fun encodeForFile(content: String, format: SubtitleExportFormat): ByteArray {
+        val needsBom = format == SubtitleExportFormat.TXT || format == SubtitleExportFormat.TXT_TIMESTAMPS
+        val payload = if (needsBom && !content.startsWith("\uFEFF")) "\uFEFF$content" else content
+        return payload.toByteArray(Charsets.UTF_8)
+    }
+
     private fun jsonQuote(raw: String): String {
         val sb = StringBuilder(raw.length + 2)
         sb.append('"')

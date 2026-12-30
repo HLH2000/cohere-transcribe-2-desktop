@@ -68,7 +68,8 @@ class DesktopLiveController(
         val effectiveSource: CohereLanguage,
         val readyNs: Long,
         val speechConfidence: Float,
-        val snrDb: Float
+        val snrDb: Float,
+        val previousOverlapText: String = ""
     )
 
     private data class RefinedEntry(
@@ -100,6 +101,8 @@ class DesktopLiveController(
     private var activeVad: SileroVadEngine? = null
     @Volatile private var activeSegmenter: com.cohere.transcribe.core.LiveSpeechSegmenter? = null
     @Volatile private var asrRtfEma: Double = 0.25
+    @Volatile private var lastHardSplitCommittedText: String = ""
+    @Volatile private var nextSegmentHasOverlap: Boolean = false
     private var readerJob: Job? = null
     private var workerJob: Job? = null
     private var refineJob: Job? = null
@@ -260,7 +263,7 @@ class DesktopLiveController(
                 activeVad = vad
                 val (segmenter, vadName) = hub.createSegmenter(vad)
                 if (shouldUseSenseVoiceFor(hub.prefs.sourceLanguage)) {
-                    segmenter.dynamicInterimCooldownMs = 420
+                    segmenter.dynamicInterimCooldownMs = 280
                 }
                 activeSegmenter = segmenter
 
@@ -348,14 +351,15 @@ class DesktopLiveController(
                                 AutoVadPace.DELIBERATE -> pickText(lang, "慢語速", "Slow", "ゆっくり", "느림", "慢语速")
                             }
                             val thText = String.format(java.util.Locale.US, "%.2f", tel.effectiveStartThreshold)
+                            val rateText = String.format(java.util.Locale.US, "%.1f", tel.syllabicRateHz)
                             val interimTag = if (segmenter.dynamicInterimCooldownMs < 0) " • 省電模式" else ""
                             pickText(
                                 lang,
-                                "自動 VAD v3.6 • $regimeLabel • $paceLabel • 閾值 $thText • ${tel.effectiveHangoverMs}ms$interimTag",
-                                "Auto-VAD v3.6 • $regimeLabel • $paceLabel • th $thText • ${tel.effectiveHangoverMs}ms",
-                                "自動 VAD v3.6 • $regimeLabel • $paceLabel • 閾値 $thText • ${tel.effectiveHangoverMs}ms",
-                                "자동 VAD v3.6 • $regimeLabel • $paceLabel • 임계 $thText • ${tel.effectiveHangoverMs}ms",
-                                "自动 VAD v3.6 • $regimeLabel • $paceLabel • 阈值 $thText • ${tel.effectiveHangoverMs}ms"
+                                "自動 VAD v4.0 • $regimeLabel • $paceLabel (${rateText}音節/s) • 閾值 $thText • ${tel.effectiveHangoverMs}ms$interimTag",
+                                "Auto-VAD v4.0 • $regimeLabel • $paceLabel (${rateText}syl/s) • th $thText • ${tel.effectiveHangoverMs}ms",
+                                "自動 VAD v4.0 • $regimeLabel • $paceLabel (${rateText}音節/s) • 閾値 $thText • ${tel.effectiveHangoverMs}ms",
+                                "자동 VAD v4.0 • $regimeLabel • $paceLabel (${rateText}음절/s) • 임계 $thText • ${tel.effectiveHangoverMs}ms",
+                                "自动 VAD v4.0 • $regimeLabel • $paceLabel (${rateText}音节/s) • 阈值 $thText • ${tel.effectiveHangoverMs}ms"
                             )
                         } else {
                             ""
@@ -541,7 +545,7 @@ class DesktopLiveController(
                 isInterim = isInterim,
                 lowLatencyMode = lowLatency
             )
-            if (out.translatedText.isNotBlank() && (!isInterim || clauseTranslator.isClauseBoundaryEnded(text))) {
+            if (out.translatedText.isNotBlank() && (!isInterim || clauseTranslator.isClauseBoundaryEnded(text) || text.trim().length >= 6)) {
                 clauseTranslator.putClause(fullKey, out.translatedText)
             }
             return out
@@ -628,11 +632,13 @@ class DesktopLiveController(
         }
 
         val rawInterimText: String
+        val stablePrefixText: String
         val avgLogProb: Float
         val noSpeechProb: Float
         if (useSv && sv != null) {
             val svLang = resolveSenseVoiceLanguage(configuredSource, effectiveSource)
             val svRes = runCatching { sv.transcribe(trimmedSamples, svLang) }.getOrNull() ?: return
+            updateDynamicInterimCadence(svRes.rtf, fastLaneActive = true)
             if (!svRes.isSpeechEvent && svRes.text.length < 4) return
             val convTw = hub.prefs.convertChineseToTraditional || hub.prefs.targetLanguage == TargetLanguage.ZH_TW
             val alignedRaw = hub.applyGlossaryToTranscript(svRes.text)
@@ -641,7 +647,9 @@ class DesktopLiveController(
             } else {
                 alignedRaw
             }
-            rawInterimText = agreementStabilizer.observe(localized).displayText
+            val stab = agreementStabilizer.observe(localized)
+            rawInterimText = stab.displayText
+            stablePrefixText = stab.stablePrefix
             avgLogProb = svRes.avgLogProb
             noSpeechProb = if (svRes.isSpeechEvent) 0.05f else 0.85f
         } else {
@@ -652,8 +660,11 @@ class DesktopLiveController(
                 forceRepetitionGuard = true,
                 isCancelled = { stopFlag.get() || isPaused.get() || !finalChannel.isEmpty }
             ) ?: return
+            updateDynamicInterimCadence(asrOnly.asrResult.rtf, fastLaneActive = false)
             val aligned = hub.applyGlossaryToTranscript(asrOnly.displayTranscript)
-            rawInterimText = agreementStabilizer.observe(aligned).displayText
+            val stab = agreementStabilizer.observe(aligned)
+            rawInterimText = stab.displayText
+            stablePrefixText = stab.stablePrefix
             avgLogProb = asrOnly.asrResult.avgLogProb
             noSpeechProb = asrOnly.asrResult.noSpeechProb
         }
@@ -669,10 +680,14 @@ class DesktopLiveController(
         )
         if (filteredInterim.isBlank() || stopFlag.get() || isPaused.get() || !finalChannel.isEmpty) return
 
+        // Feed ASR semantic endpoint hint directly into Auto-VAD v4.0
+        activeSegmenter?.updateSemanticHint(filteredInterim)
+
         hub.updateLiveOverlayState { cur ->
-            if (cur.interimOriginal == filteredInterim) cur
+            if (cur.interimOriginal == filteredInterim && cur.interimStablePrefix == stablePrefixText) cur
             else cur.copy(
                 interimOriginal = filteredInterim,
+                interimStablePrefix = stablePrefixText,
                 statusText = hub.currentStrings().statusTranscribing
             )
         }
@@ -759,18 +774,26 @@ class DesktopLiveController(
                             )
                     ) {
                         if (filteredSv.isNotBlank()) {
-                            emitSenseVoiceFinal(
-                                itemId = java.util.UUID.randomUUID().toString(),
-                                filteredDraft = filteredSv,
-                                svRes = svRes,
-                                segment = segment,
-                                configuredSource = configuredSource,
-                                readyNs = readyNs,
-                                queueWaitMs = queueWaitMs,
-                                inputMode = inputMode,
-                                providerLabel = "穩準 • SV 中文",
-                                reasonTag = "${segment.reason} • SV中文"
-                            )
+                            val stitchedSv = stitchAndRecordOverlap(segment, filteredSv)
+                            if (stitchedSv.isNotBlank()) {
+                                emitSenseVoiceFinal(
+                                    itemId = java.util.UUID.randomUUID().toString(),
+                                    filteredDraft = stitchedSv,
+                                    svRes = svRes,
+                                    segment = segment,
+                                    configuredSource = configuredSource,
+                                    readyNs = readyNs,
+                                    queueWaitMs = queueWaitMs,
+                                    inputMode = inputMode,
+                                    providerLabel = "穩準 • SV 中文",
+                                    reasonTag = "${segment.reason} • SV中文"
+                                )
+                            } else {
+                                hub.updateLiveOverlayState { cur ->
+                                    if (cur.interimOriginal.isEmpty() && cur.interimTranslated.isEmpty()) cur
+                                    else cur.copy(interimOriginal = "", interimStablePrefix = "", interimTranslated = "")
+                                }
+                            }
                             return
                         }
                     } else if (filteredSv.isNotBlank()) {
@@ -801,16 +824,25 @@ class DesktopLiveController(
                 if (filteredDraft.isBlank() && !svRes.isSpeechEvent) {
                     hub.updateLiveOverlayState { cur ->
                         if (cur.interimOriginal.isEmpty() && cur.interimTranslated.isEmpty()) cur
-                        else cur.copy(interimOriginal = "", interimTranslated = "")
+                        else cur.copy(interimOriginal = "", interimStablePrefix = "", interimTranslated = "")
                     }
                     return
                 }
                 if (filteredDraft.isNotBlank()) {
+                    val prevOverlap = if (nextSegmentHasOverlap) lastHardSplitCommittedText else ""
+                    val stitchedDraft = stitchAndRecordOverlap(segment, filteredDraft)
+                    if (stitchedDraft.isBlank()) {
+                        hub.updateLiveOverlayState { cur ->
+                            if (cur.interimOriginal.isEmpty() && cur.interimTranslated.isEmpty()) cur
+                            else cur.copy(interimOriginal = "", interimStablePrefix = "", interimTranslated = "")
+                        }
+                        return
+                    }
                     val itemId = java.util.UUID.randomUUID().toString()
                     val isDualWithCohere = mode == com.cohere.transcribe.core.AsrExecutionMode.DUAL_MODEL && hub.engine != null
                     emitSenseVoiceFinal(
                         itemId = itemId,
-                        filteredDraft = filteredDraft,
+                        filteredDraft = stitchedDraft,
                         svRes = svRes,
                         segment = segment,
                         configuredSource = configuredSource,
@@ -825,7 +857,7 @@ class DesktopLiveController(
                             PendingRefine(
                                 itemId = itemId,
                                 samples = segment.samples,
-                                draftText = filteredDraft,
+                                draftText = stitchedDraft,
                                 draftIsSpeech = svRes.isSpeechEvent,
                                 draftAvgLogProb = svRes.avgLogProb,
                                 draftDetectedLang = svRes.detectedLanguageCode,
@@ -833,7 +865,8 @@ class DesktopLiveController(
                                 effectiveSource = effectiveSource,
                                 readyNs = readyNs,
                                 speechConfidence = segment.speechConfidence,
-                                snrDb = segment.snrDb
+                                snrDb = segment.snrDb,
+                                previousOverlapText = prevOverlap
                             )
                         )
                     }
@@ -866,18 +899,21 @@ class DesktopLiveController(
 
         if (asrOnly == null) {
             if (fallbackSvResult != null && fallbackSvText.isNotBlank()) {
-                emitSenseVoiceFinal(
-                    itemId = java.util.UUID.randomUUID().toString(),
-                    filteredDraft = fallbackSvText,
-                    svRes = fallbackSvResult,
-                    segment = segment,
-                    configuredSource = configuredSource,
-                    readyNs = readyNs,
-                    queueWaitMs = queueWaitMs,
-                    inputMode = inputMode,
-                    providerLabel = "SV 備援",
-                    reasonTag = "${segment.reason} • SV"
-                )
+                val stitchedFb = stitchAndRecordOverlap(segment, fallbackSvText)
+                if (stitchedFb.isNotBlank()) {
+                    emitSenseVoiceFinal(
+                        itemId = java.util.UUID.randomUUID().toString(),
+                        filteredDraft = stitchedFb,
+                        svRes = fallbackSvResult,
+                        segment = segment,
+                        configuredSource = configuredSource,
+                        readyNs = readyNs,
+                        queueWaitMs = queueWaitMs,
+                        inputMode = inputMode,
+                        providerLabel = "SV 備援",
+                        reasonTag = "${segment.reason} • SV"
+                    )
+                }
             }
             return
         }
@@ -897,23 +933,26 @@ class DesktopLiveController(
         )
         if (filteredFinal.isBlank()) {
             if (fallbackSvResult != null && fallbackSvText.isNotBlank()) {
-                emitSenseVoiceFinal(
-                    itemId = java.util.UUID.randomUUID().toString(),
-                    filteredDraft = fallbackSvText,
-                    svRes = fallbackSvResult,
-                    segment = segment,
-                    configuredSource = configuredSource,
-                    readyNs = readyNs,
-                    queueWaitMs = queueWaitMs,
-                    inputMode = inputMode,
-                    providerLabel = "SV 備援",
-                    reasonTag = "${segment.reason} • SV"
-                )
+                val stitchedFb = stitchAndRecordOverlap(segment, fallbackSvText)
+                if (stitchedFb.isNotBlank()) {
+                    emitSenseVoiceFinal(
+                        itemId = java.util.UUID.randomUUID().toString(),
+                        filteredDraft = stitchedFb,
+                        svRes = fallbackSvResult,
+                        segment = segment,
+                        configuredSource = configuredSource,
+                        readyNs = readyNs,
+                        queueWaitMs = queueWaitMs,
+                        inputMode = inputMode,
+                        providerLabel = "SV 備援",
+                        reasonTag = "${segment.reason} • SV"
+                    )
+                }
                 return
             }
             hub.updateLiveOverlayState { cur ->
                 if (cur.interimOriginal.isEmpty() && cur.interimTranslated.isEmpty()) cur
-                else cur.copy(interimOriginal = "", interimTranslated = "")
+                else cur.copy(interimOriginal = "", interimStablePrefix = "", interimTranslated = "")
             }
             if (hub.prefs.enableStickyAutoLanguage) {
                 val cleared = synchronized(stickyLock) {
@@ -928,6 +967,15 @@ class DesktopLiveController(
             return
         }
 
+        val stitchedFinal = stitchAndRecordOverlap(segment, filteredFinal)
+        if (stitchedFinal.isBlank()) {
+            hub.updateLiveOverlayState { cur ->
+                if (cur.interimOriginal.isEmpty() && cur.interimTranslated.isEmpty()) cur
+                else cur.copy(interimOriginal = "", interimStablePrefix = "", interimTranslated = "")
+            }
+            return
+        }
+
         val finalReason = if (mode == com.cohere.transcribe.core.AsrExecutionMode.DUAL_PREVIEW_COHERE_FINAL) {
             "${segment.reason} • 穩準 Cohere"
         } else {
@@ -935,7 +983,7 @@ class DesktopLiveController(
         }
         hub.updateLiveOverlayState {
             it.copy(
-                interimOriginal = filteredFinal,
+                interimOriginal = stitchedFinal,
                 statusText = if (hub.prefs.autoTranslate) hub.currentStrings().statusTranslating else it.statusText
             )
         }
@@ -943,8 +991,8 @@ class DesktopLiveController(
         translationChannel.trySend(
             PendingTranslation(
                 asrResult = asrOnly.asrResult,
-                cleanRawText = filteredFinal,
-                displayTranscript = filteredFinal,
+                cleanRawText = stitchedFinal,
+                displayTranscript = stitchedFinal,
                 configuredSource = configuredSource,
                 readyNs = readyNs,
                 queueWaitMs = queueWaitMs,
@@ -956,14 +1004,33 @@ class DesktopLiveController(
         )
     }
 
+    private fun stitchAndRecordOverlap(segment: SegmenterEvent.FinalSegment, text: String): String {
+        val stitched = if (nextSegmentHasOverlap && lastHardSplitCommittedText.isNotBlank()) {
+            com.cohere.transcribe.core.BoundaryOverlapStitcher.deduplicateLeadingOverlap(
+                previousText = lastHardSplitCommittedText,
+                nextText = text
+            )
+        } else {
+            text
+        }
+        if (segment.hasOverlapCarryover && stitched.isNotBlank()) {
+            lastHardSplitCommittedText = stitched
+            nextSegmentHasOverlap = true
+        } else {
+            lastHardSplitCommittedText = ""
+            nextSegmentHasOverlap = false
+        }
+        return stitched
+    }
+
     private fun updateDynamicInterimCadence(rawRtf: Double, fastLaneActive: Boolean) {
         val segRtf = rawRtf.coerceIn(0.02, 3.0)
         asrRtfEma = 0.65 * asrRtfEma + 0.35 * segRtf
         activeSegmenter?.dynamicInterimCooldownMs = when {
             asrRtfEma > 0.75 -> -1
-            asrRtfEma > 0.45 -> 1_500
-            fastLaneActive && asrRtfEma < 0.25 -> 400
-            else -> 650
+            asrRtfEma > 0.45 -> 1_100
+            fastLaneActive && asrRtfEma < 0.25 -> 280
+            else -> 450
         }
     }
 
@@ -1040,7 +1107,7 @@ class DesktopLiveController(
             }.getOrNull() ?: continue
 
             val alignedRefined = hub.applyGlossaryToTranscript(coRes.displayTranscript)
-            val filteredRefined = com.cohere.transcribe.core.TranscriptSanitizer.filterLiveTranscript(
+            val filteredRefinedRaw = com.cohere.transcribe.core.TranscriptSanitizer.filterLiveTranscript(
                 raw = alignedRefined,
                 avgLogProb = coRes.asrResult.avgLogProb,
                 noSpeechProb = coRes.asrResult.noSpeechProb,
@@ -1049,6 +1116,14 @@ class DesktopLiveController(
                 expectedSource = req.configuredSource,
                 lockedLanguage = synchronized(stickyLock) { stickyTracker.lockedLanguage }
             )
+            val filteredRefined = if (req.previousOverlapText.isNotBlank() && filteredRefinedRaw.isNotBlank()) {
+                com.cohere.transcribe.core.BoundaryOverlapStitcher.deduplicateLeadingOverlap(
+                    previousText = req.previousOverlapText,
+                    nextText = filteredRefinedRaw
+                )
+            } else {
+                filteredRefinedRaw
+            }
             val outcome = com.cohere.transcribe.core.DualModelReconciler.reconcile(
                 draftText = req.draftText,
                 draftIsSpeech = req.draftIsSpeech,
@@ -1221,6 +1296,7 @@ class DesktopLiveController(
             hub.updateLiveOverlayState { cur ->
                 cur.copy(
                     interimOriginal = "",
+                    interimStablePrefix = "",
                     interimTranslated = "",
                     latestOriginal = finalOriginal,
                     latestTranslated = finalTranslated,
@@ -1284,6 +1360,8 @@ class DesktopLiveController(
         clauseTranslator.clear()
         pendingRefines.clear()
         committedLineIds.clear()
+        lastHardSplitCommittedText = ""
+        nextSegmentHasOverlap = false
         while (finalChannel.tryReceive().isSuccess) Unit
         while (refineChannel.tryReceive().isSuccess) Unit
         while (translationChannel.tryReceive().isSuccess) Unit

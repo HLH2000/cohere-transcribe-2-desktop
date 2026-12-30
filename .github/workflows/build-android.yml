@@ -128,16 +128,16 @@ jobs:
               SHA256SUMS.txt \
               --repo "${{ github.repository }}" \
               --latest=false \
-              --title "Cohere Transcribe 2.0 Android ${RELEASE_TAG} (Unified v3.6.0 / 淺色模式 + Auto-VAD v3.6 + ASR 實測 + 7 格式字幕匯出)" \
+              --title "Cohere Transcribe 2.0 Android ${RELEASE_TAG} (Unified v3.7.0 / 極速雙模預設 + Auto-VAD v4.0 + 一鍵 .TXT 匯出)" \
               --notes "Ready-to-install signed **Android arm64-v8a** Release APK (16 KB page aligned, \`minSdk 28\`, \`targetSdk 35\`).
 
           - **Direct install**: Download \`${APK_NAME}\` directly on your Android phone/tablet and install (allow *Install unknown apps* if prompted).
           - **In-place upgrade compatible**: Signed with the project release keystore.
-          - **v3.6.0 Highlights**:
-            - **Light / Dark / System Theme**: Full adaptive Material 3 Light & Dark palettes across app UI and floating subtitle overlay, plus top-bar theme toggle.
-            - **Auto-VAD v3.6 & Lower Latency**: Broadcast-loudness normalized RMS valley hard-split, micro-dip soft-split, 400 ms fast-lane interim cadence on SenseVoice, 160 ms pre-roll, and 120 ms meter updates.
-            - **Simplified UI & Step 1 ASR Benchmark**: Collapsed setup strip, removed duplicate step navigation buttons, condensed duplicate ASR rows in E2E benchmark, and added dedicated Step 1 ASR Benchmark.
-            - **Timed Media Slicing & 7-Format Subtitle Export**: VAD-guided media segmentation and export to \`SRT / VTT / ASS / TXT / TXT+timestamps / LRC / JSON\` × \`Bilingual / Translated / Original\` (SAF save & Share).
+          - **v3.7.0 Highlights**:
+            - **Turbo Dual-Model Default**: \`DUAL_MODEL\` is now the Recommended Default across all 4 platforms with low-churn Cohere refinement (no punctuation flicker).
+            - **Auto-VAD v4.0 Adaptive Segmentation**: Multi-sub-algorithm pace profiles (\`AUTO / Deliberate / Normal / Fast\`), syllabic-rate peak tracking, 64 ms plosive-dip immunity, multilingual semantic endpoint guards, and 288 ms hard-split overlap stitching.
+            - **Lower Live Latency**: 280 ms initial SenseVoice fast-lane interim cadence and single-clause interim translation cache warming.
+            - **1-Click UTF-8 BOM \`.TXT\` Export**: Added one-click \`.TXT\` export buttons across Live, Media, and History views with UTF-8 BOM encoding.
           - **Integrity check**: Verify against attached \`SHA256SUMS.txt\`."
           fi
 

@@ -99,6 +99,7 @@ data class LiveOverlayState(
     val drmSilenceWarning: Boolean = false,
     val stickyAutoLangCode: String = "",
     val interimOriginal: String = "",
+    val interimStablePrefix: String = "",
     val interimTranslated: String = "",
     val latestOriginal: String = "",
     val latestTranslated: String = "",
@@ -868,7 +869,8 @@ class DesktopEngineHub(
             minInterimMs = 650,
             enableInterim = prefs.liveInterimEnabled,
             enableStrictVadFilter = prefs.enableStrictVadFilter,
-            autoVadEnabled = prefs.autoVadEnabled
+            autoVadEnabled = prefs.autoVadEnabled,
+            autoVadProfile = prefs.autoVadProfile
         )
         cachedVadConfig = cfg
         return cfg
@@ -897,11 +899,13 @@ class DesktopEngineHub(
         prefs.ggufUseGpu = hasGpu
         prefs.executionProvider = if (hasGpu) DesktopExecutionProvider.GPU_AUTO else DesktopExecutionProvider.CPU
         prefs.selectedModelVariant = recommendedAsr
+        prefs.asrExecutionMode = com.cohere.transcribe.core.AsrExecutionMode.DUAL_MODEL
         prefs.translatorBackend = DesktopTranslatorBackend.CTRANSLATE2
         prefs.ct2PreferredMode = "opus_mt"
         prefs.autoTranslate = true
         _autoTranslateFlow.value = true
         prefs.autoVadEnabled = true
+        prefs.autoVadProfile = com.cohere.transcribe.core.AutoVadProfile.AUTO
         prefs.liveInterimEnabled = true
         prefs.overlayHistoryLines = 1
         prefs.autoUnloadIdleMinutes = 3
@@ -915,11 +919,11 @@ class DesktopEngineHub(
         }
         return pickText(
             lang,
-            "已套用智慧配置：$asrShort • OPUS-MT 預設 • $computeLabel • ${threads}T • 自動 VAD • 雙句字幕",
-            "Smart config applied: $asrShort • OPUS-MT • $computeLabel • ${threads}T • Auto-VAD • 2-line captions",
-            "スマート設定を適用：$asrShort • OPUS-MT • $computeLabel • ${threads}T • 自動 VAD • 2行字幕",
-            "스마트 설정 적용: $asrShort • OPUS-MT • $computeLabel • ${threads}T • 자동 VAD • 2줄 자막",
-            "已应用智能配置：$asrShort • OPUS-MT 默认 • $computeLabel • ${threads}T • 自动 VAD • 双句字幕"
+            "已套用智慧配置：極速雙模 ($asrShort) • OPUS-MT • $computeLabel • ${threads}T • Auto-VAD v4.0",
+            "Smart config applied: Turbo Dual ($asrShort) • OPUS-MT • $computeLabel • ${threads}T • Auto-VAD v4.0",
+            "スマート設定を適用：高速デュアル ($asrShort) • OPUS-MT • $computeLabel • ${threads}T • Auto-VAD v4.0",
+            "스마트 설정 적용: 고속 듀얼 ($asrShort) • OPUS-MT • $computeLabel • ${threads}T • Auto-VAD v4.0",
+            "已应用智能配置：极速双模 ($asrShort) • OPUS-MT • $computeLabel • ${threads}T • Auto-VAD v4.0"
         )
     }
 
@@ -2409,18 +2413,18 @@ class DesktopEngineHub(
             }
 
             val recommendedMode = when {
-                svMs > 0L && cohereMs > 0L -> com.cohere.transcribe.core.AsrExecutionMode.DUAL_PREVIEW_COHERE_FINAL
+                svMs > 0L && cohereMs > 0L -> com.cohere.transcribe.core.AsrExecutionMode.DUAL_MODEL
                 svMs > 0L -> com.cohere.transcribe.core.AsrExecutionMode.FAST_STREAMING
                 else -> com.cohere.transcribe.core.AsrExecutionMode.COHERE_ONLY
             }
             val reason = when {
                 svMs > 0L && cohereMs > 0L -> pickText(
                     lang,
-                    "實測 #$runNumber 推薦：穩準雙模型（SV 首句 ${svMs}ms / Cohere ${cohereMs}ms）",
-                    "Run #$runNumber recommended: Steady Dual (SV ${svMs}ms / Cohere ${cohereMs}ms)",
-                    "実測 #$runNumber 推奨：安定デュアル（SV ${svMs}ms / Cohere ${cohereMs}ms）",
-                    "실측 #$runNumber 추천: 안정 듀얼 (SV ${svMs}ms / Cohere ${cohereMs}ms)",
-                    "实测 #$runNumber 推荐：稳准双模型（SV 首句 ${svMs}ms / Cohere ${cohereMs}ms）"
+                    "實測 #$runNumber 推薦：極速雙模型（SV 首句 ${svMs}ms / Cohere 精修 ${cohereMs}ms）",
+                    "Run #$runNumber recommended: Turbo Dual (SV ${svMs}ms / Cohere ${cohereMs}ms)",
+                    "実測 #$runNumber 推奨：高速デュアル（SV ${svMs}ms / Cohere ${cohereMs}ms）",
+                    "실측 #$runNumber 추천: 고속 듀얼 (SV ${svMs}ms / Cohere ${cohereMs}ms)",
+                    "实测 #$runNumber 推荐：极速双模型（SV 首句 ${svMs}ms / Cohere 精修 ${cohereMs}ms）"
                 )
                 svMs > 0L -> pickText(
                     lang,

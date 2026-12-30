@@ -254,6 +254,7 @@ fun DesktopMainScreen(
     var customModelDir by remember { mutableStateOf(hub.prefs.customModelDir) }
 
     var autoVadEnabled by remember { mutableStateOf(hub.prefs.autoVadEnabled) }
+    var autoVadProfile by remember { mutableStateOf(hub.prefs.autoVadProfile) }
     var liveInterim by remember { mutableStateOf(hub.prefs.liveInterimEnabled) }
 
     var outputDeviceId by remember { mutableStateOf(hub.prefs.preferredOutputDeviceId) }
@@ -501,6 +502,46 @@ fun DesktopMainScreen(
                     },
                     onGoToModels = { selectedTab = DesktopTab.SETTINGS },
                     onClearFeed = { hub.clearLiveDisplayOnly() },
+                    onExportLiveTxt = {
+                        val segs = if (liveState.recentLines.isNotEmpty()) {
+                            liveState.recentLines.reversed().mapIndexed { idx, line ->
+                                TimedTranscriptSegment(
+                                    index = idx + 1,
+                                    startMs = (idx * 3_000L),
+                                    endMs = (idx * 3_000L + 2_800L),
+                                    originalText = line.originalText,
+                                    translatedText = line.translatedText
+                                )
+                            }
+                        } else if (liveState.latestOriginal.isNotBlank() || liveState.latestTranslated.isNotBlank()) {
+                            listOf(
+                                TimedTranscriptSegment(
+                                    index = 1,
+                                    startMs = 0L,
+                                    endMs = 3_000L,
+                                    originalText = liveState.latestOriginal,
+                                    translatedText = liveState.latestTranslated
+                                )
+                            )
+                        } else {
+                            emptyList()
+                        }
+                        val content = SubtitleExporter.export(segs, SubtitleExportFormat.TXT, SubtitleTrackMode.BILINGUAL)
+                        if (content.isBlank()) {
+                            bannerMessage = strings.noExportRecords
+                        } else {
+                            val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())
+                            val saved = saveTextFileDialog(
+                                title = strings.dialogExportSubtitle,
+                                defaultName = "cohere-live-$stamp.txt",
+                                content = content,
+                                format = SubtitleExportFormat.TXT
+                            )
+                            if (saved != null) {
+                                bannerMessage = strings.exportedTo(saved.absolutePath)
+                            }
+                        }
+                    },
                     onClearMediaDisplay = {
                         mediaOrigText = ""
                         mediaTransText = ""
@@ -558,7 +599,7 @@ fun DesktopMainScreen(
                             bannerMessage = strings.noExportRecords
                         } else {
                             val defaultName = "${mediaSourceFileStem.ifBlank { "cohere-subtitles" }}.${format.extension}"
-                            val saved = saveTextFileDialog(strings.dialogExportSubtitle, defaultName, content)
+                            val saved = saveTextFileDialog(strings.dialogExportSubtitle, defaultName, content, format)
                             if (saved != null) {
                                 bannerMessage = strings.exportedTo(saved.absolutePath)
                             }
@@ -698,7 +739,7 @@ fun DesktopMainScreen(
                         if (content.isBlank()) {
                             bannerMessage = strings.noExportRecords
                         } else {
-                            val saved = saveTextFileDialog(strings.dialogExportSubtitle, "cohere-subtitles.${format.extension}", content)
+                            val saved = saveTextFileDialog(strings.dialogExportSubtitle, "cohere-subtitles.${format.extension}", content, format)
                             if (saved != null) {
                                 bannerMessage = strings.exportedTo(saved.absolutePath)
                             }
@@ -738,6 +779,8 @@ fun DesktopMainScreen(
                     onLlmDiscoveryChanged = { llmDiscovery = it },
                     autoVadEnabled = autoVadEnabled,
                     onAutoVadEnabledChanged = { autoVadEnabled = it },
+                    autoVadProfile = autoVadProfile,
+                    onAutoVadProfileChanged = { autoVadProfile = it },
                     liveInterim = liveInterim,
                     onLiveInterimChanged = { liveInterim = it },
                     customModelDir = customModelDir,
@@ -795,6 +838,8 @@ private fun DesktopSettingsTabHost(
     onLlmDiscoveryChanged: (LocalLlmDiscoveryReport?) -> Unit,
     autoVadEnabled: Boolean,
     onAutoVadEnabledChanged: (Boolean) -> Unit,
+    autoVadProfile: com.cohere.transcribe.core.AutoVadProfile,
+    onAutoVadProfileChanged: (com.cohere.transcribe.core.AutoVadProfile) -> Unit,
     liveInterim: Boolean,
     onLiveInterimChanged: (Boolean) -> Unit,
     customModelDir: String,
@@ -940,11 +985,13 @@ private fun DesktopSettingsTabHost(
         onApplySmartAutoConfig = {
             val msg = hub.applySmartAutoConfig()
             onEpModeChanged(hub.prefs.executionProvider)
+            asrExecutionMode = hub.prefs.asrExecutionMode
             ggufUseGpu = hub.prefs.ggufUseGpu
             onNumThreadsChanged(hub.prefs.numThreads)
             onTranslatorBackendChanged(hub.prefs.translatorBackend)
             onCt2PreferredModeChanged(hub.prefs.ct2PreferredMode)
             onAutoVadEnabledChanged(hub.prefs.autoVadEnabled)
+            onAutoVadProfileChanged(hub.prefs.autoVadProfile)
             onLiveInterimChanged(hub.prefs.liveInterimEnabled)
             autoUnloadIdleMinutes = hub.prefs.autoUnloadIdleMinutes
             onOverlayHistoryLinesChanged(hub.prefs.overlayHistoryLines)
@@ -1438,6 +1485,12 @@ private fun DesktopSettingsTabHost(
             hub.prefs.autoVadEnabled = it
             hub.invalidateVadConfigCache()
         },
+        autoVadProfile = autoVadProfile,
+        onAutoVadProfileChanged = {
+            onAutoVadProfileChanged(it)
+            hub.prefs.autoVadProfile = it
+            hub.invalidateVadConfigCache()
+        },
         vadThreshold = vadThreshold,
         onVadThresholdChanged = {
             vadThreshold = it
@@ -1847,6 +1900,7 @@ private fun LiveAndTranscribePane(
     translatorSetupHint: String? = null,
     onGoToModels: () -> Unit,
     onClearFeed: () -> Unit,
+    onExportLiveTxt: () -> Unit,
     onClearMediaDisplay: () -> Unit,
     onStartOrStopLive: () -> Unit,
     onTogglePause: () -> Unit,
@@ -2216,6 +2270,14 @@ private fun LiveAndTranscribePane(
                             Spacer(Modifier.width(5.dp))
                             Text(pickText(lang, "匯出檔案", "Export", "書き出し", "내보내기", "导出文件"), fontSize = 11.5.sp)
                         }
+                        if (mediaExportFormat != SubtitleExportFormat.TXT) {
+                            OutlinedButton(
+                                enabled = hasExportable && !isProcessingMedia,
+                                onClick = { onExportMediaSubtitles(SubtitleExportFormat.TXT, mediaExportTrack) }
+                            ) {
+                                Text(pickText(lang, "匯出 .TXT", "Export .TXT", ".TXT 出力", ".TXT 내보내기", "导出 .TXT"), fontSize = 11.5.sp)
+                            }
+                        }
                         if (hasExportable) {
                             IconButton(
                                 modifier = Modifier.size(32.dp),
@@ -2287,7 +2349,15 @@ private fun LiveAndTranscribePane(
                             color = MaterialTheme.colorScheme.primary
                         )
                         Spacer(Modifier.weight(1f))
-                        if (liveState.recentLines.isNotEmpty() || liveState.latestOriginal.isNotBlank()) {
+                        if (liveState.recentLines.isNotEmpty() || liveState.latestOriginal.isNotBlank() || liveState.latestTranslated.isNotBlank()) {
+                            OutlinedButton(onClick = onExportLiveTxt) {
+                                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    pickText(lang, "匯出 .TXT", "Export .TXT", ".TXT 出力", ".TXT 내보내기", "导出 .TXT"),
+                                    fontSize = 11.5.sp
+                                )
+                            }
                             TextButton(onClick = onClearFeed) {
                                 Text(
                                     pickText(lang, "清空畫面", "Clear Screen", "画面クリア", "화면 비우기", "清空画面"),
@@ -3061,6 +3131,14 @@ private fun HistoryAndExportPane(
                 Spacer(Modifier.width(5.dp))
                 Text(pickText(lang, "匯出", "Export", "書き出し", "내보내기", "导出"), fontSize = 12.sp)
             }
+            if (exportFormat != SubtitleExportFormat.TXT) {
+                OutlinedButton(
+                    onClick = { onExport(filtered, SubtitleExportFormat.TXT, exportTrack) },
+                    enabled = filtered.isNotEmpty()
+                ) {
+                    Text(pickText(lang, "匯出 .TXT", "Export .TXT", ".TXT 出力", ".TXT 내보내기", "导出 .TXT"), fontSize = 12.sp)
+                }
+            }
             Box {
                 OutlinedButton(onClick = { categoryMenuExpanded = true }, enabled = history.isNotEmpty()) {
                     Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -3299,6 +3377,8 @@ private fun ModelsAndSettingsPane(
     onApiModelChanged: (String) -> Unit,
     autoVadEnabled: Boolean,
     onAutoVadEnabledChanged: (Boolean) -> Unit,
+    autoVadProfile: com.cohere.transcribe.core.AutoVadProfile,
+    onAutoVadProfileChanged: (com.cohere.transcribe.core.AutoVadProfile) -> Unit,
     vadThreshold: Float,
     onVadThresholdChanged: (Float) -> Unit,
     vadHangoverMs: Int,
@@ -3429,8 +3509,8 @@ private fun ModelsAndSettingsPane(
                                     label = {
                                         Text(
                                             when (mode) {
-                                                com.cohere.transcribe.core.AsrExecutionMode.DUAL_PREVIEW_COHERE_FINAL -> pickText(lang, "穩準雙模型 (推薦預設)", "Stable Dual (Default)", "安定デュアル (既定)", "안정 듀얼 (권장)", "稳准双模型 (推荐默认)")
-                                                com.cohere.transcribe.core.AsrExecutionMode.DUAL_MODEL -> pickText(lang, "極速雙模型 (精修)", "Turbo Dual (Refine)", "高速デュアル (精修)", "고속 듀얼 (보정)", "极速双模型 (精修)")
+                                                com.cohere.transcribe.core.AsrExecutionMode.DUAL_MODEL -> pickText(lang, "極速雙模型 (推薦預設)", "Turbo Dual (Recommended)", "高速デュアル (推奨既定)", "고속 듀얼 (권장 기본)", "极速双模型 (推荐默认)")
+                                                com.cohere.transcribe.core.AsrExecutionMode.DUAL_PREVIEW_COHERE_FINAL -> pickText(lang, "穩準雙模型 (零改字)", "Stable Dual (Zero-Rewrite)", "安定デュアル (書換なし)", "안정 듀얼 (재작성 없음)", "稳准双模型 (零改字)")
                                                 com.cohere.transcribe.core.AsrExecutionMode.FAST_STREAMING -> pickText(lang, "極速 SenseVoice", "Fast SenseVoice", "高速 SenseVoice", "초고속 SenseVoice", "极速 SenseVoice")
                                                 com.cohere.transcribe.core.AsrExecutionMode.COHERE_ONLY -> pickText(lang, "高精度 Cohere", "Cohere Only", "高精度 Cohere", "고정밀 Cohere", "高精度 Cohere")
                                             },
@@ -3442,8 +3522,8 @@ private fun ModelsAndSettingsPane(
                         }
                         Text(
                             when (asrExecutionMode) {
-                                com.cohere.transcribe.core.AsrExecutionMode.DUAL_PREVIEW_COHERE_FINAL -> pickText(lang, "SenseVoice 負責即時預覽；終稿依語言自動路由一次出句（中/粵用 SenseVoice、日/英用 Cohere），11 段實測綜合錯誤率 3.20%、零改字閃爍。", "SenseVoice drives live previews; each final line commits once via the best engine per language (ZH/YUE: SenseVoice, JA/EN: Cohere) — 3.20% combined error, zero rewrite flash.", "SenseVoice がリアルタイム下書きを担当し、確定文は言語別最適エンジンで1回のみ出力（中：SenseVoice、日/英：Cohere・総合誤り率 3.20%）。", "SenseVoice가 실시간 초안을 담당하고 확정 문장은 언어별 최적 엔진으로 한 번만 출력 (종합 오류율 3.20%).", "SenseVoice 负责实时预览；终稿按语言自动路由一次出句（中/粤用 SenseVoice、日/英用 Cohere），11 段实测综合错误率 3.20%、零改字闪烁。")
-                                com.cohere.transcribe.core.AsrExecutionMode.DUAL_MODEL -> pickText(lang, "SenseVoice 秒出穩定草稿與首句，Cohere 背景非阻塞精修同格取代（內建中文抗 BGM 保護；日／英自動走 Cohere 精修）。", "SenseVoice delivers instant stable drafts & commits; Cohere refines in-place asynchronously (with Chinese BGM protection).", "SenseVoice が先行表示し、Cohere が背景で同枠を高精度に精修します（中国語 BGM 保護付き）。", "SenseVoice가 즉시 초안을 표시하고 Cohere가 백그라운드에서 보정합니다 (중국어 BGM 보호).", "SenseVoice 秒出稳定草稿与首句，Cohere 后台非阻塞精修同格替换（内置中文抗 BGM 保护）。")
+                                com.cohere.transcribe.core.AsrExecutionMode.DUAL_MODEL -> pickText(lang, "推薦預設：SenseVoice 秒出穩定草稿與首句，Cohere 背景非阻塞精修同格取代（內建低干擾閘門與中文抗 BGM 保護；日／英自動走 Cohere 精修）。", "Recommended: SenseVoice delivers instant stable drafts & commits; Cohere refines asynchronously with low-churn gating & ZH BGM protection.", "推奨既定：SenseVoice が先行表示し、Cohere が背景で低干渉精修（中国語 BGM 保護付き）。", "권장 기본: SenseVoice가 즉시 초안을 표시하고 Cohere가 백그라운드에서 저간섭 보정합니다 (중국어 BGM 보호).", "推荐默认：SenseVoice 秒出稳定草稿与首句，Cohere 后台非阻塞精修（低干扰闸门与中文抗 BGM 保护）。")
+                                com.cohere.transcribe.core.AsrExecutionMode.DUAL_PREVIEW_COHERE_FINAL -> pickText(lang, "SenseVoice 負責即時預覽；終稿依語言自動路由一次出句（中/粵用 SenseVoice、日/英用 Cohere），零改字閃爍。", "SenseVoice drives live previews; each final line commits once via the best engine per language (zero rewrite flash).", "SenseVoice がリアルタイム下書きを担当し、確定文は言語別最適エンジンで1回のみ出力（書換なし）。", "SenseVoice가 실시간 초안을 담당하고 확정 문장은 언어별 최적 엔진으로 한 번만 출력.", "SenseVoice 负责实时预览；终稿按语言自动路由一次出句（中/粤用 SenseVoice、日/英用 Cohere），零改字闪烁。")
                                 com.cohere.transcribe.core.AsrExecutionMode.FAST_STREAMING -> pickText(lang, "僅用 SenseVoice-Small INT8（RTF ~0.06，耗電最低），適合中／英／日／韓／粵即時串流。", "Standalone SenseVoice-Small INT8 (RTF ~0.06, lowest load) for ZH/EN/JA/KO/YUE.", "SenseVoice-Small 単体（RTF 約 0.06・最軽量）日中英韓広東語向け。", "SenseVoice-Small 단독 (RTF 약 0.06, 최저 부하) 중/영/일/한/광둥어.", "仅用 SenseVoice-Small INT8（RTF ~0.06，最低负载），支持中/英/日/韩/粤。")
                                 com.cohere.transcribe.core.AsrExecutionMode.COHERE_ONLY -> pickText(lang, "單模 Cohere Transcribe 2.0：完整 14 語自動偵測與最高日／歐語標點精準度。", "Single-model Cohere 2.0: full 14-language support with best JA/EN/EU punctuation accuracy.", "Cohere 2.0 単体：14 言語完全対応・日英欧最高精度。", "Cohere 2.0 단독: 14개 언어 전체 지원 · 일/영/유럽어 최고 정확도.", "单模 Cohere Transcribe 2.0：完整 14 语自动检测与最高日/欧语标点精度。")
                             },
@@ -4554,6 +4634,31 @@ private fun ModelsAndSettingsPane(
                             audioMeterFlow = audioMeterFlow
                         )
 
+                        if (autoVadEnabled) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                com.cohere.transcribe.core.AutoVadProfile.entries.forEach { profile ->
+                                    FilterChip(
+                                        selected = autoVadProfile == profile,
+                                        onClick = { onAutoVadProfileChanged(profile) },
+                                        label = {
+                                            Text(
+                                                when (profile) {
+                                                    com.cohere.transcribe.core.AutoVadProfile.AUTO -> pickText(lang, "自動偵測（推薦）", "Auto Adaptive (Recommended)", "自動判定（推奨）", "자동 감지 (권장)", "自动检测（推荐）")
+                                                    com.cohere.transcribe.core.AutoVadProfile.DELIBERATE -> pickText(lang, "長輩慢速演講", "Deliberate / Elder", "ゆっくり・講演", "느린 말/연설", "长辈慢速演讲")
+                                                    com.cohere.transcribe.core.AutoVadProfile.NORMAL -> pickText(lang, "標準對話", "Normal Conversation", "標準会話", "표준 대화", "标准对话")
+                                                    com.cohere.transcribe.core.AutoVadProfile.FAST -> pickText(lang, "快速直播", "Fast / Stream", "早口・配信", "빠른 말/방송", "快速直播")
+                                                },
+                                                fontSize = 11.5.sp
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -5240,11 +5345,11 @@ private fun AutoVadLiveStatusBanner(
                 isLiveRunning && meter.autoVadStatus.isNotBlank() -> "● ${meter.autoVadStatus}"
                 autoVadEnabled -> pickText(
                     lang,
-                    "● 待機中（Auto-VAD v3.6）：純靜音自動休眠免跑 ONNX、微停頓智慧切句與廣播壓縮響度正規化，依辨識負載 RTF 動態節流預覽。",
-                    "● Standby (Auto-VAD v3.6): Zero-spin silence sleep, micro-dip soft-split, normalized RMS valley finder, and live RTF interim throttling.",
-                    "● 待機中（Auto-VAD v3.6）：無音時は ONNX 休止、微休止分割と正規化 RMS 谷探索、RTF に応じたプレビュー制御。",
-                    "● 대기 중 (Auto-VAD v3.6): 무음 시 ONNX 절전, 미세 휴지 분할 및 정규화 RMS 탐색, RTF 기반 미리보기 자동 조절.",
-                    "● 待机中（Auto-VAD v3.6）：纯静音自动休眠免跑 ONNX、微停顿智能切句与广播压缩响度归一化，依识别负载 RTF 动态节流预览。"
+                    "● 待機中（Auto-VAD v4.0）：四子演算法融合（語速／音節率自適應、子音防誤切、ASR 語意斷點守衛、硬切 288ms 重疊縫合）。",
+                    "● Standby (Auto-VAD v4.0): 4-sub-algorithm fusion (cadence/syllabic-rate profiling, prosodic consonant guard, ASR semantic endpointing, 288ms overlap stitching).",
+                    "● 待機中（Auto-VAD v4.0）：4要素統合（話速/音節率自動適応・子音誤分割防止・意味エンドポイント判定・288ms 重複結合）。",
+                    "● 대기 중 (Auto-VAD v4.0): 4중 알고리즘 융합 (화속/음절률 자동 적응, 자음 오분할 방지, ASR 의미 경계 보호, 288ms 중복 봉합).",
+                    "● 待机中（Auto-VAD v4.0）：四子算法融合（语速/音节率自适应、辅音防误切、ASR 语义断点守卫、硬切 288ms 重叠缝合）。"
                 )
                 else -> pickText(lang, "目前為手動 VAD 模式（可於下方微調滑桿）", "Manual VAD mode active (adjust sliders below)", "手動 VAD モード", "수동 VAD 모드", "当前为手动 VAD 模式")
             },
@@ -5281,15 +5386,33 @@ private fun pickDirectoryDialog(title: String): File? {
     }.getOrNull()
 }
 
-private fun saveTextFileDialog(title: String, defaultName: String, content: String): File? {
+private fun saveTextFileDialog(
+    title: String,
+    defaultName: String,
+    content: String,
+    format: SubtitleExportFormat? = null
+): File? {
     return runCatching {
         val fd = FileDialog(null as Frame?, title, FileDialog.SAVE)
         fd.file = defaultName
         fd.isVisible = true
         val dir = fd.directory ?: return null
-        val name = fd.file ?: return null
-        val target = File(dir, name)
-        target.writeText(content, Charsets.UTF_8)
+        val rawName = fd.file ?: return null
+        val finalName = if (format != null) {
+            SubtitleExporter.ensureExtension(rawName, format)
+        } else if (defaultName.lowercase().endsWith(".txt") && !rawName.lowercase().endsWith(".txt")) {
+            "$rawName.txt"
+        } else {
+            rawName
+        }
+        val target = File(dir, finalName)
+        if (format != null) {
+            target.writeBytes(SubtitleExporter.encodeForFile(content, format))
+        } else if (finalName.lowercase().endsWith(".txt")) {
+            target.writeBytes(SubtitleExporter.encodeForFile(content, SubtitleExportFormat.TXT))
+        } else {
+            target.writeText(content, Charsets.UTF_8)
+        }
         target
     }.getOrNull()
 }

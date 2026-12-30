@@ -279,9 +279,15 @@ class DesktopPreferences(
 
     var asrExecutionMode: com.cohere.transcribe.core.AsrExecutionMode
         get() = com.cohere.transcribe.core.AsrExecutionMode.fromId(
-            getString("asr_execution_mode", com.cohere.transcribe.core.AsrExecutionMode.DUAL_PREVIEW_COHERE_FINAL.id)
+            getString("asr_execution_mode", com.cohere.transcribe.core.AsrExecutionMode.DUAL_MODEL.id)
         )
         set(value) = putString("asr_execution_mode", value.id)
+
+    var autoVadProfile: com.cohere.transcribe.core.AutoVadProfile
+        get() = com.cohere.transcribe.core.AutoVadProfile.fromId(
+            getString("auto_vad_profile", com.cohere.transcribe.core.AutoVadProfile.AUTO.id)
+        )
+        set(value) = putString("auto_vad_profile", value.id)
 
     var userGlossaryText: String
         get() = getString("user_glossary_text", "")

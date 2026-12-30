@@ -986,7 +986,7 @@ public final class IOSEngineHub: ObservableObject {
                     audioDurationSec: 0,
                     decodeAndVadMs: 0,
                     entries: [],
-                    recommendedMode: .dualPreviewCohereFinal,
+                    recommendedMode: .dualModel,
                     recommendationReason: "音檔解碼失敗：\(error.localizedDescription)",
                     runNumber: runNumber
                 )
@@ -1065,8 +1065,8 @@ public final class IOSEngineHub: ObservableObject {
             let recMode: IOSAsrExecutionMode
             let reason: String
             if svMs > 0 && coMs > 0 {
-                recMode = .dualPreviewCohereFinal
-                reason = "實測 #\(runNumber) 推薦：穩準雙模型（SV 首句 \(svMs)ms / Cohere 精修 \(coMs)ms）"
+                recMode = .dualModel
+                reason = "實測 #\(runNumber) 推薦：極速雙模型（SV 首句 \(svMs)ms / Cohere 精修 \(coMs)ms）"
             } else if svMs > 0 {
                 recMode = .fastStreaming
                 let rtf = audioDurationSec > 0 ? (Double(svMs) / 1000.0) / audioDurationSec : 0
@@ -1076,7 +1076,7 @@ public final class IOSEngineHub: ObservableObject {
                 let rtf = audioDurationSec > 0 ? (Double(coMs) / 1000.0) / audioDurationSec : 0
                 reason = String(format: "實測 #%d 推薦：Cohere 精準（%lldms • RTF %.3f）", runNumber, coMs, rtf)
             } else {
-                recMode = .dualPreviewCohereFinal
+                recMode = .dualModel
                 reason = "請先下載或載入 SenseVoice / Cohere 模型後再執行實測。"
             }
 
@@ -1103,9 +1103,11 @@ public final class IOSEngineHub: ObservableObject {
     public func applySmartAutoConfig() -> String {
         let pickVariant: IOSModelVariant = IOSModelVariant.isFullModelMemoryRecommended ? .fullInt8 : .nanoInt8
         prefs.selectedModelVariant = pickVariant
+        prefs.asrExecutionMode = .dualModel
         prefs.translatorBackend = .marianMt
         prefs.autoTranslate = true
         prefs.autoVadEnabled = true
+        prefs.autoVadProfile = .auto
         prefs.liveInterimEnabled = true
         prefs.overlayHistoryLines = 1
         prefs.pipAspectPreset = .slimWide
@@ -1120,11 +1122,11 @@ public final class IOSEngineHub: ObservableObject {
         let varName = pickVariant == .fullInt8 ? "Full INT8" : "Nano INT8"
         return iosPickText(
             lang,
-            zhTW: "已套用自動最佳配置：\(varName) • MarianMT • 自動 VAD • 雙行字幕",
-            en: "Smart Auto-Config applied: \(varName) • MarianMT • Auto-VAD • 2-line captions",
-            ja: "自動最適構成を適用: \(varName) • MarianMT • 自動 VAD • 2行字幕",
-            ko: "자동 최적 구성 적용: \(varName) • MarianMT • 자동 VAD • 2줄 자막",
-            zhCN: "已应用自动最佳配置：\(varName) • MarianMT • 自动 VAD • 双行字幕"
+            zhTW: "已套用自動最佳配置：極速雙模型 • \(varName) • MarianMT • Auto-VAD v4.0 • 雙行字幕",
+            en: "Smart Auto-Config applied: Turbo Dual • \(varName) • MarianMT • Auto-VAD v4.0 • 2-line captions",
+            ja: "自動最適構成を適用: 高速デュアル • \(varName) • MarianMT • Auto-VAD v4.0 • 2行字幕",
+            ko: "자동 최적 구성 적용: 고속 듀얼 • \(varName) • MarianMT • Auto-VAD v4.0 • 2줄 자막",
+            zhCN: "已应用自动最佳配置：极速双模型 • \(varName) • MarianMT • Auto-VAD v4.0 • 双行字幕"
         )
     }
 
