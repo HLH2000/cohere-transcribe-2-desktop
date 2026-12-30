@@ -30,7 +30,22 @@ public final class IOSLiveController {
     private var interimTxTask: Task<Void, Never>?
     private var activeMode: InputMode = .systemAudio
 
-    private static let maxInterimSamples = 35_200 // trailing 2.2 s @ 16 kHz
+    private static let maxInterimSamples = 35_200 // trailing 2.2 s @ 16 kHz (Cohere)
+    private static let maxSvInterimSamples = 96_000 // trailing 6.0 s @ 16 kHz (SenseVoice)
+
+    private struct PendingRefine {
+        let finalText: String
+        let translatedText: String?
+        let latencyMs: Int64
+        let rtf: Double
+        let badge: String
+        let inferenceMs: Int64
+        let backendLabel: String?
+        let isRemoval: Bool
+    }
+
+    private var committedLineIds: Set<String> = []
+    private var pendingRefines: [String: PendingRefine] = [:]
 
     private var pendingFinal: (samples: [Float], reason: String, readyNs: UInt64)?
     private var pendingInterim: [Float]?
@@ -66,6 +81,8 @@ public final class IOSLiveController {
         isPaused = false
         pendingFinal = nil
         pendingInterim = nil
+        committedLineIds.removeAll()
+        pendingRefines.removeAll()
         stickyTracker.reset()
         agreementStabilizer.reset()
         clauseTranslator.clear()
@@ -172,6 +189,8 @@ public final class IOSLiveController {
         stopFlag = true
         pendingFinal = nil
         pendingInterim = nil
+        committedLineIds.removeAll()
+        pendingRefines.removeAll()
         lastConfigSyncNs = 0
         lastPushedAutoStatus = ""
         asrRtfEma = 0.25
@@ -362,13 +381,38 @@ public final class IOSLiveController {
         numThreads: Int,
         qwenVariant: IOSQwenModelVariant,
         qwenUseMetal: Bool,
+        glossaryEntries: [GlossaryEntry] = [],
+        glossaryHash: String = "",
+        bypassClauseCache: Bool = false,
         onPartialTranslation: (@Sendable (String) -> Void)? = nil
     ) async throws -> TranslationOutput {
         let srcKey = configured.code
         let tgtKey = targetLang.code
         let backendTag = backend.rawValue
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let fullKey = clauseTranslator.makeClauseKey(src: srcKey, tgt: tgtKey, backend: backendTag, text: clean)
+        if bypassClauseCache {
+            return try await hub.translationRouter.translate(
+                IOSTranslationRouter.RouteRequest(
+                    text: clean,
+                    sourceLanguage: configured,
+                    targetLanguage: targetLang,
+                    backend: backend,
+                    convertChineseToTraditional: convertZhTw,
+                    apiEndpoint: apiEndpoint,
+                    apiKey: apiKey,
+                    apiModel: apiModel,
+                    isInterim: isInterim,
+                    numThreads: numThreads,
+                    qwenVariant: qwenVariant,
+                    qwenUseMetal: qwenUseMetal,
+                    bypassCache: false,
+                    glossaryEntries: glossaryEntries,
+                    glossaryHash: glossaryHash,
+                    onPartialTranslation: onPartialTranslation
+                )
+            )
+        }
+        let fullKey = clauseTranslator.makeClauseKey(src: srcKey, tgt: tgtKey, backend: backendTag, text: clean, glossaryHash: glossaryHash)
         if let hit = clauseTranslator.getClause(fullKey) {
             return TranslationOutput(
                 translatedText: hit,
@@ -393,6 +437,8 @@ public final class IOSLiveController {
                     numThreads: numThreads,
                     qwenVariant: qwenVariant,
                     qwenUseMetal: qwenUseMetal,
+                    glossaryEntries: glossaryEntries,
+                    glossaryHash: glossaryHash,
                     onPartialTranslation: onPartialTranslation
                 )
             )
@@ -406,7 +452,7 @@ public final class IOSLiveController {
         var lastOut: TranslationOutput?
         var reused = 0
         for clause in clauses {
-            let cKey = clauseTranslator.makeClauseKey(src: srcKey, tgt: tgtKey, backend: backendTag, text: clause)
+            let cKey = clauseTranslator.makeClauseKey(src: srcKey, tgt: tgtKey, backend: backendTag, text: clause, glossaryHash: glossaryHash)
             if let hit = clauseTranslator.getClause(cKey) {
                 parts.append(hit)
                 reused += 1
@@ -425,6 +471,8 @@ public final class IOSLiveController {
                         numThreads: numThreads,
                         qwenVariant: qwenVariant,
                         qwenUseMetal: qwenUseMetal,
+                        glossaryEntries: glossaryEntries,
+                        glossaryHash: glossaryHash,
                         onPartialTranslation: onPartialTranslation
                     )
                 )
@@ -453,36 +501,44 @@ public final class IOSLiveController {
 
     private func processInterim(_ samples: [Float]) {
         let configured = hub.prefs.sourceLanguage
-        let effective = resolveEffectiveSource(configured: configured, stickyEnabled: hub.prefs.enableStickyAutoLanguage)
+        let stickyEnabled = hub.prefs.enableStickyAutoLanguage
+        let effective = resolveEffectiveSource(configured: configured, stickyEnabled: stickyEnabled)
         let mode = hub.prefs.transcriptMode
         let sanitizer = hub.prefs.enableTranscriptSanitizer
         let threads = hub.prefs.numThreads
         let targetLang = hub.prefs.targetLanguage
         let convertZhTw = hub.prefs.convertChineseToTraditional
         let convertPartialTw = convertZhTw || targetLang == .zhTW
+        let useSv = shouldUseSenseVoiceFor(configured) && hub.senseVoiceEngine != nil
+        let maxCap = useSv ? Self.maxSvInterimSamples : Self.maxInterimSamples
 
         let clippedSamples: [Float]
-        if samples.count > Self.maxInterimSamples {
-            clippedSamples = Array(samples.suffix(Self.maxInterimSamples))
+        if samples.count > maxCap {
+            clippedSamples = Array(samples.suffix(maxCap))
         } else {
             clippedSamples = samples
         }
+
+        let glossaryEntries = hub.currentGlossaryEntries()
+        let glossaryHash = hub.currentGlossaryHash()
 
         let rawInterimText: String
         let avgLogProb: Float
         let noSpeechProb: Float
 
-        if shouldUseSenseVoiceFor(configured), let sv = hub.senseVoiceEngine {
-            guard let svRes = try? sv.transcribe(audioSamples: clippedSamples, language: configured) else { return }
+        if useSv, let sv = hub.senseVoiceEngine {
+            let svLang: CohereLanguage = (configured == .auto && stickyEnabled) ? effective : configured
+            guard let svRes = try? sv.transcribe(audioSamples: clippedSamples, language: svLang) else { return }
             if !svRes.isSpeechEvent && svRes.text.count < 4 { return }
             let cleaned = sanitizer ? TranscriptSanitizer.clean(svRes.text) : svRes.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            let localized = (convertPartialTw && ScriptLanguageResolver.isPureChineseCandidate(cleaned, sourceHint: configured))
-                ? OpenCcBundleLoader.shared.toTraditional(cleaned)
-                : cleaned
+            let aligned = GlossaryBiasing.applyAsrAlignment(text: cleaned, entries: glossaryEntries)
+            let localized = (convertPartialTw && ScriptLanguageResolver.isPureChineseCandidate(aligned, sourceHint: configured))
+                ? OpenCcBundleLoader.shared.toTraditional(aligned)
+                : aligned
             stateLock.lock()
             rawInterimText = agreementStabilizer.observe(localized).displayText
             stateLock.unlock()
-            avgLogProb = -0.25
+            avgLogProb = svRes.avgLogProb
             noSpeechProb = svRes.isSpeechEvent ? 0.05 : 0.85
         } else {
             guard let engine = hub.loadedEngine else { return }
@@ -501,9 +557,10 @@ public final class IOSLiveController {
                 maxTokensCap: 24
             ) else { return }
             let rawInterimDisplay = sanitizer ? TranscriptSanitizer.clean(res.text) : res.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            let localizedInterim = (convertPartialTw && ScriptLanguageResolver.isPureChineseCandidate(rawInterimDisplay, sourceHint: configured))
-                ? OpenCcBundleLoader.shared.toTraditional(rawInterimDisplay)
-                : rawInterimDisplay
+            let aligned = GlossaryBiasing.applyAsrAlignment(text: rawInterimDisplay, entries: glossaryEntries)
+            let localizedInterim = (convertPartialTw && ScriptLanguageResolver.isPureChineseCandidate(aligned, sourceHint: configured))
+                ? OpenCcBundleLoader.shared.toTraditional(aligned)
+                : aligned
             stateLock.lock()
             rawInterimText = agreementStabilizer.observe(localizedInterim).displayText
             stateLock.unlock()
@@ -528,7 +585,8 @@ public final class IOSLiveController {
         guard !display.isEmpty else { return }
 
         let backend = hub.prefs.translatorBackend
-        let canTranslate = hub.prefs.autoTranslate
+        let autoTx = hub.prefs.autoTranslate
+        let canTranslate = autoTx
             && backend != .customApi
             && backend != .localQwen
             && (backend != .marianMt || hub.marianTranslator.hasAnyInstalledPack)
@@ -547,7 +605,8 @@ public final class IOSLiveController {
                 fontSize: self.hub.prefs.pipFontSize,
                 aspectPreset: self.hub.prefs.pipAspectPreset,
                 previousLines: prevForInterim,
-                historyLineCount: self.hub.prefs.overlayHistoryLines
+                historyLineCount: self.hub.prefs.overlayHistoryLines,
+                autoTranslate: autoTx
             )
 
             self.stateLock.lock()
@@ -566,7 +625,9 @@ public final class IOSLiveController {
                         isInterim: true,
                         numThreads: threads,
                         qwenVariant: qwenVariant,
-                        qwenUseMetal: qwenUseMetal
+                        qwenUseMetal: qwenUseMetal,
+                        glossaryEntries: glossaryEntries,
+                        glossaryHash: glossaryHash
                     ) {
                         guard self.hub.liveState.isRunning else { return }
                         self.stateLock.lock()
@@ -583,7 +644,8 @@ public final class IOSLiveController {
                             fontSize: self.hub.prefs.pipFontSize,
                             aspectPreset: self.hub.prefs.pipAspectPreset,
                             previousLines: updatedPrev,
-                            historyLineCount: self.hub.prefs.overlayHistoryLines
+                            historyLineCount: self.hub.prefs.overlayHistoryLines,
+                            autoTranslate: autoTx
                         )
                     }
                 }
@@ -613,98 +675,156 @@ public final class IOSLiveController {
         let segConf = activeSegmenter?.lastEmittedSpeechConfidence ?? 1.0
         let segSnr = activeSegmenter?.lastEmittedSnrDb ?? 15.0
         let asrMode = hub.prefs.asrExecutionMode
+        let glossaryEntries = hub.currentGlossaryEntries()
+        let glossaryHash = hub.currentGlossaryHash()
 
-        // Fast Lane: SenseVoice-Small INT8 draft (+ optional async Cohere refinement in Dual-Model mode)
+        var svDraftForSteady: (text: String, isSpeech: Bool, avgLogProb: Float, detectedLang: String, svRes: SenseVoiceResult)? = nil
+
+        // Fast Lane / Language-Aware Dual-Model SenseVoice pass
         if shouldUseSenseVoiceFor(configured), let sv = hub.senseVoiceEngine {
-            if let svRes = try? sv.transcribe(audioSamples: samples, language: configured) {
+            let svLang: CohereLanguage = (configured == .auto && stickyEnabled) ? effective : configured
+            if let svRes = try? sv.transcribe(audioSamples: samples, language: svLang) {
                 let rawSv = sanitizer ? TranscriptSanitizer.clean(svRes.text) : svRes.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                let localizedSv = (convertPartialTw && ScriptLanguageResolver.isPureChineseCandidate(rawSv, sourceHint: configured))
-                    ? OpenCcBundleLoader.shared.toTraditional(rawSv)
-                    : rawSv
+                let alignedSv = GlossaryBiasing.applyAsrAlignment(text: rawSv, entries: glossaryEntries)
+                let localizedSv = (convertPartialTw && ScriptLanguageResolver.isPureChineseCandidate(alignedSv, sourceHint: configured))
+                    ? OpenCcBundleLoader.shared.toTraditional(alignedSv)
+                    : alignedSv
                 stateLock.lock()
                 let lockedSv = stickyTracker.lockedLanguage
                 stateLock.unlock()
                 let displaySv = TranscriptSanitizer.filterLiveTranscript(
                     localizedSv,
-                    avgLogProb: -0.25,
+                    avgLogProb: svRes.avgLogProb,
                     noSpeechProb: svRes.isSpeechEvent ? 0.05 : 0.85,
                     speechConfidence: segConf,
                     snrDb: segSnr,
                     expectedSource: configured,
                     lockedLanguage: lockedSv
                 )
-                if displaySv.isEmpty && !svRes.isSpeechEvent {
-                    Task { @MainActor [weak self] in
-                        self?.hub.liveState.interimOriginal = ""
-                        self?.hub.liveState.interimTranslated = ""
+
+                if asrMode == .dualPreviewCohereFinal {
+                    let preferSv = DualModelReconciler.shouldPreferSenseVoiceFinal(
+                        svResult: svRes,
+                        configuredSource: configured,
+                        effectiveSource: effective
+                    )
+                    if preferSv || hub.loadedEngine == nil {
+                        if displaySv.isEmpty && !svRes.isSpeechEvent {
+                            Task { @MainActor [weak self] in
+                                self?.hub.liveState.interimOriginal = ""
+                                self?.hub.liveState.interimTranslated = ""
+                            }
+                            return
+                        }
+                        if !displaySv.isEmpty {
+                            let badge = hub.loadedEngine != nil ? "穩準雙模型 • SV 中文優先" : "SenseVoice CPU"
+                            let meta = ModelMetadataInfo(
+                                layoutName: "SenseVoice-Small INT8",
+                                encoderInputName: "x",
+                                crossKOutputName: "",
+                                crossVOutputName: "",
+                                cacheShape: [],
+                                maxSeqLen: 0,
+                                vocabSize: 25055,
+                                providerLabel: badge
+                            )
+                            let pseudoRes = TranscriptionResult(
+                                text: displaySv,
+                                audioDurationSec: svRes.audioDurationSec,
+                                inferenceTimeMs: svRes.inferenceTimeMs,
+                                rtf: svRes.rtf,
+                                chunkCount: 1,
+                                tokenCount: displaySv.count,
+                                modelInfo: meta,
+                                featureTimeMs: svRes.featureTimeMs,
+                                encoderTimeMs: 0,
+                                decoderTimeMs: 0,
+                                firstTokenLatencyMs: svRes.inferenceTimeMs,
+                                avgLogProb: svRes.avgLogProb,
+                                noSpeechProb: svRes.isSpeechEvent ? 0.05 : 0.85
+                            )
+                            emitFinalizedSubtitle(
+                                itemId: UUID().uuidString,
+                                display: displaySv,
+                                asrRes: pseudoRes,
+                                reason: "\(reason) • \(badge)",
+                                readyNs: readyNs,
+                                queueWaitMs: queueWaitMs,
+                                configured: configured,
+                                stickyEnabled: stickyEnabled,
+                                autoTranslate: autoTranslate,
+                                targetLang: targetLang,
+                                convertZhTw: convertZhTw,
+                                backend: backend,
+                                apiEndpoint: apiEndpoint,
+                                apiKey: apiKey,
+                                apiModel: apiModel,
+                                threads: threads,
+                                qwenVariant: qwenVariant,
+                                qwenUseMetal: qwenUseMetal,
+                                captureMode: captureMode,
+                                glossaryEntries: glossaryEntries,
+                                glossaryHash: glossaryHash,
+                                bypassClauseCache: false
+                            )
+                            return
+                        }
+                    } else {
+                        // Show SenseVoice preview while Cohere decodes final once (zero post-commit flicker)
+                        if !displaySv.isEmpty {
+                            Task { @MainActor [weak self] in
+                                guard let self, self.hub.liveState.isRunning else { return }
+                                self.hub.liveState.interimOriginal = displaySv
+                            }
+                        }
+                        svDraftForSteady = (displaySv, svRes.isSpeechEvent, svRes.avgLogProb, svRes.detectedLanguageCode, svRes)
                     }
-                    return
-                }
-                if !displaySv.isEmpty {
-                    let itemId = UUID().uuidString
-                    let isDualWithCohere = asrMode == .dualModel && hub.loadedEngine != nil
-                    let meta = ModelMetadataInfo(
-                        layoutName: "SenseVoice-Small INT8",
-                        encoderInputName: "x",
-                        crossKOutputName: "",
-                        crossVOutputName: "",
-                        cacheShape: [],
-                        maxSeqLen: 0,
-                        vocabSize: 25055,
-                        providerLabel: isDualWithCohere ? "Dual • SV 先行" : "SenseVoice CPU"
-                    )
-                    let pseudoRes = TranscriptionResult(
-                        text: displaySv,
-                        audioDurationSec: svRes.audioDurationSec,
-                        inferenceTimeMs: svRes.inferenceTimeMs,
-                        rtf: svRes.rtf,
-                        chunkCount: 1,
-                        tokenCount: displaySv.count,
-                        modelInfo: meta,
-                        featureTimeMs: svRes.featureTimeMs,
-                        encoderTimeMs: 0,
-                        decoderTimeMs: 0,
-                        firstTokenLatencyMs: svRes.inferenceTimeMs,
-                        avgLogProb: -0.25,
-                        noSpeechProb: svRes.isSpeechEvent ? 0.05 : 0.85
-                    )
-                    let emitReason = isDualWithCohere ? "\(reason) • SV" : reason
-                    emitFinalizedSubtitle(
-                        itemId: itemId,
-                        display: displaySv,
-                        asrRes: pseudoRes,
-                        reason: emitReason,
-                        readyNs: readyNs,
-                        queueWaitMs: queueWaitMs,
-                        configured: configured,
-                        stickyEnabled: stickyEnabled,
-                        autoTranslate: autoTranslate,
-                        targetLang: targetLang,
-                        convertZhTw: convertZhTw,
-                        backend: backend,
-                        apiEndpoint: apiEndpoint,
-                        apiKey: apiKey,
-                        apiModel: apiModel,
-                        threads: threads,
-                        qwenVariant: qwenVariant,
-                        qwenUseMetal: qwenUseMetal,
-                        captureMode: captureMode
-                    )
-                    if isDualWithCohere, let coEngine = hub.loadedEngine {
-                        scheduleDualModelRefine(
+                } else {
+                    if displaySv.isEmpty && !svRes.isSpeechEvent {
+                        Task { @MainActor [weak self] in
+                            self?.hub.liveState.interimOriginal = ""
+                            self?.hub.liveState.interimTranslated = ""
+                        }
+                        return
+                    }
+                    if !displaySv.isEmpty {
+                        let itemId = UUID().uuidString
+                        let isDualWithCohere = asrMode == .dualModel && hub.loadedEngine != nil
+                        let meta = ModelMetadataInfo(
+                            layoutName: "SenseVoice-Small INT8",
+                            encoderInputName: "x",
+                            crossKOutputName: "",
+                            crossVOutputName: "",
+                            cacheShape: [],
+                            maxSeqLen: 0,
+                            vocabSize: 25055,
+                            providerLabel: isDualWithCohere ? "Dual • SV 先行" : "SenseVoice CPU"
+                        )
+                        let pseudoRes = TranscriptionResult(
+                            text: displaySv,
+                            audioDurationSec: svRes.audioDurationSec,
+                            inferenceTimeMs: svRes.inferenceTimeMs,
+                            rtf: svRes.rtf,
+                            chunkCount: 1,
+                            tokenCount: displaySv.count,
+                            modelInfo: meta,
+                            featureTimeMs: svRes.featureTimeMs,
+                            encoderTimeMs: 0,
+                            decoderTimeMs: 0,
+                            firstTokenLatencyMs: svRes.inferenceTimeMs,
+                            avgLogProb: svRes.avgLogProb,
+                            noSpeechProb: svRes.isSpeechEvent ? 0.05 : 0.85
+                        )
+                        let emitReason = isDualWithCohere ? "\(reason) • SV" : reason
+                        emitFinalizedSubtitle(
                             itemId: itemId,
-                            engine: coEngine,
-                            samples: samples,
-                            draftText: displaySv,
-                            draftIsSpeech: svRes.isSpeechEvent,
-                            configured: configured,
-                            effective: effective,
-                            transcriptMode: transcriptMode,
-                            sanitizer: sanitizer,
-                            convertPartialTw: convertPartialTw,
-                            segConf: segConf,
-                            segSnr: segSnr,
+                            display: displaySv,
+                            asrRes: pseudoRes,
+                            reason: emitReason,
                             readyNs: readyNs,
+                            queueWaitMs: queueWaitMs,
+                            configured: configured,
+                            stickyEnabled: stickyEnabled,
                             autoTranslate: autoTranslate,
                             targetLang: targetLang,
                             convertZhTw: convertZhTw,
@@ -715,15 +835,50 @@ public final class IOSLiveController {
                             threads: threads,
                             qwenVariant: qwenVariant,
                             qwenUseMetal: qwenUseMetal,
-                            captureMode: captureMode
+                            captureMode: captureMode,
+                            glossaryEntries: glossaryEntries,
+                            glossaryHash: glossaryHash,
+                            bypassClauseCache: false
                         )
+                        if isDualWithCohere, let coEngine = hub.loadedEngine {
+                            scheduleDualModelRefine(
+                                itemId: itemId,
+                                engine: coEngine,
+                                samples: samples,
+                                draftText: displaySv,
+                                draftIsSpeech: svRes.isSpeechEvent,
+                                draftAvgLogProb: svRes.avgLogProb,
+                                draftDetectedLang: svRes.detectedLanguageCode,
+                                configured: configured,
+                                effective: effective,
+                                transcriptMode: transcriptMode,
+                                sanitizer: sanitizer,
+                                convertPartialTw: convertPartialTw,
+                                segConf: segConf,
+                                segSnr: segSnr,
+                                readyNs: readyNs,
+                                autoTranslate: autoTranslate,
+                                targetLang: targetLang,
+                                convertZhTw: convertZhTw,
+                                backend: backend,
+                                apiEndpoint: apiEndpoint,
+                                apiKey: apiKey,
+                                apiModel: apiModel,
+                                threads: threads,
+                                qwenVariant: qwenVariant,
+                                qwenUseMetal: qwenUseMetal,
+                                captureMode: captureMode,
+                                glossaryEntries: glossaryEntries,
+                                glossaryHash: glossaryHash
+                            )
+                        }
+                        return
                     }
-                    return
                 }
             }
         }
 
-        // Precision / Cohere-only path
+        // Precision / Cohere-only / Steady Dual final pass
         guard let engine = hub.loadedEngine else { return }
         var lastPartialNs: UInt64 = 0
         guard let asrRes = try? engine.transcribe(
@@ -735,9 +890,10 @@ public final class IOSLiveController {
                 let trimmedRaw = partial.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmedRaw.isEmpty && now - lastPartialNs >= 150_000_000 {
                     lastPartialNs = now
-                    let localized = (convertPartialTw && ScriptLanguageResolver.isPureChineseCandidate(trimmedRaw, sourceHint: configured))
-                        ? OpenCcBundleLoader.shared.toTraditional(trimmedRaw)
-                        : trimmedRaw
+                    let aligned = GlossaryBiasing.applyAsrAlignment(text: trimmedRaw, entries: glossaryEntries)
+                    let localized = (convertPartialTw && ScriptLanguageResolver.isPureChineseCandidate(aligned, sourceHint: configured))
+                        ? OpenCcBundleLoader.shared.toTraditional(aligned)
+                        : aligned
                     Task { @MainActor [weak self] in
                         guard let self, self.hub.liveState.isRunning else { return }
                         self.hub.liveState.interimOriginal = localized
@@ -757,7 +913,60 @@ public final class IOSLiveController {
                 }
             },
             enableRepetitionGuard: true
-        ) else { return }
+        ) else {
+            if let draft = svDraftForSteady, !draft.text.isEmpty && draft.isSpeech {
+                let meta = ModelMetadataInfo(
+                    layoutName: "SenseVoice-Small INT8",
+                    encoderInputName: "x",
+                    crossKOutputName: "",
+                    crossVOutputName: "",
+                    cacheShape: [],
+                    maxSeqLen: 0,
+                    vocabSize: 25055,
+                    providerLabel: "SenseVoice 回退"
+                )
+                let fallbackRes = TranscriptionResult(
+                    text: draft.text,
+                    audioDurationSec: draft.svRes.audioDurationSec,
+                    inferenceTimeMs: draft.svRes.inferenceTimeMs,
+                    rtf: draft.svRes.rtf,
+                    chunkCount: 1,
+                    tokenCount: draft.text.count,
+                    modelInfo: meta,
+                    featureTimeMs: draft.svRes.featureTimeMs,
+                    encoderTimeMs: 0,
+                    decoderTimeMs: 0,
+                    firstTokenLatencyMs: draft.svRes.inferenceTimeMs,
+                    avgLogProb: draft.avgLogProb,
+                    noSpeechProb: 0.05
+                )
+                emitFinalizedSubtitle(
+                    itemId: UUID().uuidString,
+                    display: draft.text,
+                    asrRes: fallbackRes,
+                    reason: "\(reason) • SV 回退",
+                    readyNs: readyNs,
+                    queueWaitMs: queueWaitMs,
+                    configured: configured,
+                    stickyEnabled: stickyEnabled,
+                    autoTranslate: autoTranslate,
+                    targetLang: targetLang,
+                    convertZhTw: convertZhTw,
+                    backend: backend,
+                    apiEndpoint: apiEndpoint,
+                    apiKey: apiKey,
+                    apiModel: apiModel,
+                    threads: threads,
+                    qwenVariant: qwenVariant,
+                    qwenUseMetal: qwenUseMetal,
+                    captureMode: captureMode,
+                    glossaryEntries: glossaryEntries,
+                    glossaryHash: glossaryHash,
+                    bypassClauseCache: false
+                )
+            }
+            return
+        }
 
         stateLock.lock()
         asrRtfEma = min(5.0, max(0.05, 0.65 * asrRtfEma + 0.35 * asrRes.rtf))
@@ -765,10 +974,11 @@ public final class IOSLiveController {
         stateLock.unlock()
 
         let rawFinal = sanitizer ? TranscriptSanitizer.clean(asrRes.text) : asrRes.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let localizedFinal = (convertPartialTw && ScriptLanguageResolver.isPureChineseCandidate(rawFinal, sourceHint: configured))
-            ? OpenCcBundleLoader.shared.toTraditional(rawFinal)
-            : rawFinal
-        let display = TranscriptSanitizer.filterLiveTranscript(
+        let alignedFinal = GlossaryBiasing.applyAsrAlignment(text: rawFinal, entries: glossaryEntries)
+        let localizedFinal = (convertPartialTw && ScriptLanguageResolver.isPureChineseCandidate(alignedFinal, sourceHint: configured))
+            ? OpenCcBundleLoader.shared.toTraditional(alignedFinal)
+            : alignedFinal
+        let coDisplay = TranscriptSanitizer.filterLiveTranscript(
             localizedFinal,
             avgLogProb: asrRes.avgLogProb,
             noSpeechProb: asrRes.noSpeechProb,
@@ -777,7 +987,31 @@ public final class IOSLiveController {
             expectedSource: configured,
             lockedLanguage: lockedLang
         )
-        if display.isEmpty {
+
+        let finalDisplay: String
+        let finalReason: String
+        let bypassClause: Bool
+        if let draft = svDraftForSteady {
+            let outcome = DualModelReconciler.reconcile(
+                draftText: draft.text,
+                draftIsSpeech: draft.isSpeech,
+                cohereText: coDisplay,
+                cohereAvgLogProb: asrRes.avgLogProb,
+                cohereNoSpeechProb: asrRes.noSpeechProb,
+                draftAvgLogProb: draft.avgLogProb,
+                draftDetectedLang: draft.detectedLang,
+                configuredSource: configured
+            )
+            finalDisplay = outcome.finalText
+            finalReason = "\(reason) • \(outcome.sourceBadge)"
+            bypassClause = (outcome.finalText == coDisplay && !coDisplay.isEmpty)
+        } else {
+            finalDisplay = coDisplay
+            finalReason = reason
+            bypassClause = false
+        }
+
+        if finalDisplay.isEmpty {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.hub.liveState.interimOriginal = ""
@@ -797,9 +1031,9 @@ public final class IOSLiveController {
 
         emitFinalizedSubtitle(
             itemId: UUID().uuidString,
-            display: display,
+            display: finalDisplay,
             asrRes: asrRes,
-            reason: reason,
+            reason: finalReason,
             readyNs: readyNs,
             queueWaitMs: queueWaitMs,
             configured: configured,
@@ -814,7 +1048,10 @@ public final class IOSLiveController {
             threads: threads,
             qwenVariant: qwenVariant,
             qwenUseMetal: qwenUseMetal,
-            captureMode: captureMode
+            captureMode: captureMode,
+            glossaryEntries: glossaryEntries,
+            glossaryHash: glossaryHash,
+            bypassClauseCache: bypassClause
         )
     }
 
@@ -837,7 +1074,10 @@ public final class IOSLiveController {
         threads: Int,
         qwenVariant: IOSQwenModelVariant,
         qwenUseMetal: Bool,
-        captureMode: InputMode
+        captureMode: InputMode,
+        glossaryEntries: [GlossaryEntry] = [],
+        glossaryHash: String = "",
+        bypassClauseCache: Bool = false
     ) {
         Task { @MainActor [weak self] in
             guard let self, self.hub.liveState.isRunning else { return }
@@ -868,6 +1108,9 @@ public final class IOSLiveController {
                         numThreads: threads,
                         qwenVariant: qwenVariant,
                         qwenUseMetal: qwenUseMetal,
+                        glossaryEntries: glossaryEntries,
+                        glossaryHash: glossaryHash,
+                        bypassClauseCache: bypassClauseCache,
                         onPartialTranslation: { [weak self] partialTx in
                             Task { @MainActor [weak self] in
                                 guard let self, self.hub.liveState.isRunning else { return }
@@ -881,7 +1124,8 @@ public final class IOSLiveController {
                                     fontSize: self.hub.prefs.pipFontSize,
                                     aspectPreset: self.hub.prefs.pipAspectPreset,
                                     previousLines: prevForPartial,
-                                    historyLineCount: self.hub.prefs.overlayHistoryLines
+                                    historyLineCount: self.hub.prefs.overlayHistoryLines,
+                                    autoTranslate: autoTranslate
                                 )
                             }
                         }
@@ -943,7 +1187,8 @@ public final class IOSLiveController {
                 fontSize: self.hub.prefs.pipFontSize,
                 aspectPreset: self.hub.prefs.pipAspectPreset,
                 previousLines: previousForFinal,
-                historyLineCount: self.hub.prefs.overlayHistoryLines
+                historyLineCount: self.hub.prefs.overlayHistoryLines,
+                autoTranslate: autoTranslate
             )
 
             let measurement = LatencyMeasurement(
@@ -979,6 +1224,68 @@ public final class IOSLiveController {
                 totalLatencyMs: totalMs
             )
             self.hub.appendHistoryAndRecordStats(item, measurement: measurement)
+
+            self.stateLock.lock()
+            self.committedLineIds.insert(itemId)
+            let pending = self.pendingRefines.removeValue(forKey: itemId)
+            self.stateLock.unlock()
+
+            if let pending = pending {
+                self.applyRefineOnMain(itemId: itemId, refine: pending, captureMode: captureMode, autoTranslate: autoTranslate)
+            }
+        }
+    }
+
+    @MainActor
+    private func applyRefineOnMain(itemId: String, refine: PendingRefine, captureMode: InputMode, autoTranslate: Bool) {
+        if refine.isRemoval {
+            hub.removeLiveLine(id: itemId)
+            hub.deleteHistoryItem(id: itemId)
+            let top = hub.liveState.recentLines.first
+            let prev = Array(hub.liveState.recentLines.dropFirst().prefix(2).map { $0.translatedText.isEmpty ? $0.originalText : $0.translatedText })
+            hub.pipManager.updateSubtitle(
+                original: top?.originalText ?? "",
+                translated: top?.translatedText ?? "",
+                status: "\(captureMode.shortLabelZh) • \(refine.badge)",
+                showOriginal: hub.prefs.pipShowOriginal,
+                fontSize: hub.prefs.pipFontSize,
+                aspectPreset: hub.prefs.pipAspectPreset,
+                previousLines: prev,
+                historyLineCount: hub.prefs.overlayHistoryLines,
+                autoTranslate: autoTranslate
+            )
+            return
+        }
+        hub.updateLiveLine(
+            id: itemId,
+            originalText: refine.finalText,
+            translatedText: refine.translatedText,
+            latencyMs: refine.latencyMs,
+            rtf: refine.rtf,
+            reason: refine.badge
+        )
+        hub.updateHistoryItem(
+            id: itemId,
+            transcriptText: refine.finalText,
+            translatedText: refine.translatedText,
+            inferenceTimeMs: refine.inferenceMs,
+            rtf: refine.rtf,
+            backendLabel: refine.backendLabel,
+            totalLatencyMs: refine.latencyMs
+        )
+        if hub.liveState.recentLines.first?.id == itemId {
+            let prevLines = Array(hub.liveState.recentLines.dropFirst().prefix(2).map { $0.translatedText.isEmpty ? $0.originalText : $0.translatedText })
+            hub.pipManager.updateSubtitle(
+                original: refine.finalText,
+                translated: refine.translatedText ?? hub.liveState.latestTranslated,
+                status: "\(captureMode.shortLabelZh) • \(refine.badge)",
+                showOriginal: hub.prefs.pipShowOriginal,
+                fontSize: hub.prefs.pipFontSize,
+                aspectPreset: hub.prefs.pipAspectPreset,
+                previousLines: prevLines,
+                historyLineCount: hub.prefs.overlayHistoryLines,
+                autoTranslate: autoTranslate
+            )
         }
     }
 
@@ -988,6 +1295,8 @@ public final class IOSLiveController {
         samples: [Float],
         draftText: String,
         draftIsSpeech: Bool,
+        draftAvgLogProb: Float,
+        draftDetectedLang: String,
         configured: CohereLanguage,
         effective: CohereLanguage,
         transcriptMode: TranscriptMode,
@@ -1006,7 +1315,9 @@ public final class IOSLiveController {
         threads: Int,
         qwenVariant: IOSQwenModelVariant,
         qwenUseMetal: Bool,
-        captureMode: InputMode
+        captureMode: InputMode,
+        glossaryEntries: [GlossaryEntry],
+        glossaryHash: String
     ) {
         refineQueue.async { [weak self] in
             guard let self else { return }
@@ -1030,9 +1341,10 @@ public final class IOSLiveController {
             ) else { return }
 
             let rawRefined = sanitizer ? TranscriptSanitizer.clean(coRes.text) : coRes.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            let localizedRefined = (convertPartialTw && ScriptLanguageResolver.isPureChineseCandidate(rawRefined, sourceHint: configured))
-                ? OpenCcBundleLoader.shared.toTraditional(rawRefined)
-                : rawRefined
+            let alignedRefined = GlossaryBiasing.applyAsrAlignment(text: rawRefined, entries: glossaryEntries)
+            let localizedRefined = (convertPartialTw && ScriptLanguageResolver.isPureChineseCandidate(alignedRefined, sourceHint: configured))
+                ? OpenCcBundleLoader.shared.toTraditional(alignedRefined)
+                : alignedRefined
             self.stateLock.lock()
             let locked = self.stickyTracker.lockedLanguage
             self.stateLock.unlock()
@@ -1050,9 +1362,38 @@ public final class IOSLiveController {
                 draftIsSpeech: draftIsSpeech,
                 cohereText: filteredRefined,
                 cohereAvgLogProb: coRes.avgLogProb,
-                cohereNoSpeechProb: coRes.noSpeechProb
+                cohereNoSpeechProb: coRes.noSpeechProb,
+                draftAvgLogProb: draftAvgLogProb,
+                draftDetectedLang: draftDetectedLang,
+                configuredSource: configured
             )
-            guard outcome.shouldUpdateDisplay, !outcome.finalText.isEmpty else { return }
+            guard outcome.shouldUpdateDisplay else { return }
+
+            if outcome.finalText.isEmpty {
+                let removal = PendingRefine(
+                    finalText: "",
+                    translatedText: nil,
+                    latencyMs: max(Int64(1), Int64((DispatchTime.now().uptimeNanoseconds - readyNs) / 1_000_000)),
+                    rtf: coRes.rtf,
+                    badge: outcome.sourceBadge,
+                    inferenceMs: coRes.inferenceTimeMs,
+                    backendLabel: outcome.sourceBadge,
+                    isRemoval: true
+                )
+                Task { @MainActor [weak self] in
+                    guard let self, self.hub.liveState.isRunning else { return }
+                    self.stateLock.lock()
+                    let isCommitted = self.committedLineIds.contains(itemId)
+                    if !isCommitted {
+                        self.pendingRefines[itemId] = removal
+                    }
+                    self.stateLock.unlock()
+                    if isCommitted {
+                        self.applyRefineOnMain(itemId: itemId, refine: removal, captureMode: captureMode, autoTranslate: autoTranslate)
+                    }
+                }
+                return
+            }
 
             Task { @MainActor [weak self] in
                 guard let self, self.hub.liveState.isRunning else { return }
@@ -1071,42 +1412,34 @@ public final class IOSLiveController {
                         isInterim: false,
                         numThreads: threads,
                         qwenVariant: qwenVariant,
-                        qwenUseMetal: qwenUseMetal
+                        qwenUseMetal: qwenUseMetal,
+                        glossaryEntries: glossaryEntries,
+                        glossaryHash: glossaryHash,
+                        bypassClauseCache: true
                     ), !txOut.translatedText.isEmpty {
                         refinedTx = txOut.translatedText
                         refinedLabel = "\(txOut.usedBackendLabel) • \(outcome.sourceBadge)"
                     }
                 }
                 let refinedMs = max(Int64(1), Int64((DispatchTime.now().uptimeNanoseconds - readyNs) / 1_000_000))
-                self.hub.updateLiveLine(
-                    id: itemId,
-                    originalText: outcome.finalText,
+                let refine = PendingRefine(
+                    finalText: outcome.finalText,
                     translatedText: refinedTx,
                     latencyMs: refinedMs,
                     rtf: coRes.rtf,
-                    reason: outcome.sourceBadge
-                )
-                self.hub.updateHistoryItem(
-                    id: itemId,
-                    transcriptText: outcome.finalText,
-                    translatedText: refinedTx,
-                    inferenceTimeMs: coRes.inferenceTimeMs,
-                    rtf: coRes.rtf,
+                    badge: outcome.sourceBadge,
+                    inferenceMs: coRes.inferenceTimeMs,
                     backendLabel: refinedLabel,
-                    totalLatencyMs: refinedMs
+                    isRemoval: false
                 )
-                if self.hub.liveState.recentLines.first?.id == itemId {
-                    let prevLines = Array(self.hub.liveState.recentLines.dropFirst().prefix(2).map { $0.translatedText.isEmpty ? $0.originalText : $0.translatedText })
-                    self.hub.pipManager.updateSubtitle(
-                        original: outcome.finalText,
-                        translated: refinedTx ?? self.hub.liveState.latestTranslated,
-                        status: "\(captureMode.shortLabelZh) • \(outcome.sourceBadge)",
-                        showOriginal: self.hub.prefs.pipShowOriginal,
-                        fontSize: self.hub.prefs.pipFontSize,
-                        aspectPreset: self.hub.prefs.pipAspectPreset,
-                        previousLines: prevLines,
-                        historyLineCount: self.hub.prefs.overlayHistoryLines
-                    )
+                self.stateLock.lock()
+                let isCommitted = self.committedLineIds.contains(itemId)
+                if !isCommitted {
+                    self.pendingRefines[itemId] = refine
+                }
+                self.stateLock.unlock()
+                if isCommitted {
+                    self.applyRefineOnMain(itemId: itemId, refine: refine, captureMode: captureMode, autoTranslate: autoTranslate)
                 }
             }
         }

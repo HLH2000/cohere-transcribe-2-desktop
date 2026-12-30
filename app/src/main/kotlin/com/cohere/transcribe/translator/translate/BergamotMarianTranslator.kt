@@ -449,7 +449,8 @@ class BergamotMarianTranslator(private val context: Context) : Closeable {
         convertTraditional: Boolean = true,
         toTraditionalFn: (String) -> String,
         onStatus: ((String) -> Unit)? = null,
-        bypassCache: Boolean = false
+        bypassCache: Boolean = false,
+        glossaryHash: String = ""
     ): TranslationOutput = withContext(Dispatchers.IO) {
         val cleanText = text.trim()
         if (cleanText.isEmpty()) {
@@ -484,7 +485,7 @@ class BergamotMarianTranslator(private val context: Context) : Closeable {
         }
 
         val forceTwFlag = targetLanguage == TargetLanguage.ZH_TW || convertTraditional
-        val cacheKey = "$srcTag|$tgtTag|${if (forceTwFlag) 1 else 0}|$cleanText"
+        val cacheKey = "$srcTag|$tgtTag|${if (forceTwFlag) 1 else 0}|$glossaryHash|$cleanText"
         if (!bypassCache) {
             synchronized(cacheLock) {
                 lruCache[cacheKey]?.let { return@withContext it }

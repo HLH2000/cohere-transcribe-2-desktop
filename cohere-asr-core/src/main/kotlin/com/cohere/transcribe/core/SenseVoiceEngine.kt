@@ -10,6 +10,8 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.nio.IntBuffer
+import kotlin.math.exp
+import kotlin.math.ln
 import kotlin.math.max
 
 /**
@@ -46,7 +48,9 @@ data class SenseVoiceResult(
     val audioDurationSec: Double,
     val featureTimeMs: Long,
     val inferenceTimeMs: Long,
-    val rtf: Double
+    val rtf: Double,
+    val avgLogProb: Float = -0.25f,
+    val avgMargin: Float = 2.0f
 )
 
 /**
@@ -150,7 +154,9 @@ class SenseVoiceEngine(
                 audioDurationSec = durationSec,
                 featureTimeMs = featMs,
                 inferenceTimeMs = 0L,
-                rtf = 0.0
+                rtf = 0.0,
+                avgLogProb = -3.0f,
+                avgMargin = 0.0f
             )
         }
 
@@ -185,6 +191,8 @@ class SenseVoiceEngine(
         var normTensor: OnnxTensor? = null
         var result: OrtSession.Result? = null
         val ids: IntArray
+        val avgLogProb: Float
+        val avgMargin: Float
         try {
             xTensor = OnnxTensor.createTensor(env, featDirectBuf, xShape)
             lenTensor = OnnxTensor.createTensor(env, lenDirectBuf, vec1Shape)
@@ -204,18 +212,51 @@ class SenseVoiceEngine(
             val vocabSize = shape[2].toInt()
             val fb = logitsTensor.floatBuffer
             ids = IntArray(totalFrames)
+            var logProbSum = 0.0
+            var marginSum = 0.0
+            var emittedCount = 0
+            var prevEmitId = -1
             for (t in 0 until totalFrames) {
                 val base = t * vocabSize
                 var bestIdx = 0
                 var bestVal = fb.get(base)
+                var secondVal = Float.NEGATIVE_INFINITY
                 for (v in 1 until vocabSize) {
                     val valAt = fb.get(base + v)
                     if (valAt > bestVal) {
+                        secondVal = bestVal
                         bestVal = valAt
                         bestIdx = v
+                    } else if (valAt > secondVal) {
+                        secondVal = valAt
                     }
                 }
                 ids[t] = bestIdx
+                if (t >= 4 && bestIdx != 0 && bestIdx != prevEmitId) {
+                    val tok = tokenAt(bestIdx)
+                    if (!(tok.startsWith("<|") && tok.endsWith("|>"))) {
+                        var sumExp = 0.0
+                        for (v in 0 until vocabSize) {
+                            sumExp += exp((fb.get(base + v) - bestVal).toDouble())
+                        }
+                        val logProb = -ln(sumExp.coerceAtLeast(1.0))
+                        logProbSum += logProb
+                        if (secondVal.isFinite()) {
+                            marginSum += (bestVal - secondVal).toDouble()
+                        }
+                        emittedCount++
+                    }
+                }
+                if (t >= 4) {
+                    prevEmitId = bestIdx
+                }
+            }
+            if (emittedCount > 0) {
+                avgLogProb = (logProbSum / emittedCount).toFloat().coerceIn(-10f, 0f)
+                avgMargin = (marginSum / emittedCount).toFloat().coerceAtLeast(0f)
+            } else {
+                avgLogProb = -1.5f
+                avgMargin = 0.0f
             }
         } finally {
             runCatching { result?.close() }
@@ -259,7 +300,9 @@ class SenseVoiceEngine(
             audioDurationSec = durationSec,
             featureTimeMs = featMs,
             inferenceTimeMs = elapsedMs,
-            rtf = rtf
+            rtf = rtf,
+            avgLogProb = avgLogProb,
+            avgMargin = avgMargin
         )
     }
 

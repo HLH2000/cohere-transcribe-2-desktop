@@ -27,15 +27,42 @@ class LocalAgreementStabilizer {
             }
         }
         previousHypothesis = clean
-        val tentative = if (clean.startsWith(stablePrefix)) {
-            clean.substring(stablePrefix.length).trimStart()
-        } else {
-            clean
+        if (clean.startsWith(stablePrefix)) {
+            val tentative = clean.substring(stablePrefix.length).trimStart()
+            return StabilizedText(
+                stablePrefix = stablePrefix,
+                tentativeSuffix = tentative,
+                displayText = clean
+            )
         }
-        val display = when {
-            stablePrefix.isEmpty() -> clean
-            clean.startsWith(stablePrefix) -> clean
-            else -> clean
+        val tentative: String
+        val display: String
+        if (stablePrefix.isNotEmpty()) {
+            val overlap = commonPrefixBoundary(stablePrefix, clean)
+            if (clean.length <= stablePrefix.length) {
+                // Transient truncation/jitter: never backtrack the committed prefix
+                tentative = ""
+                display = stablePrefix
+            } else {
+                val tailStart = if (overlap.isNotEmpty()) {
+                    minOf(clean.length, overlap.length)
+                } else {
+                    minOf(clean.length, stablePrefix.length)
+                }
+                val rawTail = clean.substring(tailStart).trimStart()
+                // Avoid duplicating characters when tailStart came from shorter overlap than stablePrefix
+                val alignedTail = if (overlap.isNotEmpty() && overlap.length < stablePrefix.length) {
+                    val remainingPrefixLen = stablePrefix.length - overlap.length
+                    if (rawTail.length <= remainingPrefixLen) "" else rawTail.substring(remainingPrefixLen).trimStart()
+                } else {
+                    rawTail
+                }
+                tentative = alignedTail
+                display = joinPrefixAndTentative(stablePrefix, tentative)
+            }
+        } else {
+            tentative = clean
+            display = clean
         }
         return StabilizedText(
             stablePrefix = stablePrefix,
@@ -47,6 +74,13 @@ class LocalAgreementStabilizer {
     fun reset() {
         previousHypothesis = ""
         stablePrefix = ""
+    }
+
+    private fun joinPrefixAndTentative(prefix: String, tentative: String): String {
+        if (prefix.isEmpty()) return tentative
+        if (tentative.isEmpty()) return prefix
+        val sep = if (isLatinWordChar(prefix.last()) && isLatinWordChar(tentative.first())) " " else ""
+        return prefix + sep + tentative
     }
 
     private fun commonPrefixBoundary(a: String, b: String): String {
@@ -72,6 +106,8 @@ class LocalAgreementStabilizer {
  * Reconciles fast SenseVoice drafts with precision Cohere Transcribe 2.0 refinements.
  */
 object DualModelReconciler {
+    private val COHERE_LATIN_LOOP_REGEX = Regex("(?i)\\b(te|text|the)\\b")
+
     data class ReconcileOutcome(
         val finalText: String,
         val shouldUpdateDisplay: Boolean,
@@ -79,12 +115,52 @@ object DualModelReconciler {
         val sourceBadge: String
     )
 
+    fun shouldPreferSenseVoiceFinal(
+        svResult: SenseVoiceResult,
+        configuredSource: CohereLanguage,
+        effectiveSource: CohereLanguage
+    ): Boolean {
+        if (!svResult.isSpeechEvent || svResult.text.isBlank() || svResult.avgLogProb <= -0.75f) {
+            return false
+        }
+        if (configuredSource == CohereLanguage.ZH || effectiveSource == CohereLanguage.ZH) {
+            return true
+        }
+        return configuredSource == CohereLanguage.AUTO &&
+            svResult.detectedLanguageCode in setOf("zh", "yue") &&
+            ScriptLanguageResolver.isPureChineseCandidate(svResult.text, CohereLanguage.AUTO)
+    }
+
+    internal fun looksLikeCohereNoiseOrLoop(draft: String, refined: String): Boolean {
+        if (draft.isEmpty() || refined.isEmpty()) return false
+        val draftCjk = draft.count { it.code in 0x4E00..0x9FFF }
+        val draftLetters = draft.count { it.isLetter() }.coerceAtLeast(1)
+        val draftLatin = draft.count { it in 'a'..'z' || it in 'A'..'Z' }
+        val isPredominantlyCjk = (draftCjk.toFloat() / draftLetters.toFloat()) >= 0.60f && draftLatin <= 2
+        if (isPredominantlyCjk && COHERE_LATIN_LOOP_REGEX.containsMatchIn(refined)) {
+            val refinedLatin = refined.count { it in 'a'..'z' || it in 'A'..'Z' }
+            if (refinedLatin >= 4 || COHERE_LATIN_LOOP_REGEX.findAll(refined).count() >= 2) {
+                return true
+            }
+        }
+        if (refined.length > maxOf(24, (draft.length * 2.4).toInt())) {
+            return true
+        }
+        if (draft.length >= 6 && refined.length < draft.length * 0.35) {
+            return true
+        }
+        return false
+    }
+
     fun reconcile(
         draftText: String,
         draftIsSpeech: Boolean,
         cohereText: String,
         cohereAvgLogProb: Float,
-        cohereNoSpeechProb: Float
+        cohereNoSpeechProb: Float,
+        draftAvgLogProb: Float = -0.35f,
+        draftDetectedLang: String = "auto",
+        configuredSource: CohereLanguage = CohereLanguage.AUTO
     ): ReconcileOutcome {
         val draft = draftText.trim()
         val refined = cohereText.trim()
@@ -105,6 +181,24 @@ object DualModelReconciler {
                 shouldRetranslate = false,
                 sourceBadge = "Dual-Guard"
             )
+        }
+
+        // Language-aware ZH protection: avoid replacing strong SenseVoice Chinese with Cohere BGM/loop artifacts
+        val isZhDraft = (draftDetectedLang == "zh" || draftDetectedLang == "yue" || configuredSource == CohereLanguage.ZH) &&
+            ScriptLanguageResolver.isPureChineseCandidate(draft, configuredSource)
+        if (isZhDraft && draft.isNotEmpty() && draftIsSpeech) {
+            val cohereBad = refined.isEmpty() ||
+                looksLikeCohereNoiseOrLoop(draft, refined) ||
+                (draftAvgLogProb > -0.55f && cohereAvgLogProb < -0.60f) ||
+                (draftAvgLogProb > -0.65f && cohereAvgLogProb < -0.75f)
+            if (cohereBad) {
+                return ReconcileOutcome(
+                    finalText = draft,
+                    shouldUpdateDisplay = false,
+                    shouldRetranslate = false,
+                    sourceBadge = "SenseVoice 中文優先"
+                )
+            }
         }
 
         // Cohere produced a usable high-precision refinement

@@ -226,6 +226,7 @@ fun MainScreen(
                         onApplyBenchmarkRecommendation = viewModel::applyBenchmarkRecommendation,
                         onBenchAudioPresetSelected = viewModel::setBenchAudioPreset,
                         onAsrExecutionModeSelected = viewModel::setAsrExecutionMode,
+                        onUserGlossaryTextChanged = viewModel::setUserGlossaryText,
                         onDownloadSenseVoice = viewModel::downloadSenseVoice,
                         onCancelSenseVoiceDownload = viewModel::cancelSenseVoiceDownload,
                         onLoadSenseVoice = viewModel::loadSenseVoice,

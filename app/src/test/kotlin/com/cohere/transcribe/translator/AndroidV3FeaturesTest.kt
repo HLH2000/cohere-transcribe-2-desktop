@@ -89,4 +89,32 @@ class AndroidV3FeaturesTest {
         assertTrue(emitted.none { it is com.cohere.transcribe.core.SegmenterEvent.InterimSnapshot })
         assertTrue(emitted.any { it is com.cohere.transcribe.core.SegmenterEvent.FinalSegment })
     }
+
+    @Test
+    fun v35DefaultAsrModeGlossaryAndQwenPromptHint() {
+        assertEquals(
+            com.cohere.transcribe.core.AsrExecutionMode.DUAL_PREVIEW_COHERE_FINAL,
+            com.cohere.transcribe.core.AsrExecutionMode.fromId("unknown")
+        )
+        val entries = com.cohere.transcribe.core.GlossaryBiasing.parse("クライエント => クライアント -> 客戶端")
+        assertEquals(1, entries.size)
+        val aligned = com.cohere.transcribe.core.GlossaryBiasing.applyAsrAlignment("クライエントに接続", entries)
+        assertEquals("クライアントに接続", aligned)
+        val enforced = com.cohere.transcribe.core.GlossaryBiasing.applyPostTranslationGlossary(
+            sourceText = aligned,
+            translatedText = "連線至 クライアント",
+            entries = entries
+        )
+        assertEquals("連線至 客戶端", enforced)
+
+        val matched = com.cohere.transcribe.core.GlossaryBiasing.matchTranslationTerms(aligned, entries)
+        val hint = com.cohere.transcribe.core.GlossaryBiasing.buildLlmTerminologyHint(matched)
+        val prompt = com.cohere.transcribe.translator.translate.QwenPromptHelper.buildNonThinkingTranslationPrompt(
+            text = aligned,
+            sourceHint = com.cohere.transcribe.core.CohereLanguage.JA,
+            targetLanguage = com.cohere.transcribe.translator.translate.TargetLanguage.ZH_TW,
+            glossaryHint = hint
+        )
+        assertTrue(prompt.contains("クライアント -> 客戶端"))
+    }
 }

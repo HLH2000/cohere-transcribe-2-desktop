@@ -103,8 +103,12 @@ class V34CoreTest {
             "[$callCount:$piece]"
         }
 
+        // Comma-separated single sentence must stay intact (never break SOV<->SVO reordering)
+        val commaOnly = IncrementalClauseTranslator.splitIntoClauses("Hello everyone today, welcome to the live stream,")
+        assertEquals(1, commaOnly.size)
+
         val r1 = translator.translateIncremental(
-            text = "Hello everyone today, welcome to the live stream,",
+            text = "Hello everyone today! Welcome to the live stream?",
             srcCode = "en",
             tgtCode = "zh-TW",
             backendTag = "ct2",
@@ -116,7 +120,7 @@ class V34CoreTest {
         assertEquals(2, callCount)
 
         val r2 = translator.translateIncremental(
-            text = "Hello everyone today, welcome to the live stream, let us begin now.",
+            text = "Hello everyone today! Welcome to the live stream? Let us begin now!",
             srcCode = "en",
             tgtCode = "zh-TW",
             backendTag = "ct2",
@@ -130,7 +134,7 @@ class V34CoreTest {
 
         val beforeBypass = callCount
         translator.translateIncremental(
-            text = "Hello everyone, welcome to the stream, let us begin now.",
+            text = "Hello everyone. Welcome to the stream. Let us begin now.",
             srcCode = "en",
             tgtCode = "zh-TW",
             backendTag = "ct2",
@@ -139,7 +143,7 @@ class V34CoreTest {
             translateRaw = rawFn
         )
         translator.translateIncremental(
-            text = "Hello everyone, welcome to the stream, let us begin now.",
+            text = "Hello everyone. Welcome to the stream. Let us begin now.",
             srcCode = "en",
             tgtCode = "zh-TW",
             backendTag = "ct2",

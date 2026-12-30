@@ -23,6 +23,7 @@ struct SettingsModelsView: View {
     @State private var showBenchmark = false
     @State private var showManualVad = false
     @State private var showFilters = false
+    @State private var showGlossary = false
 
     private var lang: IOSResolvedLanguage { prefs.resolvedUiLanguage }
     private var strings: IOSAppStrings { prefs.strings }
@@ -175,6 +176,15 @@ struct SettingsModelsView: View {
     private var step2TranslationSections: some View {
         Section(iosPickText(lang, zhTW: "步驟 2：即時翻譯引擎（獨立設定）", en: "Step 2: Live Translation Engine", ja: "ステップ 2：翻訳エンジン", ko: "단계 2: 번역 엔진", zhCN: "步骤 2：实时翻译引擎")) {
             Toggle(strings.autoTranslate, isOn: $prefs.autoTranslate)
+                .onChange(of: prefs.autoTranslate) { _, newVal in
+                    hub.pipManager.applyAppearance(
+                        showOriginal: prefs.pipShowOriginal,
+                        fontSize: prefs.pipFontSize,
+                        aspectPreset: prefs.pipAspectPreset,
+                        historyLineCount: prefs.overlayHistoryLines,
+                        autoTranslate: newVal
+                    )
+                }
             Toggle(strings.convertTraditional, isOn: $prefs.convertChineseToTraditional)
 
             Picker(strings.translationEngine, selection: $prefs.translatorBackend) {
@@ -211,6 +221,69 @@ struct SettingsModelsView: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                 SecureField("API Key (optional for Ollama)", text: $prefs.apiKey)
+            }
+        }
+
+        Section {
+            let entryCount = GlossaryBiasing.parse(prefs.userGlossaryText).count
+            DisclosureGroup(
+                iosPickText(
+                    lang,
+                    zhTW: "熱詞／專名詞表（Glossary • \(entryCount) 條）",
+                    en: "Glossary / Hotwords (\(entryCount) entries)",
+                    ja: "用語集・ホットワード（\(entryCount) 件）",
+                    ko: "용어집 / 핫워드 (\(entryCount)개)",
+                    zhCN: "热词/专名词表（Glossary • \(entryCount) 条）"
+                ),
+                isExpanded: $showGlossary
+            ) {
+                Text(iosPickText(
+                    lang,
+                    zhTW: "每行一筆，支援：`誤聽1|誤聽2 => 正確詞 -> 譯文` 或 `原文 -> 譯文`。ASR 後處理自動對齊，Qwen / API 注入術語提示，NMT 與 OpenCC 後保留指定譯法。",
+                    en: "One rule per line: `misheard => canonical -> translation` or `source -> target`. Aligns ASR output and injects terminology hints into LLM / post-processing.",
+                    ja: "1行1件：`誤認識 => 正しい語 -> 訳語` または `原文 -> 訳語`。ASR 後処理と LLM 用語ヒントに反映します。",
+                    ko: "한 줄에 하나: `오인식 => 정식 용어 -> 번역어` 또는 `원문 -> 번역어`. ASR 정렬 및 LLM 용어 힌트에 적용됩니다.",
+                    zhCN: "每行一条，支持：`误听1|误听2 => 正确词 -> 译文` 或 `原文 -> 译文`。自动对齐 ASR 并注入术语提示。"
+                ))
+                .font(.caption2)
+                .foregroundColor(.secondary)
+
+                TextEditor(text: $prefs.userGlossaryText)
+                    .frame(minHeight: 100)
+                    .font(.caption.monospaced())
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        Button("VTuber/動畫") {
+                            prefs.userGlossaryText = prefs.userGlossaryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                ? GlossaryBiasing.presetVtuberAnime
+                                : "\(prefs.userGlossaryText)\n\(GlossaryBiasing.presetVtuberAnime)"
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        Button("遊戲術語") {
+                            prefs.userGlossaryText = prefs.userGlossaryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                ? GlossaryBiasing.presetGaming
+                                : "\(prefs.userGlossaryText)\n\(GlossaryBiasing.presetGaming)"
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        Button("技術名詞") {
+                            prefs.userGlossaryText = prefs.userGlossaryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                ? GlossaryBiasing.presetTechTerms
+                                : "\(prefs.userGlossaryText)\n\(GlossaryBiasing.presetTechTerms)"
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        Button("清空", role: .destructive) {
+                            prefs.userGlossaryText = ""
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
             }
         }
 
@@ -262,16 +335,16 @@ struct SettingsModelsView: View {
                 .foregroundColor(.secondary)
         }
         .onChange(of: prefs.overlayHistoryLines) { _, newLines in
-            hub.pipManager.applyAppearance(showOriginal: prefs.pipShowOriginal, fontSize: prefs.pipFontSize, aspectPreset: prefs.pipAspectPreset, historyLineCount: newLines)
+            hub.pipManager.applyAppearance(showOriginal: prefs.pipShowOriginal, fontSize: prefs.pipFontSize, aspectPreset: prefs.pipAspectPreset, historyLineCount: newLines, autoTranslate: prefs.autoTranslate)
         }
         .onChange(of: prefs.pipAspectPreset) { _, newPreset in
-            hub.pipManager.applyAppearance(showOriginal: prefs.pipShowOriginal, fontSize: prefs.pipFontSize, aspectPreset: newPreset, historyLineCount: prefs.overlayHistoryLines)
+            hub.pipManager.applyAppearance(showOriginal: prefs.pipShowOriginal, fontSize: prefs.pipFontSize, aspectPreset: newPreset, historyLineCount: prefs.overlayHistoryLines, autoTranslate: prefs.autoTranslate)
         }
         .onChange(of: prefs.pipShowOriginal) { _, newVal in
-            hub.pipManager.applyAppearance(showOriginal: newVal, fontSize: prefs.pipFontSize, aspectPreset: prefs.pipAspectPreset, historyLineCount: prefs.overlayHistoryLines)
+            hub.pipManager.applyAppearance(showOriginal: newVal, fontSize: prefs.pipFontSize, aspectPreset: prefs.pipAspectPreset, historyLineCount: prefs.overlayHistoryLines, autoTranslate: prefs.autoTranslate)
         }
         .onChange(of: prefs.pipFontSize) { _, newSize in
-            hub.pipManager.applyAppearance(showOriginal: prefs.pipShowOriginal, fontSize: newSize, aspectPreset: prefs.pipAspectPreset, historyLineCount: prefs.overlayHistoryLines)
+            hub.pipManager.applyAppearance(showOriginal: prefs.pipShowOriginal, fontSize: newSize, aspectPreset: prefs.pipAspectPreset, historyLineCount: prefs.overlayHistoryLines, autoTranslate: prefs.autoTranslate)
         }
 
         Section(iosPickText(lang, zhTW: "自適應自動 VAD（免手動調整）", en: "Adaptive Auto-VAD", ja: "適応型自動 VAD", ko: "적응형 자동 VAD", zhCN: "自适应自动 VAD")) {
@@ -445,21 +518,21 @@ private struct IOSSenseVoiceSection: View {
     private var lang: IOSResolvedLanguage { prefs.resolvedUiLanguage }
 
     var body: some View {
-        Section(iosPickText(lang, zhTW: "辨識架構模式（v3.4 雙模型）", en: "ASR Execution Mode (v3.4 Dual-Model)", ja: "認識モード（v3.4 デュアル）", ko: "인식 모드 (v3.4 듀얼)", zhCN: "识别架构模式（v3.4 双模型）")) {
-            Picker("Mode", selection: $prefs.asrExecutionMode) {
+        Section(iosPickText(lang, zhTW: "辨識架構模式（v3.5 穩準雙模型）", en: "ASR Execution Mode (v3.5 Steady Dual)", ja: "認識モード（v3.5 安定デュアル）", ko: "인식 모드 (v3.5 안정 듀얼)", zhCN: "识别架构模式（v3.5 稳准双模型）")) {
+            Picker(iosPickText(lang, zhTW: "辨識模式", en: "ASR Mode", ja: "認識モード", ko: "인식 모드", zhCN: "识别模式"), selection: $prefs.asrExecutionMode) {
                 ForEach(IOSAsrExecutionMode.allCases) { mode in
                     Text(mode.shortLabel(in: lang)).tag(mode)
                 }
             }
-            .pickerStyle(.segmented)
+            .pickerStyle(.menu)
 
             Text(iosPickText(
                 lang,
-                zhTW: "雙模型由 SenseVoice-Small (~228 MB) 快速出句並以 LocalAgreement-2 穩定草稿，背景再由 Cohere 2.0 原地精修不重複跳格。",
-                en: "Dual-Model emits fast drafts with SenseVoice-Small (~228 MB) + LocalAgreement-2, then refines in-place with Cohere 2.0.",
-                ja: "デュアルは SenseVoice-Small (~228 MB) で高速出力し、Cohere 2.0 が裏で同じ行を精密修正します。",
-                ko: "듀얼 모드는 SenseVoice-Small (~228 MB)로 빠르게 출력하고 Cohere 2.0이 백그라운드에서 보정합니다.",
-                zhCN: "双模型由 SenseVoice-Small (~228 MB) 快速出句并用 LocalAgreement-2 稳定草稿，后台再由 Cohere 2.0 原地精修。"
+                zhTW: "推薦「穩準雙模型」：實測 11 段多語音檔綜合錯誤率 3.20%（中文優先 SenseVoice、日英交由 Cohere 精準定稿，零跳格重寫）。另提供「極速雙模型 / 極速 SV / 僅 Cohere」。",
+                en: "Recommended: Steady Dual (3.20% empirical 11-clip error) — SenseVoice leads ZH while Cohere commits JA/EN once with zero post-commit flicker. Also supports Fast Dual, Fast SV, and Cohere Only.",
+                ja: "推奨「安定デュアル」（11音声実測エラー率 3.20%）：中国語は SenseVoice、日英は Cohere で1回確定（書き換えチラつきなし）。",
+                ko: "권장 '안정 듀얼' (11개 음성 실측 오류율 3.20%): 중국어는 SenseVoice 우선, 일/영은 Cohere로 단일 확정하여 깜빡임을 없앱니다.",
+                zhCN: "推荐“稳准双模型”：实测 11 段多语音综合错误率 3.20%（中文优先 SenseVoice、日英交由 Cohere 精准定稿，零跳格重写）。"
             ))
             .font(.caption2)
             .foregroundColor(.secondary)

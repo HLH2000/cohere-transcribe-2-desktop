@@ -1,6 +1,7 @@
 import Foundation
 
 public enum IOSAsrExecutionMode: String, CaseIterable, Identifiable, Codable, Sendable {
+    case dualPreviewCohereFinal = "dual_preview_cohere_final"
     case dualModel = "dual_model"
     case fastStreaming = "fast_streaming"
     case cohereOnly = "cohere_only"
@@ -8,13 +9,15 @@ public enum IOSAsrExecutionMode: String, CaseIterable, Identifiable, Codable, Se
     public var id: String { rawValue }
 
     public static func fromId(_ id: String) -> IOSAsrExecutionMode {
-        allCases.first(where: { $0.rawValue == id }) ?? .dualModel
+        allCases.first(where: { $0.rawValue == id }) ?? .dualPreviewCohereFinal
     }
 
     public func shortLabel(in lang: IOSResolvedLanguage) -> String {
         switch self {
+        case .dualPreviewCohereFinal:
+            return iosPickText(lang, zhTW: "穩準雙模型", en: "Steady Dual", ja: "安定デュアル", ko: "안정 듀얼", zhCN: "稳准双模型")
         case .dualModel:
-            return iosPickText(lang, zhTW: "雙模型", en: "Dual-Model", ja: "デュアル", ko: "듀얼 모델", zhCN: "双模型")
+            return iosPickText(lang, zhTW: "極速雙模型", en: "Fast Dual", ja: "高速デュアル", ko: "고속 듀얼", zhCN: "极速双模型")
         case .fastStreaming:
             return iosPickText(lang, zhTW: "極速 SV", en: "Fast SV", ja: "高速 SV", ko: "고속 SV", zhCN: "极速 SV")
         case .cohereOnly:
@@ -48,19 +51,58 @@ public final class LocalAgreementStabilizer {
             }
         }
         previousHypothesis = clean
-        let tentative: String
         if clean.hasPrefix(stablePrefix) {
             let idx = clean.index(clean.startIndex, offsetBy: stablePrefix.count)
-            tentative = String(clean[idx...]).trimmingCharacters(in: .whitespaces)
+            let tentative = String(clean[idx...]).trimmingCharacters(in: .whitespaces)
+            return StabilizerSnapshot(stablePrefix: stablePrefix, tentativeSuffix: tentative, displayText: clean)
+        }
+        let tentative: String
+        let display: String
+        if !stablePrefix.isEmpty {
+            let overlap = Self.commonPrefixBoundary(stablePrefix, clean)
+            if clean.count <= stablePrefix.count {
+                // Transient truncation/jitter: never backtrack the committed prefix
+                tentative = ""
+                display = stablePrefix
+            } else {
+                let tailStart = overlap.isEmpty ? min(clean.count, stablePrefix.count) : min(clean.count, overlap.count)
+                let tailIdx = clean.index(clean.startIndex, offsetBy: tailStart)
+                let rawTail = String(clean[tailIdx...]).trimmingCharacters(in: .whitespaces)
+                if !overlap.isEmpty && overlap.count < stablePrefix.count {
+                    let remainingPrefixLen = stablePrefix.count - overlap.count
+                    if rawTail.count <= remainingPrefixLen {
+                        tentative = ""
+                    } else {
+                        let remIdx = rawTail.index(rawTail.startIndex, offsetBy: remainingPrefixLen)
+                        tentative = String(rawTail[remIdx...]).trimmingCharacters(in: .whitespaces)
+                    }
+                } else {
+                    tentative = rawTail
+                }
+                display = Self.joinPrefixAndTentative(stablePrefix, tentative)
+            }
         } else {
             tentative = clean
+            display = clean
         }
-        return StabilizerSnapshot(stablePrefix: stablePrefix, tentativeSuffix: tentative, displayText: clean)
+        return StabilizerSnapshot(stablePrefix: stablePrefix, tentativeSuffix: tentative, displayText: display)
     }
 
     public func reset() {
         previousHypothesis = ""
         stablePrefix = ""
+    }
+
+    private static func joinPrefixAndTentative(_ prefix: String, _ tentative: String) -> String {
+        if prefix.isEmpty { return tentative }
+        if tentative.isEmpty { return prefix }
+        let sep: String
+        if let pLast = prefix.last, let tFirst = tentative.first, isLatinWordChar(pLast) && isLatinWordChar(tFirst) {
+            sep = " "
+        } else {
+            sep = ""
+        }
+        return prefix + sep + tentative
     }
 
     private static func commonPrefixBoundary(_ a: String, _ b: String) -> String {
@@ -107,12 +149,74 @@ public struct DualModelReconcileOutcome: Equatable, Sendable {
 
 /// Reconciles fast SenseVoice drafts with precision Cohere Transcribe 2.0 refinements.
 public enum DualModelReconciler {
+    private static let cohereLatinLoopRegex = try! NSRegularExpression(pattern: "\\b(te|text|the)\\b", options: [.caseInsensitive])
+
+    public static func shouldPreferSenseVoiceFinal(
+        svResult: SenseVoiceResult,
+        configuredSource: CohereLanguage,
+        effectiveSource: CohereLanguage
+    ) -> Bool {
+        if !svResult.isSpeechEvent || svResult.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || svResult.avgLogProb <= -0.75 {
+            return false
+        }
+        if configuredSource == .zh || effectiveSource == .zh {
+            return true
+        }
+        return configuredSource == .auto
+            && (svResult.detectedLanguageCode == "zh" || svResult.detectedLanguageCode == "yue")
+            && ScriptLanguageResolver.isPureChineseCandidate(svResult.text, sourceHint: .auto)
+    }
+
+    public static func looksLikeCohereNoiseOrLoop(draft: String, refined: String) -> Bool {
+        if draft.isEmpty || refined.isEmpty { return false }
+        var draftCjk = 0
+        var draftLetters = 0
+        var draftLatin = 0
+        for ch in draft {
+            if let s = ch.unicodeScalars.first, s.value >= 0x4E00 && s.value <= 0x9FFF {
+                draftCjk += 1
+            }
+            if ch.isLetter { draftLetters += 1 }
+            if isAsciiLatin(ch) { draftLatin += 1 }
+        }
+        let isPredominantlyCjk = (Float(draftCjk) / Float(max(1, draftLetters))) >= 0.60 && draftLatin <= 2
+        if isPredominantlyCjk {
+            let range = NSRange(refined.startIndex..., in: refined)
+            let matches = cohereLatinLoopRegex.numberOfMatches(in: refined, options: [], range: range)
+            if matches > 0 {
+                var refinedLatin = 0
+                for ch in refined where isAsciiLatin(ch) {
+                    refinedLatin += 1
+                }
+                if refinedLatin >= 4 || matches >= 2 {
+                    return true
+                }
+            }
+        }
+        if refined.count > max(24, Int(Double(draft.count) * 2.4)) {
+            return true
+        }
+        if draft.count >= 6 && Double(refined.count) < Double(draft.count) * 0.35 {
+            return true
+        }
+        return false
+    }
+
+    private static func isAsciiLatin(_ ch: Character) -> Bool {
+        guard let s = ch.unicodeScalars.first, ch.unicodeScalars.count == 1 else { return false }
+        let v = s.value
+        return (v >= 0x61 && v <= 0x7A) || (v >= 0x41 && v <= 0x5A)
+    }
+
     public static func reconcile(
         draftText: String,
         draftIsSpeech: Bool,
         cohereText: String,
         cohereAvgLogProb: Float,
-        cohereNoSpeechProb: Float
+        cohereNoSpeechProb: Float,
+        draftAvgLogProb: Float = -0.35,
+        draftDetectedLang: String = "auto",
+        configuredSource: CohereLanguage = .auto
     ) -> DualModelReconcileOutcome {
         let draft = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
         let refined = cohereText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -133,6 +237,25 @@ public enum DualModelReconciler {
                 sourceBadge: "Dual-Guard"
             )
         }
+
+        // Language-aware ZH protection: avoid replacing strong SenseVoice Chinese with Cohere BGM/loop artifacts
+        let isZhDraft = (draftDetectedLang == "zh" || draftDetectedLang == "yue" || configuredSource == .zh)
+            && ScriptLanguageResolver.isPureChineseCandidate(draft, sourceHint: configuredSource)
+        if isZhDraft && !draft.isEmpty && draftIsSpeech {
+            let cohereBad = refined.isEmpty
+                || looksLikeCohereNoiseOrLoop(draft: draft, refined: refined)
+                || (draftAvgLogProb > -0.55 && cohereAvgLogProb < -0.60)
+                || (draftAvgLogProb > -0.65 && cohereAvgLogProb < -0.75)
+            if cohereBad {
+                return DualModelReconcileOutcome(
+                    finalText: draft,
+                    shouldUpdateDisplay: false,
+                    shouldRetranslate: false,
+                    sourceBadge: "SenseVoice 中文優先"
+                )
+            }
+        }
+
         if !refined.isEmpty && cohereAvgLogProb > -2.5 {
             let changedSubstantively = normalizeForDiff(draft) != normalizeForDiff(refined)
             let changedText = draft != refined
@@ -178,7 +301,7 @@ public final class IncrementalClauseTranslator {
     private var cacheOrder: [String] = []
 
     private static let clauseDelimiters: Set<Character> = [
-        "。", "！", "？", "!", "?", "；", ";", "，", ","
+        "。", "！", "？", "!", "?", "；", ";"
     ]
 
     public init(maxEntries: Int = 96) {
@@ -198,8 +321,8 @@ public final class IncrementalClauseTranslator {
         return cacheMap.count
     }
 
-    public func makeClauseKey(src: String, tgt: String, backend: String, text: String) -> String {
-        "\(src.lowercased())|\(tgt.lowercased())|\(backend)|\(text)"
+    public func makeClauseKey(src: String, tgt: String, backend: String, text: String, glossaryHash: String = "") -> String {
+        "\(src.lowercased())|\(tgt.lowercased())|\(backend)|\(glossaryHash)|\(text)"
     }
 
     public func getClause(_ key: String) -> String? {
@@ -245,8 +368,7 @@ public final class IncrementalClauseTranslator {
             current.append(ch)
             let isDelim = clauseDelimiters.contains(ch)
             let nextIsSpaceOrEnd = (i + 1 >= chars.count) || chars[i + 1].isWhitespace || isCjkChar(ch)
-            let isNumericComma = ch == "," && i > 0 && i + 1 < chars.count && chars[i - 1].isNumber && chars[i + 1].isNumber
-            if isDelim && !isNumericComma && nextIsSpaceOrEnd {
+            if isDelim && nextIsSpaceOrEnd {
                 let piece = current.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !piece.isEmpty { raw.append(piece) }
                 current = ""

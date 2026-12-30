@@ -663,7 +663,9 @@ class DesktopEmbeddedGgufTranslator(
         convertChineseToTraditional: Boolean = true,
         isInterim: Boolean = false,
         overrideBaseUrl: String? = null,
-        bypassCache: Boolean = false
+        bypassCache: Boolean = false,
+        glossaryEntries: List<com.cohere.transcribe.core.GlossaryEntry> = emptyList(),
+        glossaryHash: String = ""
     ): TranslationOutput = withContext(Dispatchers.IO) {
         val clean = text.trim()
         if (clean.isEmpty()) {
@@ -688,7 +690,12 @@ class DesktopEmbeddedGgufTranslator(
         }
 
         val family = variant.resolvedFamily(customGgufPath)
-        val cacheKey = "${variant.id}|${customGgufPath}|${targetLanguage.code}|${if (isInterim) "i" else "f"}|$clean"
+        val effectiveGlossaryHash = if (glossaryHash.isNotEmpty()) {
+            glossaryHash
+        } else {
+            com.cohere.transcribe.core.GlossaryBiasing.glossaryHash(glossaryEntries)
+        }
+        val cacheKey = "${variant.id}|${customGgufPath}|${targetLanguage.code}|${if (isInterim) "i" else "f"}|$effectiveGlossaryHash|$clean"
         if (!bypassCache) {
             synchronized(cacheLock) {
                 lruCache[cacheKey]?.let {
@@ -710,10 +717,11 @@ class DesktopEmbeddedGgufTranslator(
 
         val maxPredict = if (isInterim) 80 else 256
         val normalized = ScriptLanguageResolver.normalizeForTranslation(clean)
+        val matchedTerms = com.cohere.transcribe.core.GlossaryBiasing.matchTranslationTerms(normalized, glossaryEntries)
 
         val rawTranslated = when (family) {
             GgufModelFamily.HY_MT3 -> {
-                val prompt = buildHyMt3UserPrompt(normalized, targetLanguage)
+                val prompt = buildHyMt3UserPrompt(normalized, targetLanguage, matchedTerms)
                 val payload = JSONObject()
                     .put("model", variant.id)
                     .put(
@@ -747,7 +755,8 @@ class DesktopEmbeddedGgufTranslator(
                     text = normalized,
                     sourceBaseCode = detection.baseCode,
                     isTraditionalSource = detection.isTraditionalChinese,
-                    targetLanguage = targetLanguage
+                    targetLanguage = targetLanguage,
+                    matchedTerms = matchedTerms
                 )
                 val payload = JSONObject()
                     .put("prompt", prompt)
@@ -842,17 +851,19 @@ class DesktopEmbeddedGgufTranslator(
             "https://github.com/ggml-org/llama.cpp/releases/download/b13729/llama-b13729-bin-macos-arm64.tar.gz"
 
         /**
-         * Official Hy-MT3 default translation prompt (never localized to UI language).
+         * Official Hy-MT3 default & Terminology Intervention prompt (never localized to UI language).
          */
-        fun buildHyMt3UserPrompt(text: String, targetLanguage: TargetLanguage): String {
-            return when (targetLanguage) {
-                TargetLanguage.ZH_TW ->
-                    "将以下文本翻译为繁体中文，注意只需要输出翻译后的结果，不要额外解释：\n\n$text"
-                TargetLanguage.ZH_CN ->
-                    "将以下文本翻译为中文，注意只需要输出翻译后的结果，不要额外解释：\n\n$text"
-                else ->
-                    "Translate the following text into ${englishLanguageName(targetLanguage.code)}. Note that you should only output the translated result without any additional explanation:\n\n$text"
-            }
+        fun buildHyMt3UserPrompt(
+            text: String,
+            targetLanguage: TargetLanguage,
+            matchedTerms: List<Pair<String, String>> = emptyList()
+        ): String {
+            return com.cohere.transcribe.core.GlossaryBiasing.buildHyMt3TerminologyPrompt(
+                text = text,
+                targetLangCode = targetLanguage.code,
+                englishTargetName = englishLanguageName(targetLanguage.code),
+                matchedTerms = matchedTerms
+            )
         }
 
         /**
@@ -862,7 +873,8 @@ class DesktopEmbeddedGgufTranslator(
             text: String,
             sourceBaseCode: String,
             isTraditionalSource: Boolean,
-            targetLanguage: TargetLanguage
+            targetLanguage: TargetLanguage,
+            matchedTerms: List<Pair<String, String>> = emptyList()
         ): String {
             val srcCode = when (sourceBaseCode.lowercase(Locale.ROOT).substringBefore('-')) {
                 "zh", "cmn" -> if (isTraditionalSource) "zh-Hant" else "zh-Hans"
@@ -889,6 +901,7 @@ class DesktopEmbeddedGgufTranslator(
             val srcName = englishLanguageName(srcCode)
             val tgtName = englishLanguageName(tgtCode)
             val clean = text.trim()
+            val glossaryHint = com.cohere.transcribe.core.GlossaryBiasing.buildLlmTerminologyHint(matchedTerms)
             return buildString {
                 append("<start_of_turn>user\n")
                 append("You are a professional ").append(srcName).append(" (").append(srcCode)
@@ -896,6 +909,9 @@ class DesktopEmbeddedGgufTranslator(
                 append("Your goal is to accurately convey the meaning and nuances of the original ").append(srcName)
                 append(" text while adhering to ").append(tgtName).append(" grammar, vocabulary, and cultural sensitivities.\n")
                 append("Produce only the ").append(tgtName).append(" translation, without any additional explanations or commentary. ")
+                if (glossaryHint.isNotEmpty()) {
+                    append(glossaryHint).append(' ')
+                }
                 append("Please translate the following ").append(srcName).append(" text into ").append(tgtName).append(":\n\n\n")
                 append(clean)
                 append("<end_of_turn>\n<start_of_turn>model\n")

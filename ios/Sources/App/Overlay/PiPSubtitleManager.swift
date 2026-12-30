@@ -22,7 +22,8 @@ public enum PiPSubtitleRenderer {
         emptyPlaceholder: String = "等待語音輸入中...",
         previousLines: [String] = [],
         historyLineCount: Int = 1,
-        slideOffset: CGFloat = 0
+        slideOffset: CGFloat = 0,
+        autoTranslate: Bool = true
     ) -> CVPixelBuffer? {
         let width = aspectPreset.pixelWidth
         let height = aspectPreset.pixelHeight
@@ -79,7 +80,8 @@ public enum PiPSubtitleRenderer {
         let contentW = CGFloat(width) - padX * 2
         let origTrimmed = original.trimmingCharacters(in: .whitespacesAndNewlines)
         let transTrimmed = translated.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasOrigLine = showOriginal && !origTrimmed.isEmpty
+        let effectiveShowOriginal = showOriginal && autoTranslate
+        let hasOrigLine = effectiveShowOriginal && !origTrimmed.isEmpty && origTrimmed != transTrimmed
 
         let visibleHistoryCount = max(0, min(2, historyLineCount))
         let historyTexts = Array(
@@ -120,47 +122,107 @@ public enum PiPSubtitleRenderer {
         ctx.saveGState()
         ctx.clip(to: CGRect(x: 0, y: accentH + 2, width: CGFloat(width), height: CGFloat(height) - accentH - 4))
 
-        let topPad: CGFloat = aspectPreset == .ultraSlim ? 6 : 20
+        let topPad: CGFloat
+        if aspectPreset == .ultraSlim {
+            topPad = 6
+        } else if orderedHistory.isEmpty && !hasOrigLine {
+            topPad = 16
+        } else {
+            topPad = 20
+        }
         let bottomPad: CGFloat = 6
         let usableH = CGFloat(height) - topPad - bottomPad
-        var cursorY = topPad + slideOffset
 
-        if !orderedHistory.isEmpty {
-            let perHistH: CGFloat
-            let maxHistFont: CGFloat
-            if aspectPreset == .ultraSlim {
-                perHistH = orderedHistory.count == 2 ? 17 : 21
-                maxHistFont = orderedHistory.count == 2 ? 13 : 16
-            } else if aspectPreset == .slimWide {
-                perHistH = orderedHistory.count == 2 ? 20 : 25
-                maxHistFont = orderedHistory.count == 2 ? 15 : 19
-            } else {
-                perHistH = orderedHistory.count == 2 ? 24 : 30
-                maxHistFont = orderedHistory.count == 2 ? 18 : 22
+        let mainText = (autoTranslate && !transTrimmed.isEmpty)
+            ? transTrimmed
+            : (!origTrimmed.isEmpty ? origTrimmed : emptyPlaceholder)
+        let mainColor: UIColor = ((autoTranslate && !transTrimmed.isEmpty) || !origTrimmed.isEmpty)
+            ? .white
+            : UIColor(red: 148/255, green: 163/255, blue: 184/255, alpha: 0.85)
+
+        if orderedHistory.isEmpty {
+            // Compact vertically centered stack to eliminate dead space when history/original are off
+            let origFontSize: CGFloat = min(aspectPreset == .ultraSlim ? 20 : 26, max(13, fontSize * 0.92))
+            let origFont = UIFont.systemFont(ofSize: origFontSize, weight: .regular)
+            let origLineH: CGFloat = hasOrigLine ? ceil(origFont.lineHeight) : 0
+            let gap: CGFloat = hasOrigLine ? 4 : 0
+
+            let mainFontCap: CGFloat
+            switch aspectPreset {
+            case .ultraSlim: mainFontCap = hasOrigLine ? 34 : 42
+            case .slimWide: mainFontCap = hasOrigLine ? 40 : 48
+            case .standard: mainFontCap = hasOrigLine ? 42 : 50
             }
+            let maxMainH = max(24, usableH - origLineH - gap)
+            let mainFontSize = min(mainFontCap, min(maxMainH - 4, max(18, fontSize * (hasOrigLine ? 1.38 : 1.62))))
+            let mainFont = UIFont.systemFont(ofSize: mainFontSize, weight: .semibold)
+            let mainLineH = min(maxMainH, ceil(mainFont.lineHeight))
 
-            for (idx, line) in orderedHistory.enumerated() {
-                let isOlder = orderedHistory.count == 2 && idx == 0
-                let alpha: CGFloat = isOlder ? 0.50 : 0.72
-                let histFont = min(maxHistFont, max(12, fontSize * (isOlder ? 0.68 : 0.78)))
-                let histAttrs: [NSAttributedString.Key: Any] = [
-                    .font: UIFont.systemFont(ofSize: histFont, weight: .regular),
-                    .foregroundColor: UIColor(red: 203/255, green: 213/255, blue: 225/255, alpha: alpha),
-                    .paragraphStyle: historyPara
+            let stackH = origLineH + gap + mainLineH
+            var cursorY = topPad + max(0, (usableH - stackH) * 0.5) + slideOffset
+
+            if hasOrigLine {
+                let origAttrs: [NSAttributedString.Key: Any] = [
+                    .font: origFont,
+                    .foregroundColor: UIColor(red: 203/255, green: 213/255, blue: 225/255, alpha: 0.90),
+                    .paragraphStyle: para
                 ]
-                (line as NSString).draw(
-                    in: CGRect(x: padX, y: cursorY, width: contentW, height: perHistH),
-                    withAttributes: histAttrs
+                (origTrimmed as NSString).draw(
+                    in: CGRect(x: padX, y: cursorY, width: contentW, height: origLineH + 2),
+                    withAttributes: origAttrs
                 )
-                cursorY += perHistH + 2
+                cursorY += origLineH + gap
             }
+
+            let transAttrs: [NSAttributedString.Key: Any] = [
+                .font: mainFont,
+                .foregroundColor: mainColor,
+                .paragraphStyle: para
+            ]
+            (mainText as NSString).draw(
+                in: CGRect(x: padX, y: cursorY, width: contentW, height: max(mainLineH, maxMainH)),
+                withAttributes: transAttrs
+            )
+
+            ctx.restoreGState()
+            return pb
+        }
+
+        var cursorY = topPad + slideOffset
+        let perHistH: CGFloat
+        let maxHistFont: CGFloat
+        if aspectPreset == .ultraSlim {
+            perHistH = orderedHistory.count == 2 ? 17 : 21
+            maxHistFont = orderedHistory.count == 2 ? 13 : 16
+        } else if aspectPreset == .slimWide {
+            perHistH = orderedHistory.count == 2 ? 20 : 25
+            maxHistFont = orderedHistory.count == 2 ? 15 : 19
+        } else {
+            perHistH = orderedHistory.count == 2 ? 24 : 30
+            maxHistFont = orderedHistory.count == 2 ? 18 : 22
+        }
+
+        for (idx, line) in orderedHistory.enumerated() {
+            let isOlder = orderedHistory.count == 2 && idx == 0
+            let alpha: CGFloat = isOlder ? 0.50 : 0.72
+            let histFont = min(maxHistFont, max(12, fontSize * (isOlder ? 0.68 : 0.78)))
+            let histAttrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: histFont, weight: .regular),
+                .foregroundColor: UIColor(red: 203/255, green: 213/255, blue: 225/255, alpha: alpha),
+                .paragraphStyle: historyPara
+            ]
+            (line as NSString).draw(
+                in: CGRect(x: padX, y: cursorY, width: contentW, height: perHistH),
+                withAttributes: histAttrs
+            )
+            cursorY += perHistH + 2
         }
 
         let remainingH = max(32, usableH - (cursorY - (topPad + slideOffset)))
 
         if hasOrigLine {
             let origH = min(remainingH * 0.36, aspectPreset == .ultraSlim ? 24 : 32)
-            let origFontSize = min(origH - 4, max(13, fontSize * (orderedHistory.isEmpty ? 0.94 : 0.78)))
+            let origFontSize = min(origH - 4, max(13, fontSize * 0.78))
             let origAttrs: [NSAttributedString.Key: Any] = [
                 .font: UIFont.systemFont(ofSize: origFontSize, weight: .regular),
                 .foregroundColor: UIColor(red: 203/255, green: 213/255, blue: 225/255, alpha: 0.90),
@@ -176,16 +238,11 @@ public enum PiPSubtitleRenderer {
         let mainH = max(28, CGFloat(height) - bottomPad - (cursorY - slideOffset))
         let mainFontCap: CGFloat
         switch aspectPreset {
-        case .ultraSlim: mainFontCap = orderedHistory.isEmpty ? 40 : 28
-        case .slimWide: mainFontCap = orderedHistory.isEmpty ? 46 : 34
-        case .standard: mainFontCap = orderedHistory.isEmpty ? 44 : 36
+        case .ultraSlim: mainFontCap = 28
+        case .slimWide: mainFontCap = 34
+        case .standard: mainFontCap = 36
         }
-        let mainFontSize = min(mainFontCap, min(mainH - 6, max(18, fontSize * (orderedHistory.isEmpty ? 1.55 : 1.25))))
-        let mainText = !transTrimmed.isEmpty ? transTrimmed : (!origTrimmed.isEmpty ? origTrimmed : emptyPlaceholder)
-        let mainColor: UIColor = (!transTrimmed.isEmpty || !origTrimmed.isEmpty)
-            ? .white
-            : UIColor(red: 148/255, green: 163/255, blue: 184/255, alpha: 0.85)
-
+        let mainFontSize = min(mainFontCap, min(mainH - 6, max(18, fontSize * 1.25)))
         let transAttrs: [NSAttributedString.Key: Any] = [
             .font: UIFont.systemFont(ofSize: mainFontSize, weight: .semibold),
             .foregroundColor: mainColor,
@@ -246,6 +303,7 @@ public final class PiPSubtitleManager: NSObject, ObservableObject {
     private var historyLineCount: Int = 1
     private var emptyPlaceholder: String = "等待語音輸入中..."
     private var showOriginal: Bool = true
+    private var autoTranslate: Bool = true
     private var fontSize: CGFloat = 20
     private var aspectPreset: PiPSubtitleAspectPreset = .slimWide
 
@@ -286,7 +344,8 @@ public final class PiPSubtitleManager: NSObject, ObservableObject {
         showOriginal: Bool,
         fontSize: Float,
         aspectPreset: PiPSubtitleAspectPreset,
-        historyLineCount: Int? = nil
+        historyLineCount: Int? = nil,
+        autoTranslate: Bool? = nil
     ) {
         let aspectChanged = (self.aspectPreset != aspectPreset)
         self.showOriginal = showOriginal
@@ -294,6 +353,9 @@ public final class PiPSubtitleManager: NSObject, ObservableObject {
         self.aspectPreset = aspectPreset
         if let hc = historyLineCount {
             self.historyLineCount = max(0, min(2, hc))
+        }
+        if let at = autoTranslate {
+            self.autoTranslate = at
         }
         if aspectChanged {
             displayLayer.flush()
@@ -310,7 +372,8 @@ public final class PiPSubtitleManager: NSObject, ObservableObject {
         fontSize: Float,
         aspectPreset: PiPSubtitleAspectPreset = .slimWide,
         previousLines: [String] = [],
-        historyLineCount: Int = 1
+        historyLineCount: Int = 1,
+        autoTranslate: Bool? = nil
     ) {
         let aspectChanged = (self.aspectPreset != aspectPreset)
         let advanced = !previousLines.isEmpty && previousLines != self.lastPreviousLines
@@ -322,6 +385,9 @@ public final class PiPSubtitleManager: NSObject, ObservableObject {
         self.aspectPreset = aspectPreset
         self.lastPreviousLines = previousLines
         self.historyLineCount = max(0, min(2, historyLineCount))
+        if let at = autoTranslate {
+            self.autoTranslate = at
+        }
         if aspectChanged {
             displayLayer.flush()
             pipController?.invalidatePlaybackState()
@@ -391,7 +457,8 @@ public final class PiPSubtitleManager: NSObject, ObservableObject {
             emptyPlaceholder: emptyPlaceholder,
             previousLines: lastPreviousLines,
             historyLineCount: historyLineCount,
-            slideOffset: slideOffset
+            slideOffset: slideOffset,
+            autoTranslate: autoTranslate
         ) else { return }
 
         let now = CMClockGetTime(CMClockGetHostTimeClock())

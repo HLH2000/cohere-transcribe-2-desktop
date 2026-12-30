@@ -118,6 +118,28 @@ class DesktopV2TranslationAndMemoryTest {
                 assertTrue(hyReq.has("max_tokens"))
                 assertFalse(hyOut.translatedText.contains("<think>"))
                 assertFalse(hyOut.translatedText.contains("hy_place"))
+
+                // 1b. Hy-MT3 official Terminology Intervention prompt + cache separation
+                val glossary = com.cohere.transcribe.core.GlossaryBiasing.parse("クライアント -> 客戶端")
+                val hyTermPrompt = DesktopEmbeddedGgufTranslator.buildHyMt3UserPrompt(
+                    "クライアントの接続",
+                    TargetLanguage.ZH_TW,
+                    com.cohere.transcribe.core.GlossaryBiasing.matchTranslationTerms("クライアントの接続", glossary)
+                )
+                assertTrue(hyTermPrompt.startsWith("参考下面的翻译：\nクライアント 翻译成 客戶端\n将以下文本翻译为繁体中文"))
+                translator.translate(
+                    text = "クライアントの接続",
+                    sourceLanguage = CohereLanguage.JA,
+                    targetLanguage = TargetLanguage.ZH_TW,
+                    variant = EmbeddedGgufModelVariant.HY_MT3_1_8B_Q4_K_M,
+                    useGpu = true,
+                    numThreads = 4,
+                    overrideBaseUrl = baseUrl,
+                    glossaryEntries = glossary
+                )
+                val termReqBody = JSONObject(lastBody.get())
+                val termMsgContent = termReqBody.getJSONArray("messages").getJSONObject(0).getString("content")
+                assertTrue("Expected official Hy-MT3 terminology prompt, got: $termMsgContent", termMsgContent.contains("参考下面的翻译：\nクライアント 翻译成 客戶端"))
                 assertTrue("Expected Taiwan Traditional Chinese terms, got: ${hyOut.translatedText}", hyOut.translatedText.contains("軟體") && hyOut.translatedText.contains("影片"))
 
                 // 2. TranslateGemma uses /completion with raw Gemma 3 prompt & cache_prompt=true

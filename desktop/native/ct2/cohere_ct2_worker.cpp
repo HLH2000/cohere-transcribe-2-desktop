@@ -516,7 +516,7 @@ int main(int argc, char* argv[]) {
                 ctranslate2::TranslationOptions opts;
                 opts.beam_size = static_cast<size_t>(beamSize);
                 opts.max_decoding_length = static_cast<size_t>(maxDecodingLength);
-                opts.repetition_penalty = (beamSize == 1) ? 1.12f : 1.15f;
+                opts.repetition_penalty = 1.0f;
                 opts.no_repeat_ngram_size = 3;
                 opts.disable_unk = true;
 

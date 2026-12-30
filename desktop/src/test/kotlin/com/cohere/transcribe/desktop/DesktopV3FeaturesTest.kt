@@ -305,10 +305,20 @@ class DesktopV3FeaturesTest {
         val h2LargerFont = com.cohere.transcribe.desktop.ui.computeFixedOverlayHeightDp(
             clampedHistory = 2, showOriginal = true, fontSizeSp = 26f, hasWarningBanner = false
         )
+        val h0NoAuto = com.cohere.transcribe.desktop.ui.computeFixedOverlayHeightDp(
+            clampedHistory = 0, showOriginal = true, fontSizeSp = 20f, hasWarningBanner = false, autoTranslate = false
+        )
+        assertEquals("Disabling autoTranslate must collapse original slot space", h0, h0NoAuto, 0.001f)
+        val h2OrigNoAuto = com.cohere.transcribe.desktop.ui.computeFixedOverlayHeightDp(
+            clampedHistory = 2, showOriginal = true, fontSizeSp = 20f, hasWarningBanner = false, autoTranslate = false
+        )
+        assertEquals("Disabling autoTranslate must collapse prev1+current original slots", h2, h2OrigNoAuto, 0.001f)
         assertTrue("Expected monotonic height across history 0->1->2 ($h0, $h1, $h2)", h0 < h1 && h1 < h2)
         assertTrue("Expected showOriginal to increase height", h2 < h2Orig)
         assertTrue("Expected warning banner to increase height", h2Orig < h2OrigWarn)
         assertTrue("Expected larger font size to increase height", h2Orig < h2LargerFont)
+        // Ensure bogus 3-line single-slot inflation is gone (h0 <= 96dp at 20sp)
+        assertTrue("Expected compact 1-line ceiling without 3f inflation, got $h0", h0 <= 96f)
 
         // Strict determinism (zero drift across calls)
         assertEquals(

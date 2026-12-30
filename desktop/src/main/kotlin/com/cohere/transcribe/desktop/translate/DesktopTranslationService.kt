@@ -219,11 +219,11 @@ class DesktopGoogleDirectTranslator {
         .build()
 
     private val cacheLock = Any()
-    private val lruCache = object : LinkedHashMap<Triple<String, String, String>, TranslationOutput>(
+    private val lruCache = object : LinkedHashMap<String, TranslationOutput>(
         MAX_CACHE_ENTRIES, 0.75f, true
     ) {
         override fun removeEldestEntry(
-            eldest: MutableMap.MutableEntry<Triple<String, String, String>, TranslationOutput>?
+            eldest: MutableMap.MutableEntry<String, TranslationOutput>?
         ): Boolean = size > MAX_CACHE_ENTRIES
     }
 
@@ -236,7 +236,8 @@ class DesktopGoogleDirectTranslator {
         sourceCodeHint: String,
         targetLanguage: TargetLanguage,
         isInterim: Boolean = false,
-        bypassCache: Boolean = false
+        bypassCache: Boolean = false,
+        glossaryHash: String = ""
     ): TranslationOutput = withContext(Dispatchers.IO) {
         val cleanText = text.trim()
         if (cleanText.isEmpty()) {
@@ -244,7 +245,7 @@ class DesktopGoogleDirectTranslator {
         }
 
         val initialSl = normalizeSlParam(sourceCodeHint)
-        val cacheKey = Triple(cleanText, initialSl, targetLanguage.code)
+        val cacheKey = "$initialSl|${targetLanguage.code}|$glossaryHash|$cleanText"
         if (!bypassCache) {
             synchronized(cacheLock) {
                 lruCache[cacheKey]?.let { return@withContext it }
@@ -303,7 +304,7 @@ class DesktopGoogleDirectTranslator {
             synchronized(cacheLock) {
                 lruCache[cacheKey] = output
                 if (usedSl != initialSl) {
-                    lruCache[Triple(cleanText, usedSl, targetLanguage.code)] = output
+                    lruCache["$usedSl|${targetLanguage.code}|$glossaryHash|$cleanText"] = output
                 }
             }
         }
@@ -399,7 +400,9 @@ class DesktopCustomApiTranslator {
         endpointUrl: String,
         apiKey: String,
         modelName: String,
-        labelPrefix: String = "API"
+        labelPrefix: String = "API",
+        glossaryEntries: List<com.cohere.transcribe.core.GlossaryEntry> = emptyList(),
+        glossaryHash: String = ""
     ): TranslationOutput = withContext(Dispatchers.IO) {
         val url = endpointUrl.trim()
         require(url.startsWith("http://") || url.startsWith("https://")) {
@@ -407,19 +410,32 @@ class DesktopCustomApiTranslator {
         }
         val effectiveModel = modelName.trim().ifBlank { "gpt-4o-mini" }
         val cleanInput = text.trim()
-        val cacheKey = "$url|$effectiveModel|${targetLanguage.code}|$cleanInput"
+        val effectiveHash = if (glossaryHash.isNotEmpty()) {
+            glossaryHash
+        } else {
+            com.cohere.transcribe.core.GlossaryBiasing.glossaryHash(glossaryEntries)
+        }
+        val cacheKey = "$url|$effectiveModel|${targetLanguage.code}|$effectiveHash|$cleanInput"
         synchronized(cacheLock) {
             lruCache[cacheKey]?.let { return@withContext it }
+        }
+
+        val matchedTerms = com.cohere.transcribe.core.GlossaryBiasing.matchTranslationTerms(cleanInput, glossaryEntries)
+        val termHint = com.cohere.transcribe.core.GlossaryBiasing.buildLlmTerminologyHint(matchedTerms)
+        val sysPrompt = buildString {
+            append("You are a real-time subtitle translator. Translate the user's text faithfully and naturally into ")
+            append(targetLanguage.displayNameZh).append(" (").append(targetLanguage.code).append("). ")
+            if (termHint.isNotEmpty()) {
+                append(termHint).append(' ')
+            }
+            append("Output ONLY the translated text without explanations, notes, or quotes.")
         }
 
         val messages = JSONArray().apply {
             put(
                 JSONObject()
                     .put("role", "system")
-                    .put(
-                        "content",
-                        "You are a real-time subtitle translator. Translate the user's text faithfully and naturally into ${targetLanguage.displayNameZh} (${targetLanguage.code}). Output ONLY the translated text without explanations, notes, or quotes."
-                    )
+                    .put("content", sysPrompt)
             )
             put(JSONObject().put("role", "user").put("content", cleanInput))
         }
@@ -625,13 +641,20 @@ class DesktopTranslationRouter(
         val lowLatencyMode: Boolean = false,
         val bypassOnlineCooldown: Boolean = false,
         val numThreads: Int = DesktopPlatform.cpuCores.coerceIn(4, 8),
-        val bypassCache: Boolean = false
+        val bypassCache: Boolean = false,
+        val glossaryEntries: List<com.cohere.transcribe.core.GlossaryEntry> = emptyList(),
+        val glossaryHash: String = ""
     )
 
     suspend fun translate(req: RouteRequest): TranslationOutput {
         val cleanText = req.text.trim()
         if (cleanText.isEmpty()) {
             return TranslationOutput("", req.sourceLanguage.code, "", 0f)
+        }
+        val effectiveGlossaryHash = if (req.glossaryHash.isNotEmpty()) {
+            req.glossaryHash
+        } else {
+            com.cohere.transcribe.core.GlossaryBiasing.glossaryHash(req.glossaryEntries)
         }
 
         val targetBase = req.targetLanguage.code.lowercase().substringBefore('-')
@@ -680,9 +703,11 @@ class DesktopTranslationRouter(
                     customGgufPath = req.customGgufPath,
                     convertChineseToTraditional = req.convertChineseToTraditional,
                     isInterim = req.isInterim,
-                    bypassCache = req.bypassCache
+                    bypassCache = req.bypassCache,
+                    glossaryEntries = req.glossaryEntries,
+                    glossaryHash = effectiveGlossaryHash
                 )
-                postProcessZhTw(out, req)
+                postProcessZhTw(out, req, cleanText)
             }
             DesktopTranslatorBackend.CTRANSLATE2 -> {
                 val out = ctranslate2.translate(
@@ -695,9 +720,10 @@ class DesktopTranslationRouter(
                     isInterim = req.isInterim,
                     lowLatencyMode = req.lowLatencyMode,
                     numThreads = req.numThreads,
-                    bypassCache = req.bypassCache
+                    bypassCache = req.bypassCache,
+                    glossaryHash = effectiveGlossaryHash
                 )
-                postProcessZhTw(out, req)
+                postProcessZhTw(out, req, cleanText)
             }
             DesktopTranslatorBackend.MARIAN_MT -> {
                 try {
@@ -708,9 +734,10 @@ class DesktopTranslationRouter(
                         convertChineseToTraditional = req.convertChineseToTraditional,
                         isInterim = req.isInterim,
                         numThreads = req.numThreads,
-                        bypassCache = req.bypassCache
+                        bypassCache = req.bypassCache,
+                        glossaryHash = effectiveGlossaryHash
                     )
-                    postProcessZhTw(out, req)
+                    postProcessZhTw(out, req, cleanText)
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (marianErr: Throwable) {
@@ -722,11 +749,13 @@ class DesktopTranslationRouter(
                             targetLanguage = req.targetLanguage,
                             convertChineseToTraditional = req.convertChineseToTraditional,
                             isInterim = req.isInterim,
-                            bypassCache = req.bypassCache
+                            bypassCache = req.bypassCache,
+                            glossaryHash = effectiveGlossaryHash
                         )
                         return postProcessZhTw(
                             fallback.copy(usedBackendLabel = "${fallback.usedBackendLabel}（MarianMT 備援）"),
-                            req
+                            req,
+                            cleanText
                         )
                     }
                     throw marianErr
@@ -739,13 +768,14 @@ class DesktopTranslationRouter(
                     targetLanguage = req.targetLanguage,
                     convertChineseToTraditional = req.convertChineseToTraditional,
                     isInterim = req.isInterim,
-                    bypassCache = req.bypassCache
+                    bypassCache = req.bypassCache,
+                    glossaryHash = effectiveGlossaryHash
                 )
-                postProcessZhTw(out, req)
+                postProcessZhTw(out, req, cleanText)
             }
             DesktopTranslatorBackend.LOCAL_LLM -> {
-                val out = translateViaLocalLlm(cleanText, req)
-                postProcessZhTw(out, req)
+                val out = translateViaLocalLlm(cleanText, req, effectiveGlossaryHash)
+                postProcessZhTw(out, req, cleanText)
             }
             DesktopTranslatorBackend.CUSTOM_API -> {
                 val out = customApi.translate(
@@ -754,15 +784,17 @@ class DesktopTranslationRouter(
                     targetLanguage = req.targetLanguage,
                     endpointUrl = req.apiEndpoint,
                     apiKey = req.apiKey,
-                    modelName = req.apiModel
+                    modelName = req.apiModel,
+                    glossaryEntries = req.glossaryEntries,
+                    glossaryHash = effectiveGlossaryHash
                 )
-                postProcessZhTw(out, req)
+                postProcessZhTw(out, req, cleanText)
             }
             DesktopTranslatorBackend.APPLE_OFFLINE -> {
                 val srcForApple = if (slHint == "auto") "en" else slHint
                 try {
                     val out = appleOffline.translate(cleanText, srcForApple, req.targetLanguage)
-                    postProcessZhTw(out, req)
+                    postProcessZhTw(out, req, cleanText)
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (_: Throwable) {
@@ -774,11 +806,13 @@ class DesktopTranslationRouter(
                                 targetLanguage = req.targetLanguage,
                                 convertChineseToTraditional = req.convertChineseToTraditional,
                                 isInterim = req.isInterim,
-                                numThreads = req.numThreads
+                                numThreads = req.numThreads,
+                                glossaryHash = effectiveGlossaryHash
                             )
                             return postProcessZhTw(
                                 mOut.copy(usedBackendLabel = "${mOut.usedBackendLabel}（Apple 離線備援）"),
-                                req
+                                req,
+                                cleanText
                             )
                         }
                     }
@@ -788,21 +822,23 @@ class DesktopTranslationRouter(
                             sourceLanguage = req.sourceLanguage,
                             targetLanguage = req.targetLanguage,
                             convertChineseToTraditional = req.convertChineseToTraditional,
-                            isInterim = req.isInterim
+                            isInterim = req.isInterim,
+                            glossaryHash = effectiveGlossaryHash
                         )
                         return postProcessZhTw(
                             localOut.copy(usedBackendLabel = "${localOut.usedBackendLabel}（Apple 離線備援）"),
-                            req
+                            req,
+                            cleanText
                         )
                     }
-                    val fallback = googleDirect.translate(cleanText, slHint, req.targetLanguage, req.isInterim)
-                    postProcessZhTw(fallback.copy(usedBackendLabel = "${fallback.usedBackendLabel}（Apple 離線備援回退）"), req)
+                    val fallback = googleDirect.translate(cleanText, slHint, req.targetLanguage, req.isInterim, glossaryHash = effectiveGlossaryHash)
+                    postProcessZhTw(fallback.copy(usedBackendLabel = "${fallback.usedBackendLabel}（Apple 離線備援回退）"), req, cleanText)
                 }
             }
             DesktopTranslatorBackend.GOOGLE_DIRECT -> {
                 try {
-                    val out = googleDirect.translate(cleanText, slHint, req.targetLanguage, req.isInterim)
-                    postProcessZhTw(out, req)
+                    val out = googleDirect.translate(cleanText, slHint, req.targetLanguage, req.isInterim, req.bypassCache, effectiveGlossaryHash)
+                    postProcessZhTw(out, req, cleanText)
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (googleErr: Throwable) {
@@ -817,11 +853,13 @@ class DesktopTranslationRouter(
                                 customModelDir = req.customCt2ModelDir,
                                 convertChineseToTraditional = req.convertChineseToTraditional,
                                 isInterim = req.isInterim,
-                                numThreads = req.numThreads
+                                numThreads = req.numThreads,
+                                glossaryHash = effectiveGlossaryHash
                             )
                             return postProcessZhTw(
                                 ctOut.copy(usedBackendLabel = "${ctOut.usedBackendLabel}（離線備援）"),
-                                req
+                                req,
+                                cleanText
                             )
                         }
                     }
@@ -836,11 +874,14 @@ class DesktopTranslationRouter(
                                 numThreads = req.numThreads,
                                 customGgufPath = req.customGgufPath,
                                 convertChineseToTraditional = req.convertChineseToTraditional,
-                                isInterim = false
+                                isInterim = false,
+                                glossaryEntries = req.glossaryEntries,
+                                glossaryHash = effectiveGlossaryHash
                             )
                             return postProcessZhTw(
                                 gOut.copy(usedBackendLabel = "${gOut.usedBackendLabel}（離線備援）"),
-                                req
+                                req,
+                                cleanText
                             )
                         }
                     }
@@ -852,11 +893,13 @@ class DesktopTranslationRouter(
                                 targetLanguage = req.targetLanguage,
                                 convertChineseToTraditional = req.convertChineseToTraditional,
                                 isInterim = req.isInterim,
-                                numThreads = req.numThreads
+                                numThreads = req.numThreads,
+                                glossaryHash = effectiveGlossaryHash
                             )
                             return postProcessZhTw(
                                 mOut.copy(usedBackendLabel = "${mOut.usedBackendLabel}（離線備援）"),
-                                req
+                                req,
+                                cleanText
                             )
                         }
                     }
@@ -867,20 +910,23 @@ class DesktopTranslationRouter(
                                 sourceLanguage = req.sourceLanguage,
                                 targetLanguage = req.targetLanguage,
                                 convertChineseToTraditional = req.convertChineseToTraditional,
-                                isInterim = req.isInterim
+                                isInterim = req.isInterim,
+                                glossaryHash = effectiveGlossaryHash
                             )
                             return postProcessZhTw(
                                 localOut.copy(usedBackendLabel = "${localOut.usedBackendLabel}（離線備援）"),
-                                req
+                                req,
+                                cleanText
                             )
                         }
                     }
                     if (!req.isInterim && req.localLlmModel.isNotBlank()) {
                         runCatching {
-                            val llmOut = translateViaLocalLlm(cleanText, req)
+                            val llmOut = translateViaLocalLlm(cleanText, req, effectiveGlossaryHash)
                             return postProcessZhTw(
                                 llmOut.copy(usedBackendLabel = "${llmOut.usedBackendLabel}（本機備援）"),
-                                req
+                                req,
+                                cleanText
                             )
                         }
                     }
@@ -890,7 +936,11 @@ class DesktopTranslationRouter(
         }
     }
 
-    private suspend fun translateViaLocalLlm(cleanText: String, req: RouteRequest): TranslationOutput {
+    private suspend fun translateViaLocalLlm(
+        cleanText: String,
+        req: RouteRequest,
+        effectiveGlossaryHash: String
+    ): TranslationOutput {
         val explicitEndpoint = req.localLlmEndpoint.trim()
         val explicitModel = req.localLlmModel.trim()
 
@@ -908,7 +958,9 @@ class DesktopTranslationRouter(
                     endpointUrl = explicitEndpoint,
                     apiKey = "",
                     modelName = explicitModel,
-                    labelPrefix = labelPrefix
+                    labelPrefix = labelPrefix,
+                    glossaryEntries = req.glossaryEntries,
+                    glossaryHash = effectiveGlossaryHash
                 )
             } catch (ce: CancellationException) {
                 throw ce
@@ -926,7 +978,9 @@ class DesktopTranslationRouter(
                     endpointUrl = cachedAutoLlmEndpoint,
                     apiKey = "",
                     modelName = cachedAutoLlmModel,
-                    labelPrefix = cachedAutoLlmProvider
+                    labelPrefix = cachedAutoLlmProvider,
+                    glossaryEntries = req.glossaryEntries,
+                    glossaryHash = effectiveGlossaryHash
                 )
             } catch (ce: CancellationException) {
                 throw ce
@@ -948,7 +1002,9 @@ class DesktopTranslationRouter(
                 endpointUrl = cachedAutoLlmEndpoint,
                 apiKey = "",
                 modelName = cachedAutoLlmModel,
-                labelPrefix = cachedAutoLlmProvider
+                labelPrefix = cachedAutoLlmProvider,
+                glossaryEntries = req.glossaryEntries,
+                glossaryHash = effectiveGlossaryHash
             )
         }
 
@@ -960,7 +1016,8 @@ class DesktopTranslationRouter(
                     targetLanguage = req.targetLanguage,
                     convertChineseToTraditional = req.convertChineseToTraditional,
                     isInterim = req.isInterim,
-                    numThreads = req.numThreads
+                    numThreads = req.numThreads,
+                    glossaryHash = effectiveGlossaryHash
                 )
                 return mOut.copy(usedBackendLabel = "${mOut.usedBackendLabel}（LLM 未啟動自動備援）")
             }
@@ -972,7 +1029,8 @@ class DesktopTranslationRouter(
                 sourceLanguage = req.sourceLanguage,
                 targetLanguage = req.targetLanguage,
                 convertChineseToTraditional = req.convertChineseToTraditional,
-                isInterim = req.isInterim
+                isInterim = req.isInterim,
+                glossaryHash = effectiveGlossaryHash
             )
             return localOut.copy(usedBackendLabel = "${localOut.usedBackendLabel}（LLM 未啟動自動備援）")
         }
@@ -982,11 +1040,31 @@ class DesktopTranslationRouter(
         )
     }
 
-    private fun postProcessZhTw(out: TranslationOutput, req: RouteRequest): TranslationOutput {
-        return if (req.targetLanguage == TargetLanguage.ZH_TW) {
-            out.copy(translatedText = OpenCcResourceLoader.toTraditional(out.translatedText))
+    private fun postProcessZhTw(out: TranslationOutput, req: RouteRequest, sourceText: String): TranslationOutput {
+        val aligned = if (req.glossaryEntries.isNotEmpty()) {
+            com.cohere.transcribe.core.GlossaryBiasing.applyPostTranslationGlossary(
+                sourceText = sourceText,
+                translatedText = out.translatedText,
+                entries = req.glossaryEntries
+            )
         } else {
-            out
+            out.translatedText
+        }
+        return if (req.targetLanguage == TargetLanguage.ZH_TW) {
+            val converted = OpenCcResourceLoader.toTraditional(aligned)
+            val preserved = if (req.glossaryEntries.isNotEmpty()) {
+                com.cohere.transcribe.core.GlossaryBiasing.preserveTargetTermsAfterOpenCc(
+                    sourceText = sourceText,
+                    convertedText = converted,
+                    entries = req.glossaryEntries,
+                    toTraditionalFn = OpenCcResourceLoader::toTraditional
+                )
+            } else {
+                converted
+            }
+            out.copy(translatedText = preserved)
+        } else {
+            if (aligned != out.translatedText) out.copy(translatedText = aligned) else out
         }
     }
 

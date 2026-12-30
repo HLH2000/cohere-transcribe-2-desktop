@@ -779,14 +779,16 @@ final class CohereIOSTests: XCTestCase {
         XCTAssertEqual(ghost.finalText, "")
         XCTAssertTrue(ghost.shouldUpdateDisplay)
 
-        // 3. IncrementalClauseTranslator splits 3+ word clauses and caches completed prefix
-        let clauses = IncrementalClauseTranslator.splitIntoClauses("Hello everyone today, welcome to the live stream,")
+        // 3. IncrementalClauseTranslator splits only strong sentence delimiters and preserves single comma-separated sentences
+        let commaOnly = IncrementalClauseTranslator.splitIntoClauses("Hello everyone today, welcome to the live stream,")
+        XCTAssertEqual(commaOnly.count, 1)
+        let clauses = IncrementalClauseTranslator.splitIntoClauses("Hello everyone today! Welcome to the live stream?")
         XCTAssertEqual(clauses.count, 2)
         let ct = IncrementalClauseTranslator()
         let k1 = ct.makeClauseKey(src: "en", tgt: "zh-TW", backend: "marian_mt", text: clauses[0])
-        ct.putClause(k1, value: "各位今天好，")
-        XCTAssertEqual(ct.getClause(k1), "各位今天好，")
-        XCTAssertEqual(ct.joinClauses(["各位今天好，", "歡迎來到直播，"], tgtCode: "zh-TW"), "各位今天好，歡迎來到直播，")
+        ct.putClause(k1, value: "各位今天好！")
+        XCTAssertEqual(ct.getClause(k1), "各位今天好！")
+        XCTAssertEqual(ct.joinClauses(["各位今天好！", "歡迎來到直播？"], tgtCode: "zh-TW"), "各位今天好！歡迎來到直播？")
 
         // 4. Direct zh -> ja MarianMT route
         let packs: Set<IOSMarianModelPack> = [.zhJa, .zhEn, .enMul]
@@ -802,7 +804,7 @@ final class CohereIOSTests: XCTestCase {
         let suiteName = "com.cohere.transcribe.tests.v34.\(UUID().uuidString)"
         if let defaults = UserDefaults(suiteName: suiteName) {
             let prefs = IOSPreferences(defaults: defaults)
-            XCTAssertEqual(prefs.asrExecutionMode, .dualModel)
+            XCTAssertEqual(prefs.asrExecutionMode, .dualPreviewCohereFinal)
             prefs.asrExecutionMode = .fastStreaming
             let reloaded = IOSPreferences(defaults: defaults)
             XCTAssertEqual(reloaded.asrExecutionMode, .fastStreaming)
@@ -813,5 +815,137 @@ final class CohereIOSTests: XCTestCase {
         let enWav = try WavBenchmarkReader.loadBundled(preset: "en")
         XCTAssertGreaterThan(enWav.samples.count, 16_000)
         XCTAssertTrue(enWav.label.contains("英文"))
+    }
+
+    func testV35MonotonicStabilizerLanguageAwareDualGlossaryAndCompactPiP() throws {
+        // 1. Monotonic LocalAgreement-2 never backtracks on transient truncation
+        let stab = LocalAgreementStabilizer()
+        _ = stab.observe("Hello everyone welcome to the")
+        let s2 = stab.observe("Hello everyone welcome to our stream")
+        XCTAssertEqual(s2.stablePrefix, "Hello everyone welcome to")
+        let s3 = stab.observe("Hello everyone")
+        XCTAssertEqual(s3.stablePrefix, "Hello everyone welcome to")
+        XCTAssertEqual(s3.displayText, "Hello everyone welcome to")
+
+        // 2. Language-aware SenseVoice preference & ZH protection against Cohere loop
+        let zhSv = SenseVoiceResult(
+            text: "今天天氣非常好適合測試即時字幕",
+            detectedLanguageCode: "zh",
+            emotionTag: "",
+            eventTag: "<|Speech|>",
+            isSpeechEvent: true,
+            audioDurationSec: 2.0,
+            featureTimeMs: 5,
+            inferenceTimeMs: 120,
+            rtf: 0.06,
+            avgLogProb: -0.22,
+            avgMargin: 2.3
+        )
+        XCTAssertTrue(DualModelReconciler.shouldPreferSenseVoiceFinal(svResult: zhSv, configuredSource: .auto, effectiveSource: .auto))
+        let jaSv = SenseVoiceResult(
+            text: "今日はとても良い天気です",
+            detectedLanguageCode: "ja",
+            emotionTag: "",
+            eventTag: "<|Speech|>",
+            isSpeechEvent: true,
+            audioDurationSec: 2.0,
+            featureTimeMs: 5,
+            inferenceTimeMs: 120,
+            rtf: 0.06,
+            avgLogProb: -0.22,
+            avgMargin: 2.3
+        )
+        XCTAssertFalse(DualModelReconciler.shouldPreferSenseVoiceFinal(svResult: jaSv, configuredSource: .auto, effectiveSource: .auto))
+
+        let protectedZh = DualModelReconciler.reconcile(
+            draftText: zhSv.text,
+            draftIsSpeech: true,
+            cohereText: "the te the te text",
+            cohereAvgLogProb: -0.90,
+            cohereNoSpeechProb: 0.15,
+            draftAvgLogProb: -0.22,
+            draftDetectedLang: "zh",
+            configuredSource: .auto
+        )
+        XCTAssertEqual(protectedZh.finalText, zhSv.text)
+        XCTAssertFalse(protectedZh.shouldUpdateDisplay)
+        XCTAssertEqual(protectedZh.sourceBadge, "SenseVoice 中文優先")
+
+        // 3. Glossary parsing, hash, ASR alignment, official Hy-MT3 prompt, post-translation & OpenCC preservation
+        let rawGlossary = """
+        # test rules
+        クライエント => クライアント -> 客戶端
+        wifi|wi-fi => Wi-Fi
+        软件 => 軟體 -> 软件特例
+        """
+        let entries = GlossaryBiasing.parse(rawGlossary)
+        XCTAssertEqual(entries.count, 3)
+        let gHash = GlossaryBiasing.glossaryHash(entries)
+        XCTAssertFalse(gHash.isEmpty)
+        XCTAssertNotEqual(gHash, GlossaryBiasing.glossaryHash([]))
+
+        let aligned = GlossaryBiasing.applyAsrAlignment(text: "wifi で クライエント に接続", entries: entries)
+        XCTAssertEqual(aligned, "Wi-Fi で クライアント に接続")
+
+        let matched = GlossaryBiasing.matchTranslationTerms(sourceText: aligned, entries: entries)
+        let zhPrompt = GlossaryBiasing.buildHyMt3TerminologyPrompt(
+            text: aligned,
+            targetLangCode: "zh-TW",
+            englishTargetName: "Traditional Chinese",
+            matchedTerms: matched
+        )
+        XCTAssertTrue(zhPrompt.hasPrefix("参考下面的翻译：\nクライアント 翻译成 客戶端\n将以下文本翻译为繁体中文，注意只需要输出翻译后的结果，不要额外解释：\n\n"))
+
+        let enPrompt = GlossaryBiasing.buildHyMt3TerminologyPrompt(
+            text: aligned,
+            targetLangCode: "en",
+            englishTargetName: "English",
+            matchedTerms: [("クライアント", "client")]
+        )
+        XCTAssertTrue(enPrompt.hasPrefix("Reference the following translations:\nクライアント translates to client\n\nTranslate the following text into English. Note that you must ONLY output the translated result without any additional explanation:\n\n"))
+
+        let qwenPrompt = IOSQwenPromptHelper.buildNonThinkingTranslationPrompt(
+            text: aligned,
+            sourceHint: .ja,
+            targetLanguage: .zhTW,
+            matchedTerms: matched
+        )
+        XCTAssertTrue(qwenPrompt.contains("クライアント -> 客戶端"))
+
+        let enforced = GlossaryBiasing.applyPostTranslationGlossary(
+            sourceText: aligned,
+            translatedText: "已連線到 クライアント",
+            entries: entries
+        )
+        XCTAssertEqual(enforced, "已連線到 客戶端")
+
+        let preserved = GlossaryBiasing.preserveTargetTermsAfterOpenCc(
+            sourceText: "軟體測試",
+            convertedText: "軟體特例",
+            entries: [GlossaryEntry(canonical: "軟體", targetTerm: "软件特例")],
+            toTraditionalFn: { $0.replacingOccurrences(of: "软", with: "軟").replacingOccurrences(of: "体", with: "體") }
+        )
+        XCTAssertEqual(preserved, "软件特例")
+
+        let ct = IncrementalClauseTranslator()
+        let kA = ct.makeClauseKey(src: "ja", tgt: "zh-TW", backend: "marian", text: "クライアント", glossaryHash: gHash)
+        let kB = ct.makeClauseKey(src: "ja", tgt: "zh-TW", backend: "marian", text: "クライアント", glossaryHash: "")
+        XCTAssertNotEqual(kA, kB)
+
+        // 4. Compact PiP rendering when showOriginal/autoTranslate/history are OFF
+        for preset in PiPSubtitleAspectPreset.allCases {
+            let pb = PiPSubtitleRenderer.renderPixelBuffer(
+                original: "Single compact line",
+                translated: "Translated should be hidden",
+                status: "OK",
+                showOriginal: false,
+                fontSize: 20,
+                aspectPreset: preset,
+                previousLines: ["old1", "old2"],
+                historyLineCount: 0,
+                autoTranslate: false
+            )
+            XCTAssertNotNil(pb, "Expected non-nil compact PiP buffer for \(preset.rawValue)")
+        }
     }
 }

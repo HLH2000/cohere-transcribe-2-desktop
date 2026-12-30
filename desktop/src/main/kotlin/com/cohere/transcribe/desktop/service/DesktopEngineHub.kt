@@ -259,6 +259,21 @@ class DesktopEngineHub(
     private val _systemCudaInfo = MutableStateFlow(SystemCudaRuntimeInfo())
     val systemCudaInfo: StateFlow<SystemCudaRuntimeInfo> = _systemCudaInfo.asStateFlow()
 
+    private val _autoTranslateFlow = MutableStateFlow(prefs.autoTranslate)
+    val autoTranslateFlow: StateFlow<Boolean> = _autoTranslateFlow.asStateFlow()
+
+    private val _glossaryTextFlow = MutableStateFlow(prefs.userGlossaryText)
+    val glossaryTextFlow: StateFlow<String> = _glossaryTextFlow.asStateFlow()
+
+    @Volatile
+    private var cachedGlossaryRaw: String = "\u0000"
+
+    @Volatile
+    private var cachedGlossaryEntries: List<com.cohere.transcribe.core.GlossaryEntry> = emptyList()
+
+    @Volatile
+    private var cachedGlossaryHash: String = ""
+
     val embeddedGguf
         get() = translationRouter.embeddedGguf
 
@@ -634,6 +649,58 @@ class DesktopEngineHub(
         }
     }
 
+    fun removeLiveLineById(id: String) {
+        _liveOverlayState.update { cur ->
+            val filtered = cur.recentLines.filterNot { it.id == id }
+            if (filtered.size == cur.recentLines.size) return@update cur
+            val nextLatest = filtered.firstOrNull()
+            cur.copy(
+                recentLines = filtered,
+                latestOriginal = nextLatest?.originalText.orEmpty(),
+                latestTranslated = nextLatest?.translatedText.orEmpty()
+            )
+        }
+    }
+
+    fun setAutoTranslate(enabled: Boolean) {
+        prefs.autoTranslate = enabled
+        _autoTranslateFlow.value = enabled
+    }
+
+    fun setUserGlossaryText(raw: String) {
+        prefs.userGlossaryText = raw
+        _glossaryTextFlow.value = raw
+        val parsed = com.cohere.transcribe.core.GlossaryBiasing.parse(raw)
+        cachedGlossaryRaw = raw
+        cachedGlossaryEntries = parsed
+        cachedGlossaryHash = com.cohere.transcribe.core.GlossaryBiasing.glossaryHash(parsed)
+    }
+
+    fun currentGlossaryEntries(): List<com.cohere.transcribe.core.GlossaryEntry> {
+        val raw = prefs.userGlossaryText
+        if (raw != cachedGlossaryRaw) {
+            val parsed = com.cohere.transcribe.core.GlossaryBiasing.parse(raw)
+            cachedGlossaryRaw = raw
+            cachedGlossaryEntries = parsed
+            cachedGlossaryHash = com.cohere.transcribe.core.GlossaryBiasing.glossaryHash(parsed)
+        }
+        return cachedGlossaryEntries
+    }
+
+    fun currentGlossaryHash(): String {
+        val raw = prefs.userGlossaryText
+        if (raw != cachedGlossaryRaw) {
+            currentGlossaryEntries()
+        }
+        return cachedGlossaryHash
+    }
+
+    fun applyGlossaryToTranscript(text: String): String {
+        val entries = currentGlossaryEntries()
+        if (entries.isEmpty() || text.isEmpty()) return text
+        return com.cohere.transcribe.core.GlossaryBiasing.applyAsrAlignment(text, entries)
+    }
+
     private fun scheduleHistorySave() {
         pendingHistorySaveJob?.cancel()
         pendingHistorySaveJob = bgIoScope.launch {
@@ -792,6 +859,7 @@ class DesktopEngineHub(
         prefs.translatorBackend = DesktopTranslatorBackend.CTRANSLATE2
         prefs.ct2PreferredMode = "opus_mt"
         prefs.autoTranslate = true
+        _autoTranslateFlow.value = true
         prefs.autoVadEnabled = true
         prefs.liveInterimEnabled = true
         prefs.overlayHistoryLines = 1
@@ -1262,7 +1330,9 @@ class DesktopEngineHub(
                 lowLatencyMode = lowLatencyMode,
                 bypassOnlineCooldown = bypassOnlineCooldown,
                 numThreads = txThreads,
-                bypassCache = bypassCache
+                bypassCache = bypassCache,
+                glossaryEntries = currentGlossaryEntries(),
+                glossaryHash = currentGlossaryHash()
             )
         )
         lastTranslatorUsedMs = System.currentTimeMillis()
@@ -1720,6 +1790,7 @@ class DesktopEngineHub(
         val primaryAsrMs = when {
             prefs.asrExecutionMode == com.cohere.transcribe.core.AsrExecutionMode.FAST_STREAMING && svMs > 0L -> svMs
             prefs.asrExecutionMode == com.cohere.transcribe.core.AsrExecutionMode.DUAL_MODEL && svMs > 0L -> svMs
+            prefs.asrExecutionMode == com.cohere.transcribe.core.AsrExecutionMode.DUAL_PREVIEW_COHERE_FINAL && svMs > 0L -> svMs
             cohereMs > 0L -> cohereMs
             svMs > 0L -> svMs
             else -> 0L

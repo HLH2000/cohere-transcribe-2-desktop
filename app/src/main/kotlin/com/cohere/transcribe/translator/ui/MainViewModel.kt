@@ -156,7 +156,8 @@ data class MainUiState(
     val benchmarkReport: AndroidBenchmarkReport? = null,
     val isBenchmarkRunning: Boolean = false,
     val benchAudioPreset: String = "auto",
-    val asrExecutionMode: com.cohere.transcribe.core.AsrExecutionMode = com.cohere.transcribe.core.AsrExecutionMode.DUAL_MODEL,
+    val asrExecutionMode: com.cohere.transcribe.core.AsrExecutionMode = com.cohere.transcribe.core.AsrExecutionMode.DUAL_PREVIEW_COHERE_FINAL,
+    val userGlossaryText: String = "",
     val senseVoiceState: com.cohere.transcribe.translator.service.AppEngineHub.AndroidSenseVoiceState = com.cohere.transcribe.translator.service.AppEngineHub.AndroidSenseVoiceState(),
     val history: List<HistoryItem> = emptyList()
 )
@@ -218,6 +219,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             noHistoryMode = prefs.noHistoryMode,
             onboardingDismissed = prefs.onboardingDismissed,
             asrExecutionMode = prefs.asrExecutionMode,
+            userGlossaryText = prefs.userGlossaryText,
             statusMessage = AppStrings.forLanguage(prefs.uiLanguage.resolve()).pleaseLoadModelFirst,
             availableStorageBytes = downloadManager.getAvailableStorageBytes(appContext.filesDir)
         )
@@ -1673,6 +1675,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 statusMessage = "已切換辨識架構：${mode.name}"
             )
         }
+    }
+
+    fun setUserGlossaryText(raw: String) {
+        prefs.userGlossaryText = raw
+        _uiState.update { it.copy(userGlossaryText = raw) }
     }
 
     fun setBenchAudioPreset(preset: String) {

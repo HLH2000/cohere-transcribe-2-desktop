@@ -652,7 +652,8 @@ public final class IOSMarianOnnxTranslator: ObservableObject {
         convertChineseToTraditional: Bool,
         isInterim: Bool = false,
         numThreads: Int = 4,
-        bypassCache: Bool = false
+        bypassCache: Bool = false,
+        glossaryHash: String = ""
     ) async throws -> TranslationOutput {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else {
@@ -664,7 +665,7 @@ public final class IOSMarianOnnxTranslator: ObservableObject {
         let tgtBase = Self.normalizeBase(targetLanguage.code)
 
         let forceTwFlag = targetLanguage == .zhTW || convertChineseToTraditional
-        let cacheKey = "\(srcBase)\u{1F}\(targetLanguage.code)\u{1F}\(forceTwFlag)\u{1F}\(clean)"
+        let cacheKey = "\(srcBase)\u{1F}\(targetLanguage.code)\u{1F}\(forceTwFlag)\u{1F}\(glossaryHash)\u{1F}\(clean)"
         if !bypassCache, let cached = getCache(cacheKey) {
             return cached
         }

@@ -366,12 +366,15 @@ class DesktopAppTest {
         tmpFile.delete()
         try {
             val prefs = DesktopPreferences(tmpFile)
-            assertEquals(com.cohere.transcribe.core.AsrExecutionMode.DUAL_MODEL, prefs.asrExecutionMode)
+            assertEquals(com.cohere.transcribe.core.AsrExecutionMode.DUAL_PREVIEW_COHERE_FINAL, prefs.asrExecutionMode)
             prefs.asrExecutionMode = com.cohere.transcribe.core.AsrExecutionMode.FAST_STREAMING
+            prefs.userGlossaryText = "wifi => Wi-Fi\nクライアント -> 客戶端"
+            val reloaded = DesktopPreferences(tmpFile)
             assertEquals(
                 com.cohere.transcribe.core.AsrExecutionMode.FAST_STREAMING,
-                DesktopPreferences(tmpFile).asrExecutionMode
+                reloaded.asrExecutionMode
             )
+            assertEquals("wifi => Wi-Fi\nクライアント -> 客戶端", reloaded.userGlossaryText)
         } finally {
             tmpFile.delete()
         }

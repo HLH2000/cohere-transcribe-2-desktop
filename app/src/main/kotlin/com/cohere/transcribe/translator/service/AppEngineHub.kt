@@ -381,6 +381,74 @@ class AppEngineHub(context: Context) {
         }
     }
 
+    fun removeLiveLineById(id: String) {
+        _liveOverlayState.update { cur ->
+            val filtered = cur.recentLines.filterNot { it.id == id }
+            if (filtered.size == cur.recentLines.size) return@update cur
+            val nextLatest = filtered.firstOrNull()
+            cur.copy(
+                recentLines = filtered,
+                latestOriginal = nextLatest?.originalText.orEmpty(),
+                latestTranslated = nextLatest?.translatedText.orEmpty()
+            )
+        }
+    }
+
+    @Volatile private var cachedGlossaryRaw: String = "\u0000"
+    @Volatile private var cachedGlossaryEntries: List<com.cohere.transcribe.core.GlossaryEntry> = emptyList()
+    @Volatile private var cachedGlossaryHash: String = ""
+
+    fun currentGlossaryEntries(): List<com.cohere.transcribe.core.GlossaryEntry> {
+        val raw = prefs.userGlossaryText
+        if (raw != cachedGlossaryRaw) {
+            val parsed = com.cohere.transcribe.core.GlossaryBiasing.parse(raw)
+            cachedGlossaryRaw = raw
+            cachedGlossaryEntries = parsed
+            cachedGlossaryHash = com.cohere.transcribe.core.GlossaryBiasing.glossaryHash(parsed)
+        }
+        return cachedGlossaryEntries
+    }
+
+    fun currentGlossaryHash(): String {
+        val raw = prefs.userGlossaryText
+        if (raw != cachedGlossaryRaw) {
+            currentGlossaryEntries()
+        }
+        return cachedGlossaryHash
+    }
+
+    fun applyGlossaryToTranscript(text: String): String {
+        val entries = currentGlossaryEntries()
+        if (entries.isEmpty() || text.isEmpty()) return text
+        return com.cohere.transcribe.core.GlossaryBiasing.applyAsrAlignment(text, entries)
+    }
+
+    private fun postProcessTranslation(
+        sourceText: String,
+        out: TranslationOutput,
+        targetLanguage: TargetLanguage,
+        entries: List<com.cohere.transcribe.core.GlossaryEntry>
+    ): TranslationOutput {
+        val aligned = if (entries.isNotEmpty()) {
+            com.cohere.transcribe.core.GlossaryBiasing.applyPostTranslationGlossary(sourceText, out.translatedText, entries)
+        } else {
+            out.translatedText
+        }
+        return if (targetLanguage == TargetLanguage.ZH_TW) {
+            val converted = openCcHelper.toTraditionalChinese(aligned)
+            val preserved = if (entries.isNotEmpty()) {
+                com.cohere.transcribe.core.GlossaryBiasing.preserveTargetTermsAfterOpenCc(
+                    sourceText, converted, entries, openCcHelper::toTraditionalChinese
+                )
+            } else {
+                converted
+            }
+            out.copy(translatedText = preserved)
+        } else {
+            if (aligned != out.translatedText) out.copy(translatedText = aligned) else out
+        }
+    }
+
     suspend fun downloadSenseVoice(): Result<Unit> = withContext(Dispatchers.IO) {
         val pack = com.cohere.transcribe.translator.model.SenseVoiceModelPack.SENSEVOICE_SMALL_INT8
         if (pack.isDownloaded(appContext)) {
@@ -681,6 +749,7 @@ class AppEngineHub(context: Context) {
             val primaryAsrMs = when {
                 prefs.asrExecutionMode == com.cohere.transcribe.core.AsrExecutionMode.FAST_STREAMING && svMs > 0L -> svMs
                 prefs.asrExecutionMode == com.cohere.transcribe.core.AsrExecutionMode.DUAL_MODEL && svMs > 0L -> svMs
+                prefs.asrExecutionMode == com.cohere.transcribe.core.AsrExecutionMode.DUAL_PREVIEW_COHERE_FINAL && svMs > 0L -> svMs
                 cohereMs > 0L -> cohereMs
                 svMs > 0L -> svMs
                 else -> 0L
@@ -1105,6 +1174,8 @@ class AppEngineHub(context: Context) {
         val backend = prefs.translatorBackend
         val convertTw = prefs.convertChineseToTraditional
         val cleanText = text.trim()
+        val glossaryEntries = currentGlossaryEntries()
+        val gHash = currentGlossaryHash()
         val targetBase = targetLanguage.code.lowercase().substringBefore('-').let { if (it == "cmn") "zh" else it }
         return when (backend) {
             TranslatorBackend.BERGAMOT_MARIAN -> {
@@ -1134,7 +1205,7 @@ class AppEngineHub(context: Context) {
                     )
                 }
                 val detected = openCcHelper.detectLanguageWithConfidence(cleanText, sourceLanguage)
-                bergamotTranslator.translate(
+                val out = bergamotTranslator.translate(
                     text = cleanText,
                     sourceHint = sourceLanguage,
                     targetLanguage = targetLanguage,
@@ -1143,8 +1214,10 @@ class AppEngineHub(context: Context) {
                     allowDownload = allowModelDownload,
                     convertTraditional = convertTw,
                     toTraditionalFn = openCcHelper::toTraditionalChinese,
-                    onStatus = onStatus
+                    onStatus = onStatus,
+                    glossaryHash = gHash
                 )
+                postProcessTranslation(cleanText, out, targetLanguage, glossaryEntries)
             }
             TranslatorBackend.LOCAL_QWEN -> {
                 if (cleanText.isEmpty()) {
@@ -1204,13 +1277,11 @@ class AppEngineHub(context: Context) {
                     isInterim = isInterim,
                     detectedSourceOverride = detected.code,
                     detectedConfidenceOverride = detected.confidence,
-                    onPartialTranslation = wrappedPartial
+                    onPartialTranslation = wrappedPartial,
+                    glossaryEntries = glossaryEntries,
+                    glossaryHash = gHash
                 )
-                if (targetLanguage == TargetLanguage.ZH_TW) {
-                    qwenOut.copy(translatedText = openCcHelper.toTraditionalChinese(qwenOut.translatedText))
-                } else {
-                    qwenOut
-                }
+                postProcessTranslation(cleanText, qwenOut, targetLanguage, glossaryEntries)
             }
             TranslatorBackend.CUSTOM_API -> {
                 val rawOut = customApiTranslator.translate(
@@ -1219,13 +1290,10 @@ class AppEngineHub(context: Context) {
                     targetLanguage = targetLanguage,
                     endpointUrl = prefs.apiEndpoint,
                     apiKey = prefs.apiKey,
-                    modelName = prefs.apiModel
+                    modelName = prefs.apiModel,
+                    glossaryEntries = glossaryEntries
                 )
-                if (targetLanguage == TargetLanguage.ZH_TW) {
-                    rawOut.copy(translatedText = openCcHelper.toTraditionalChinese(rawOut.translatedText))
-                } else {
-                    rawOut
-                }
+                postProcessTranslation(cleanText, rawOut, targetLanguage, glossaryEntries)
             }
             TranslatorBackend.HYBRID_DIRECT -> {
                 if (cleanText.isEmpty()) {
@@ -1284,13 +1352,10 @@ class AppEngineHub(context: Context) {
                             text = cleanText,
                             sourceCodeHint = slHint,
                             targetLanguage = targetLanguage,
-                            isInterim = isInterim
+                            isInterim = isInterim,
+                            glossaryHash = gHash
                         )
-                        return if (targetLanguage == TargetLanguage.ZH_TW) {
-                            onlineOut.copy(translatedText = openCcHelper.toTraditionalChinese(onlineOut.translatedText))
-                        } else {
-                            onlineOut
-                        }
+                        return postProcessTranslation(cleanText, onlineOut, targetLanguage, glossaryEntries)
                     } catch (ce: CancellationException) {
                         throw ce
                     } catch (_: Throwable) {
@@ -1312,10 +1377,16 @@ class AppEngineHub(context: Context) {
                         allowDownload = allowModelDownload,
                         convertTraditional = convertTw,
                         toTraditionalFn = openCcHelper::toTraditionalChinese,
-                        onStatus = onStatus
+                        onStatus = onStatus,
+                        glossaryHash = gHash
                     )
                     if (!bergamotOut.isDownloadingModel && bergamotOut.translatedText.isNotBlank()) {
-                        return bergamotOut.copy(usedBackendLabel = "${bergamotOut.usedBackendLabel}（離線備援）")
+                        return postProcessTranslation(
+                            cleanText,
+                            bergamotOut.copy(usedBackendLabel = "${bergamotOut.usedBackendLabel}（離線備援）"),
+                            targetLanguage,
+                            glossaryEntries
+                        )
                     }
                     if (bergamotOut.isDownloadingModel && !qwenTranslator.isLoaded) {
                         return bergamotOut
@@ -1356,16 +1427,15 @@ class AppEngineHub(context: Context) {
                         isInterim = false,
                         detectedSourceOverride = detectedForOffline.code,
                         detectedConfidenceOverride = detectedForOffline.confidence,
-                        onPartialTranslation = wrappedPartial
+                        onPartialTranslation = wrappedPartial,
+                        glossaryEntries = glossaryEntries,
+                        glossaryHash = gHash
                     )
-                    val finalText = if (targetLanguage == TargetLanguage.ZH_TW) {
-                        openCcHelper.toTraditionalChinese(qwenOut.translatedText)
-                    } else {
-                        qwenOut.translatedText
-                    }
-                    return qwenOut.copy(
-                        translatedText = finalText,
-                        usedBackendLabel = "${qwenOut.usedBackendLabel}（離線備援）"
+                    return postProcessTranslation(
+                        cleanText,
+                        qwenOut.copy(usedBackendLabel = "${qwenOut.usedBackendLabel}（離線備援）"),
+                        targetLanguage,
+                        glossaryEntries
                     )
                 }
 

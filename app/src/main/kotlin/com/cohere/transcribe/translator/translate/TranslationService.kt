@@ -216,13 +216,13 @@ class GoogleDirectTranslator {
         .build()
 
     private val cacheLock = Any()
-    private val lruCache = object : LinkedHashMap<Triple<String, String, String>, TranslationOutput>(
+    private val lruCache = object : LinkedHashMap<String, TranslationOutput>(
         MAX_CACHE_ENTRIES,
         0.75f,
         true
     ) {
         override fun removeEldestEntry(
-            eldest: MutableMap.MutableEntry<Triple<String, String, String>, TranslationOutput>?
+            eldest: MutableMap.MutableEntry<String, TranslationOutput>?
         ): Boolean = size > MAX_CACHE_ENTRIES
     }
 
@@ -235,7 +235,8 @@ class GoogleDirectTranslator {
         sourceCodeHint: String,
         targetLanguage: TargetLanguage,
         isInterim: Boolean = false,
-        bypassCache: Boolean = false
+        bypassCache: Boolean = false,
+        glossaryHash: String = ""
     ): TranslationOutput = withContext(Dispatchers.IO) {
         val cleanText = text.trim()
         if (cleanText.isEmpty()) {
@@ -243,7 +244,7 @@ class GoogleDirectTranslator {
         }
 
         val initialSl = normalizeSlParam(sourceCodeHint)
-        val cacheKey = Triple(cleanText, initialSl, targetLanguage.code)
+        val cacheKey = "$initialSl|${targetLanguage.code}|$glossaryHash|$cleanText"
         if (!bypassCache) {
             synchronized(cacheLock) {
                 lruCache[cacheKey]?.let { return@withContext it }
@@ -301,7 +302,7 @@ class GoogleDirectTranslator {
             synchronized(cacheLock) {
                 lruCache[cacheKey] = output
                 if (usedSl != initialSl) {
-                    lruCache[Triple(cleanText, usedSl, targetLanguage.code)] = output
+                    lruCache["$usedSl|${targetLanguage.code}|$glossaryHash|$cleanText"] = output
                 }
             }
         }
@@ -402,20 +403,28 @@ class CustomApiTranslator {
         targetLanguage: TargetLanguage,
         endpointUrl: String,
         apiKey: String,
-        modelName: String
+        modelName: String,
+        glossaryEntries: List<com.cohere.transcribe.core.GlossaryEntry> = emptyList()
     ): TranslationOutput = withContext(Dispatchers.IO) {
         val url = endpointUrl.trim()
         require(url.startsWith("http://") || url.startsWith("https://")) {
             "請在設定中填入有效的 API Endpoint URL"
         }
+        val matchedTerms = com.cohere.transcribe.core.GlossaryBiasing.matchTranslationTerms(text, glossaryEntries)
+        val termHint = com.cohere.transcribe.core.GlossaryBiasing.buildLlmTerminologyHint(matchedTerms)
+        val sysPrompt = buildString {
+            append("You are a professional translator. Translate the user's text faithfully into ")
+            append(targetLanguage.displayNameZh).append(" (").append(targetLanguage.code).append("). ")
+            if (termHint.isNotEmpty()) {
+                append(termHint).append(' ')
+            }
+            append("Output ONLY the translated text without explanations.")
+        }
         val messages = JSONArray().apply {
             put(
                 JSONObject()
                     .put("role", "system")
-                    .put(
-                        "content",
-                        "You are a professional translator. Translate the user's text faithfully into ${targetLanguage.displayNameZh} (${targetLanguage.code}). Output ONLY the translated text without explanations."
-                    )
+                    .put("content", sysPrompt)
             )
             put(JSONObject().put("role", "user").put("content", text))
         }

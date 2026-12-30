@@ -36,6 +36,7 @@ class FloatingSubtitleOverlay(
     initialShowOriginal: Boolean,
     initialFontSizeSp: Float,
     initialHistoryLines: Int = 1,
+    initialAutoTranslate: Boolean = true,
     private val onTogglePause: () -> Unit,
     private val onClose: () -> Unit,
     private val onShowOriginalChanged: (Boolean) -> Unit,
@@ -68,9 +69,11 @@ class FloatingSubtitleOverlay(
     private var drmWarningView: TextView? = null
 
     private var showOriginal = initialShowOriginal
+    private var autoTranslate = initialAutoTranslate
     private var fontSizeSp = initialFontSizeSp.coerceIn(15f, 21f)
     private var historyLines = initialHistoryLines.coerceIn(0, 2)
     private var lastAnimatedLineId: String? = null
+    private var lastState: LiveOverlayState? = null
     private var attached = false
     private var lastWidthPx = 0
 
@@ -114,17 +117,83 @@ class FloatingSubtitleOverlay(
         }
     }
 
+    private fun refreshWindowLayout() {
+        val root = rootView ?: return
+        val lp = layoutParams ?: return
+        if (!attached) return
+        root.requestLayout()
+        runCatching { windowManager.updateViewLayout(root, lp) }
+    }
+
     fun setHistoryLines(count: Int) {
         runOnMain {
             historyLines = count.coerceIn(0, 2)
             historyLinesButton?.text = "${historyLines + 1}句"
-            if (historyLines < 2) prev2TextView?.visibility = View.GONE
-            if (historyLines < 1) prev1TextView?.visibility = View.GONE
+            var changed = false
+            if (historyLines < 2) {
+                prev2TextView?.let {
+                    if (it.visibility != View.GONE) changed = true
+                    it.text = ""
+                    it.visibility = View.GONE
+                }
+            }
+            if (historyLines < 1) {
+                prev1TextView?.let {
+                    if (it.visibility != View.GONE) changed = true
+                    it.text = ""
+                    it.visibility = View.GONE
+                }
+            }
+            if (changed) refreshWindowLayout()
+            lastState?.let { update(it) }
+        }
+    }
+
+    fun setShowOriginal(enabled: Boolean) {
+        runOnMain {
+            if (showOriginal == enabled) return@runOnMain
+            showOriginal = enabled
+            val cur = stringsProvider()
+            val effective = showOriginal && autoTranslate
+            origToggleButton?.text = if (effective) cur.overlayOrigOn else cur.overlayOrig
+            origToggleButton?.setTextColor(
+                if (effective) Color.parseColor("#93C5FD") else Color.parseColor("#94A3B8")
+            )
+            if (!effective) {
+                originalTextView?.let {
+                    it.text = ""
+                    it.visibility = View.GONE
+                }
+            }
+            refreshWindowLayout()
+            lastState?.let { update(it) }
+        }
+    }
+
+    fun setAutoTranslate(enabled: Boolean) {
+        runOnMain {
+            if (autoTranslate == enabled) return@runOnMain
+            autoTranslate = enabled
+            val cur = stringsProvider()
+            val effective = showOriginal && autoTranslate
+            origToggleButton?.text = if (effective) cur.overlayOrigOn else cur.overlayOrig
+            origToggleButton?.setTextColor(
+                if (effective) Color.parseColor("#93C5FD") else Color.parseColor("#94A3B8")
+            )
+            if (!effective) {
+                originalTextView?.let {
+                    it.text = ""
+                    it.visibility = View.GONE
+                }
+            }
+            refreshWindowLayout()
+            lastState?.let { update(it) }
         }
     }
 
     fun update(state: LiveOverlayState) {
         runOnMain {
+            lastState = state
             if (!attached) return@runOnMain
             val dm = context.resources.displayMetrics
             val desiredWidth = (dm.widthPixels * 0.92f).roundToInt()
@@ -178,8 +247,14 @@ class FloatingSubtitleOverlay(
                 visibility = View.VISIBLE
             }
 
+            val effectiveShowOriginal = showOriginal && autoTranslate
+            var visibilityChanged = false
+
             historyLinesButton?.text = "${historyLines + 1}句"
-            origToggleButton?.text = if (showOriginal) strings.overlayOrigOn else strings.overlayOrig
+            origToggleButton?.text = if (effectiveShowOriginal) strings.overlayOrigOn else strings.overlayOrig
+            origToggleButton?.setTextColor(
+                if (effectiveShowOriginal) Color.parseColor("#93C5FD") else Color.parseColor("#94A3B8")
+            )
             fontSizeButton?.text = strings.overlayFontSize
             pauseButton?.text = if (state.isPaused) "▸" else "❚❚"
 
@@ -225,6 +300,7 @@ class FloatingSubtitleOverlay(
 
             prev2TextView?.apply {
                 if (historyLines >= 2 && prev2Text.isNotBlank()) {
+                    if (visibility != View.VISIBLE) visibilityChanged = true
                     text = prev2Text
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, (fontSizeSp * 0.72f).coerceAtLeast(10.5f))
                     visibility = View.VISIBLE
@@ -240,12 +316,15 @@ class FloatingSubtitleOverlay(
                             .start()
                     }
                 } else {
+                    if (visibility != View.GONE) visibilityChanged = true
+                    text = ""
                     visibility = View.GONE
                 }
             }
 
             prev1TextView?.apply {
                 if (historyLines >= 1 && prev1Text.isNotBlank()) {
+                    if (visibility != View.VISIBLE) visibilityChanged = true
                     text = prev1Text
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, (fontSizeSp * 0.80f).coerceAtLeast(11.5f))
                     visibility = View.VISIBLE
@@ -261,14 +340,18 @@ class FloatingSubtitleOverlay(
                             .start()
                     }
                 } else {
+                    if (visibility != View.GONE) visibilityChanged = true
+                    text = ""
                     visibility = View.GONE
                 }
             }
 
             originalTextView?.apply {
-                val shouldShowOrig = showOriginal && displayOrig.isNotBlank() && displayOrig != displayTrans
-                visibility = if (shouldShowOrig) View.VISIBLE else View.GONE
-                text = displayOrig
+                val shouldShowOrig = effectiveShowOriginal && displayOrig.isNotBlank() && displayOrig != displayTrans
+                val targetVis = if (shouldShowOrig) View.VISIBLE else View.GONE
+                if (visibility != targetVis) visibilityChanged = true
+                text = if (shouldShowOrig) displayOrig else ""
+                visibility = targetVis
                 setTypeface(null, if (hasInterim && state.interimOriginal.isNotBlank()) Typeface.ITALIC else Typeface.NORMAL)
             }
 
@@ -298,6 +381,7 @@ class FloatingSubtitleOverlay(
             drmWarningView?.apply {
                 when {
                     state.errorMessage != null -> {
+                        if (visibility != View.VISIBLE) visibilityChanged = true
                         text = "⚠ ${state.errorMessage}"
                         setTextColor(Color.parseColor("#FCA5A5"))
                         isClickable = false
@@ -305,6 +389,7 @@ class FloatingSubtitleOverlay(
                         visibility = View.VISIBLE
                     }
                     state.drmSilenceWarning -> {
+                        if (visibility != View.VISIBLE) visibilityChanged = true
                         text = strings.drmOverlayWarningAndroid
                         setTextColor(Color.parseColor("#FDE68A"))
                         isClickable = true
@@ -315,11 +400,17 @@ class FloatingSubtitleOverlay(
                         visibility = View.VISIBLE
                     }
                     else -> {
+                        if (visibility != View.GONE) visibilityChanged = true
+                        text = ""
                         isClickable = false
                         setOnClickListener(null)
                         visibility = View.GONE
                     }
                 }
+            }
+
+            if (visibilityChanged) {
+                refreshWindowLayout()
             }
         }
     }

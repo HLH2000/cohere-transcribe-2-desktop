@@ -195,6 +195,9 @@ public final class IOSEngineHub: ObservableObject {
     private var mediaTask: Task<Void, Never>?
 
     private var memoryObserver: NSObjectProtocol?
+    private var cachedGlossaryRaw: String = ""
+    private var cachedGlossaryEntries: [GlossaryEntry] = []
+    private var cachedGlossaryHash: String = ""
 
     public init() {
         historyItems = historyRepo.loadAll()
@@ -209,7 +212,9 @@ public final class IOSEngineHub: ObservableObject {
         pipManager.applyAppearance(
             showOriginal: prefs.pipShowOriginal,
             fontSize: prefs.pipFontSize,
-            aspectPreset: prefs.pipAspectPreset
+            aspectPreset: prefs.pipAspectPreset,
+            historyLineCount: prefs.overlayHistoryLines,
+            autoTranslate: prefs.autoTranslate
         )
         memoryObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification,
@@ -227,6 +232,38 @@ public final class IOSEngineHub: ObservableObject {
                 }
                 self.memoryWarningBanner = self.prefs.strings.memoryWarning
             }
+        }
+    }
+
+    public func currentGlossaryEntries() -> [GlossaryEntry] {
+        let raw = prefs.userGlossaryText
+        if raw != cachedGlossaryRaw {
+            cachedGlossaryRaw = raw
+            cachedGlossaryEntries = GlossaryBiasing.parse(raw)
+            cachedGlossaryHash = GlossaryBiasing.glossaryHash(cachedGlossaryEntries)
+        }
+        return cachedGlossaryEntries
+    }
+
+    public func currentGlossaryHash() -> String {
+        _ = currentGlossaryEntries()
+        return cachedGlossaryHash
+    }
+
+    public func applyGlossaryToTranscript(_ text: String) -> String {
+        let entries = currentGlossaryEntries()
+        if entries.isEmpty || text.isEmpty { return text }
+        return GlossaryBiasing.applyAsrAlignment(text: text, entries: entries)
+    }
+
+    public func removeLiveLine(id: String) {
+        liveState.recentLines.removeAll { $0.id == id }
+        if let first = liveState.recentLines.first {
+            liveState.latestOriginal = first.originalText
+            liveState.latestTranslated = first.translatedText
+        } else {
+            liveState.latestOriginal = ""
+            liveState.latestTranslated = ""
         }
     }
 
@@ -757,7 +794,15 @@ public final class IOSEngineHub: ObservableObject {
                     ? "私は中学生の頃からずっとこの音楽を聴き続けています。"
                     : (resolvedPreset == "zh" ? "今天的天氣非常適合測試即時離線字幕翻譯速度。" : "Real-time offline subtitle translation is now running smoothly on your device.")
             }
-            let baseAsrMs = svMs > 0 ? svMs : coMs
+            let baseAsrMs: Int64
+            switch self.prefs.asrExecutionMode {
+            case .cohereOnly:
+                baseAsrMs = coMs > 0 ? coMs : svMs
+            case .dualPreviewCohereFinal:
+                baseAsrMs = (sampleSrc == .zh && svMs > 0) ? svMs : (coMs > 0 ? coMs : svMs)
+            default:
+                baseAsrMs = svMs > 0 ? svMs : coMs
+            }
 
             // Stage 2: Cache-Bypassed MT Benchmark
             var entries: [IOSBenchmarkEntry] = []
@@ -894,7 +939,8 @@ public final class IOSEngineHub: ObservableObject {
             showOriginal: prefs.pipShowOriginal,
             fontSize: prefs.pipFontSize,
             aspectPreset: prefs.pipAspectPreset,
-            historyLineCount: prefs.overlayHistoryLines
+            historyLineCount: prefs.overlayHistoryLines,
+            autoTranslate: prefs.autoTranslate
         )
         let lang = prefs.resolvedUiLanguage
         let varName = pickVariant == .fullInt8 ? "Full INT8" : "Nano INT8"
@@ -934,6 +980,8 @@ public final class IOSEngineHub: ObservableObject {
         let threads = prefs.numThreads
         let qwenVariant = prefs.selectedQwenVariant
         let qwenUseMetal = prefs.qwenUseMetal
+        let glossaryEntries = currentGlossaryEntries()
+        let glossaryHash = currentGlossaryHash()
 
         mediaTask = Task { [weak self] in
             guard let self else { return }
@@ -978,7 +1026,8 @@ public final class IOSEngineHub: ObservableObject {
                     )
                 }.value
 
-                let cleanText = sanitizer ? TranscriptSanitizer.clean(asrRes.text) : asrRes.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                let rawCleanText = sanitizer ? TranscriptSanitizer.clean(asrRes.text) : asrRes.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                let cleanText = GlossaryBiasing.applyAsrAlignment(text: rawCleanText, entries: glossaryEntries)
                 var translated = ""
                 var txMs: Int64 = 0
                 var detectedCode = sourceLang.code
@@ -1000,6 +1049,8 @@ public final class IOSEngineHub: ObservableObject {
                             numThreads: threads,
                             qwenVariant: qwenVariant,
                             qwenUseMetal: qwenUseMetal,
+                            glossaryEntries: glossaryEntries,
+                            glossaryHash: glossaryHash,
                             onPartialTranslation: { partialTx in
                                 Task { @MainActor [weak self] in
                                     self?.mediaResultTranslated = partialTx

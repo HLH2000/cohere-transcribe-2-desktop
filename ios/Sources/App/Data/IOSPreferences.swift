@@ -189,9 +189,12 @@ public final class IOSPreferences: ObservableObject {
         }
     }
 
-    // v3.4.0 Dual-Model ASR execution mode
+    // v3.5.0 Dual-Model ASR execution mode & user glossary
     @Published public var asrExecutionMode: IOSAsrExecutionMode {
         didSet { defaults.set(asrExecutionMode.rawValue, forKey: "asr_execution_mode") }
+    }
+    @Published public var userGlossaryText: String {
+        didSet { defaults.set(userGlossaryText, forKey: "user_glossary_text") }
     }
 
     public init(defaults: UserDefaults = .standard) {
@@ -231,7 +234,8 @@ public final class IOSPreferences: ObservableObject {
         self.autoVadEnabled = defaults.object(forKey: "auto_vad_enabled") as? Bool ?? true
         let storedLines = defaults.object(forKey: "overlay_history_lines") as? Int ?? 1
         self.overlayHistoryLines = min(2, max(0, storedLines))
-        self.asrExecutionMode = IOSAsrExecutionMode.fromId(defaults.string(forKey: "asr_execution_mode") ?? "dual_model")
+        self.asrExecutionMode = IOSAsrExecutionMode.fromId(defaults.string(forKey: "asr_execution_mode") ?? "dual_preview_cohere_final")
+        self.userGlossaryText = defaults.string(forKey: "user_glossary_text") ?? ""
     }
 
     public func currentVadConfig() -> VadConfig {

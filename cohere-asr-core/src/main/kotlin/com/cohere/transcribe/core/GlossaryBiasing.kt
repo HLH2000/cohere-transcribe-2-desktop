@@ -1,0 +1,415 @@
+package com.cohere.transcribe.core
+
+import java.util.Locale
+import kotlin.math.abs
+
+/**
+ * A single user-defined hotword / terminology entry parsed from multi-line glossary text.
+ *
+ * Supported formats (full-width `＝>`, `→`, `｜` are also accepted):
+ * 1. `誤聽1|誤聽2 => 原文 -> 譯文` (ASR alias alignment + translation terminology pair)
+ * 2. `誤聽1|誤聽2 => 正確詞` (ASR alias alignment + canonical hotword)
+ * 3. `原文 -> 譯文` or `原文 = 譯文` (translation terminology pair + canonical hotword)
+ * 4. `專有名詞` (pure hotword for canonical casing and safe fuzzy ASR alignment)
+ */
+data class GlossaryEntry(
+    val canonical: String,
+    val aliases: List<String> = emptyList(),
+    val targetTerm: String? = null
+)
+
+/**
+ * Cross-platform Glossary / Hotwords Biasing engine providing:
+ * - Multi-format user glossary parsing with deterministic cache hash
+ * - ASR post-processing alignment (exact aliases + safe edit-distance <= 1 fuzzy matching)
+ * - Official Tencent Hy-MT3 Terminology Intervention prompt formatting
+ * - Concise LLM terminology hint formatting (TranslateGemma, Qwen3.5, Custom OpenAI API)
+ * - Post-translation term enforcement for NMT engines (CTranslate2, MarianMT, NLLB/M2M100, Google)
+ */
+object GlossaryBiasing {
+    private const val MAX_PROMPT_TERMS = 24
+
+    val PRESET_VTUBER_ANIME: String = """
+        # VTuber / 動畫常用術語
+        クライエント => クライアント -> 客戶端
+        ホロライブ -> Hololive
+        にじさんじ -> 彩虹社
+        宝鐘マリン|宝钟玛琳 => 宝鐘マリン -> 寶鐘瑪琳
+        スパチャ -> SC抖內
+        推し活 -> 應援活動
+    """.trimIndent()
+
+    val PRESET_GAMING: String = """
+        # 遊戲術語
+        ナーフ -> 削弱
+        バフ -> 強化
+        クールタイム -> 冷卻時間
+        リポップ -> 重生
+        ワンパン -> 一拳秒殺
+        GG -> 精彩好局
+    """.trimIndent()
+
+    val PRESET_TECH_TERMS: String = """
+        # 技術 / 專有名詞
+        wifi|wi-fi => Wi-Fi
+        google meet => Google Meet
+        三菱酸线肝|三磷酸线肝 => 三磷酸腺苷 -> ATP
+        肾小熊囊 => 腎小球囊
+        クライアント -> 客戶端
+        オンデバイス -> 裝置端
+    """.trimIndent()
+
+    fun parse(raw: String): List<GlossaryEntry> {
+        if (raw.isBlank()) return emptyList()
+        val entries = ArrayList<GlossaryEntry>()
+        for (rawLine in raw.lineSequence()) {
+            val trimmed = rawLine.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.startsWith("//")) continue
+            val normalizedLine = trimmed
+                .replace("＝>", "=>")
+                .replace("⇒", "=>")
+                .replace("→", "->")
+                .replace("｜", "|")
+
+            if (normalizedLine.contains("=>")) {
+                val left = normalizedLine.substringBefore("=>").trim()
+                val right = normalizedLine.substringAfter("=>").trim()
+                val aliases = left.split("|")
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                if (right.contains("->")) {
+                    val canonical = right.substringBefore("->").trim()
+                    val target = right.substringAfter("->").trim().ifEmpty { null }
+                    if (canonical.isNotEmpty()) {
+                        entries.add(GlossaryEntry(canonical, aliases.filterNot { it == canonical }, target))
+                    }
+                } else if (right.isNotEmpty()) {
+                    entries.add(GlossaryEntry(right, aliases.filterNot { it == right }, null))
+                }
+            } else if (normalizedLine.contains("->")) {
+                val canonical = normalizedLine.substringBefore("->").trim()
+                val target = normalizedLine.substringAfter("->").trim().ifEmpty { null }
+                if (canonical.isNotEmpty()) {
+                    entries.add(GlossaryEntry(canonical, emptyList(), target))
+                }
+            } else if (normalizedLine.contains("=")) {
+                val canonical = normalizedLine.substringBefore("=").trim()
+                val target = normalizedLine.substringAfter("=").trim().ifEmpty { null }
+                if (canonical.isNotEmpty()) {
+                    entries.add(GlossaryEntry(canonical, emptyList(), target))
+                }
+            } else {
+                entries.add(GlossaryEntry(normalizedLine, emptyList(), null))
+            }
+        }
+        return entries
+    }
+
+    fun glossaryHash(entries: List<GlossaryEntry>): String {
+        if (entries.isEmpty()) return ""
+        var h = 1125899906842597L
+        for (e in entries) {
+            val line = "${e.canonical}\u0001${e.aliases.joinToString(",")}\u0001${e.targetTerm.orEmpty()}\n"
+            for (ch in line) {
+                h = 31L * h + ch.code.toLong()
+            }
+        }
+        return java.lang.Long.toHexString(h and 0xFFFFFFFFFFFFL)
+    }
+
+    fun applyAsrAlignment(text: String, entries: List<GlossaryEntry>): String {
+        if (text.isEmpty() || entries.isEmpty()) return text
+        var result = text
+
+        // Step 1: Exact alias replacement (longest alias first)
+        val aliasPairs = ArrayList<Pair<String, String>>()
+        for (e in entries) {
+            for (alias in e.aliases) {
+                if (alias.isNotEmpty() && alias != e.canonical) {
+                    aliasPairs.add(alias to e.canonical)
+                }
+            }
+        }
+        aliasPairs.sortByDescending { it.first.length }
+        for ((alias, canonical) in aliasPairs) {
+            result = replaceTerm(result, alias, canonical)
+        }
+
+        // Step 2: Safe fuzzy alignment against canonical terms
+        // 2a. Latin tokens (length >= 5, Levenshtein <= 1, case-insensitive canonical casing)
+        val latinCanonicals = entries
+            .map { it.canonical }
+            .filter { isPureLatinTerm(it) && (it.length >= 5 || it.contains('-')) }
+            .distinct()
+        if (latinCanonicals.isNotEmpty()) {
+            // Also normalize exact compact forms like "wifi" -> "Wi-Fi"
+            for (canon in latinCanonicals) {
+                if (canon.contains('-')) {
+                    val compact = canon.replace("-", "")
+                    if (compact.length >= 4) {
+                        result = replaceTerm(result, compact, canon)
+                    }
+                }
+                result = replaceTerm(result, canon, canon)
+            }
+            val tokenRegex = Regex("[A-Za-z0-9][A-Za-z0-9\\-']{3,}")
+            result = tokenRegex.replace(result) { m ->
+                val tok = m.value
+                val lowerTok = tok.lowercase(Locale.ROOT)
+                var replacement = tok
+                for (canon in latinCanonicals) {
+                    if (canon.contains(' ')) continue
+                    val lowerCanon = canon.lowercase(Locale.ROOT)
+                    if (lowerTok == lowerCanon) {
+                        replacement = canon
+                        break
+                    }
+                    if (lowerCanon.length >= 5 && lowerTok.length >= 5 && abs(lowerTok.length - lowerCanon.length) <= 1) {
+                        if (levenshteinAtMostOne(lowerTok, lowerCanon)) {
+                            replacement = canon
+                            break
+                        }
+                    }
+                }
+                replacement
+            }
+        }
+
+        // 2b. CJK / Katakana canonical terms (length >= 3, same-length Hamming distance == 1)
+        val cjkCanonicals = entries
+            .map { it.canonical }
+            .filter { !isPureLatinTerm(it) && it.length >= 3 && it.none { c -> c.isWhitespace() } }
+            .distinct()
+            .sortedByDescending { it.length }
+        if (cjkCanonicals.isNotEmpty()) {
+            result = applyCjkFuzzyWindow(result, cjkCanonicals)
+        }
+
+        return result
+    }
+
+    fun matchTranslationTerms(sourceText: String, entries: List<GlossaryEntry>): List<Pair<String, String>> {
+        if (sourceText.isEmpty() || entries.isEmpty()) return emptyList()
+        val matched = ArrayList<Pair<String, String>>()
+        val seen = HashSet<String>()
+        for (e in entries) {
+            val target = e.targetTerm?.trim().orEmpty()
+            if (target.isEmpty() || e.canonical.isEmpty()) continue
+            val key = "${e.canonical}\u0001$target"
+            if (key in seen) continue
+            if (containsTerm(sourceText, e.canonical)) {
+                seen.add(key)
+                matched.add(e.canonical to target)
+                if (matched.size >= MAX_PROMPT_TERMS) break
+            }
+        }
+        return matched
+    }
+
+    /**
+     * Official Tencent Hy-MT3 Terminology Intervention prompt template verified against
+     * `Tencent-Hunyuan/Hy-MT3/README_CN.md`.
+     */
+    fun buildHyMt3TerminologyPrompt(
+        text: String,
+        targetLangCode: String,
+        englishTargetName: String,
+        matchedTerms: List<Pair<String, String>>
+    ): String {
+        val code = targetLangCode.lowercase(Locale.ROOT)
+        val isZhTw = code == "zh-tw" || code == "zh-hant"
+        val isZhCn = code == "zh-cn" || code == "zh-hans" || code == "zh"
+
+        if (matchedTerms.isEmpty()) {
+            return when {
+                isZhTw -> "将以下文本翻译为繁体中文，注意只需要输出翻译后的结果，不要额外解释：\n\n$text"
+                isZhCn -> "将以下文本翻译为中文，注意只需要输出翻译后的结果，不要额外解释：\n\n$text"
+                else -> "Translate the following text into $englishTargetName. Note that you should only output the translated result without any additional explanation:\n\n$text"
+            }
+        }
+
+        val sb = StringBuilder()
+        if (isZhTw || isZhCn) {
+            sb.append("参考下面的翻译：\n")
+            for ((src, tgt) in matchedTerms) {
+                sb.append(src).append(" 翻译成 ").append(tgt).append('\n')
+            }
+            val tgtLabel = if (isZhTw) "繁体中文" else "中文"
+            sb.append("将以下文本翻译为").append(tgtLabel)
+                .append("，注意只需要输出翻译后的结果，不要额外解释：\n\n")
+                .append(text)
+        } else {
+            sb.append("Reference the following translations:\n")
+            for ((src, tgt) in matchedTerms) {
+                sb.append(src).append(" translates to ").append(tgt).append('\n')
+            }
+            sb.append("\nTranslate the following text into ").append(englishTargetName)
+                .append(". Note that you must ONLY output the translated result without any additional explanation:\n\n")
+                .append(text)
+        }
+        return sb.toString()
+    }
+
+    fun buildLlmTerminologyHint(matchedTerms: List<Pair<String, String>>): String {
+        if (matchedTerms.isEmpty()) return ""
+        val pairs = matchedTerms.joinToString("; ") { "${it.first} -> ${it.second}" }
+        return "Use these exact term translations: $pairs."
+    }
+
+    fun applyPostTranslationGlossary(
+        sourceText: String,
+        translatedText: String,
+        entries: List<GlossaryEntry>
+    ): String {
+        if (translatedText.isEmpty() || entries.isEmpty()) return translatedText
+        var result = translatedText
+        for (e in entries) {
+            val desired = e.targetTerm?.trim().takeIf { !it.isNullOrEmpty() }
+            if (desired != null) {
+                if (e.canonical != desired && containsTerm(sourceText, e.canonical) && containsTerm(result, e.canonical)) {
+                    result = replaceTerm(result, e.canonical, desired)
+                }
+                for (alias in e.aliases) {
+                    if (alias.isNotEmpty() && alias != desired && containsTerm(result, alias)) {
+                        result = replaceTerm(result, alias, desired)
+                    }
+                }
+            } else {
+                // Pure hotword: fix leaked aliases and enforce canonical Latin casing
+                for (alias in e.aliases) {
+                    if (alias.isNotEmpty() && alias != e.canonical && containsTerm(result, alias)) {
+                        result = replaceTerm(result, alias, e.canonical)
+                    }
+                }
+                if (isPureLatinTerm(e.canonical) && containsTerm(result, e.canonical)) {
+                    result = replaceTerm(result, e.canonical, e.canonical)
+                }
+            }
+        }
+        return result
+    }
+
+    /**
+     * Re-applies explicit user `targetTerm` values verbatim after OpenCC conversion so a user's
+     * chosen Traditional/custom spelling is never altered.
+     */
+    fun preserveTargetTermsAfterOpenCc(
+        sourceText: String,
+        convertedText: String,
+        entries: List<GlossaryEntry>,
+        toTraditionalFn: (String) -> String
+    ): String {
+        if (convertedText.isEmpty() || entries.isEmpty()) return convertedText
+        var result = convertedText
+        for (e in entries) {
+            val target = e.targetTerm?.trim().orEmpty()
+            if (target.isEmpty() || !containsTerm(sourceText, e.canonical)) continue
+            val openCcTarget = toTraditionalFn(target)
+            if (openCcTarget != target && result.contains(openCcTarget)) {
+                result = result.replace(openCcTarget, target)
+            }
+        }
+        return result
+    }
+
+    private fun applyCjkFuzzyWindow(text: String, canonicals: List<String>): String {
+        val chars = text.toCharArray()
+        val sb = StringBuilder(text.length)
+        var i = 0
+        while (i < chars.size) {
+            var matched = false
+            for (canon in canonicals) {
+                val len = canon.length
+                if (i + len > chars.size) continue
+                var diff = 0
+                var allCompatibleScript = true
+                for (k in 0 until len) {
+                    val c = chars[i + k]
+                    val t = canon[k]
+                    if (c.isWhitespace() || c.code < 0x3000) {
+                        allCompatibleScript = false
+                        break
+                    }
+                    if (c != t) {
+                        diff++
+                        if (diff > 1) break
+                    }
+                }
+                if (allCompatibleScript && diff == 1) {
+                    sb.append(canon)
+                    i += len
+                    matched = true
+                    break
+                } else if (allCompatibleScript && diff == 0) {
+                    sb.append(canon)
+                    i += len
+                    matched = true
+                    break
+                }
+            }
+            if (!matched) {
+                sb.append(chars[i])
+                i++
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun containsTerm(text: String, term: String): Boolean {
+        if (term.isEmpty() || text.isEmpty()) return false
+        return if (isPureLatinTerm(term)) {
+            val regex = Regex("(?i)(?<![A-Za-z0-9])${Regex.escape(term)}(?![A-Za-z0-9])")
+            regex.containsMatchIn(text)
+        } else {
+            text.contains(term)
+        }
+    }
+
+    private fun replaceTerm(text: String, term: String, replacement: String): String {
+        if (term.isEmpty() || text.isEmpty()) return text
+        return if (isPureLatinTerm(term)) {
+            val regex = Regex("(?i)(?<![A-Za-z0-9])${Regex.escape(term)}(?![A-Za-z0-9])")
+            regex.replace(text) { replacement }
+        } else {
+            text.replace(term, replacement)
+        }
+    }
+
+    private fun isPureLatinTerm(term: String): Boolean {
+        if (term.isEmpty()) return false
+        return term.all { it.code < 0x0080 } && term.any { it.isLetterOrDigit() }
+    }
+
+    private fun levenshteinAtMostOne(a: String, b: String): Boolean {
+        val lenA = a.length
+        val lenB = b.length
+        if (abs(lenA - lenB) > 1) return false
+        if (lenA == lenB) {
+            var diffs = 0
+            for (i in 0 until lenA) {
+                if (a[i] != b[i]) {
+                    diffs++
+                    if (diffs > 1) return false
+                }
+            }
+            return diffs == 1
+        }
+        val shorter = if (lenA < lenB) a else b
+        val longer = if (lenA < lenB) b else a
+        var i = 0
+        var j = 0
+        var skipped = false
+        while (i < shorter.length && j < longer.length) {
+            if (shorter[i] == longer[j]) {
+                i++
+                j++
+            } else if (!skipped) {
+                skipped = true
+                j++
+            } else {
+                return false
+            }
+        }
+        return true
+    }
+}

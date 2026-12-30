@@ -146,7 +146,8 @@ public final class IOSGoogleDirectTranslator {
         sourceCodeHint: String,
         targetLanguage: TargetLanguage,
         isInterim: Bool = false,
-        bypassCache: Bool = false
+        bypassCache: Bool = false,
+        glossaryHash: String = ""
     ) async throws -> TranslationOutput {
         let cleanText = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanText.isEmpty else {
@@ -154,7 +155,7 @@ public final class IOSGoogleDirectTranslator {
         }
 
         let initialSl = Self.normalizeSlParam(sourceCodeHint)
-        let cacheKey = "\(cleanText)\u{1F}\(initialSl)\u{1F}\(targetLanguage.code)"
+        let cacheKey = "\(cleanText)\u{1F}\(initialSl)\u{1F}\(targetLanguage.code)\u{1F}\(glossaryHash)"
         if !bypassCache, let cached = getCache(cacheKey) {
             return cached
         }
@@ -203,7 +204,7 @@ public final class IOSGoogleDirectTranslator {
         if !bypassCache {
             putCache(cacheKey, out)
             if usedSl != initialSl {
-                putCache("\(cleanText)\u{1F}\(usedSl)\u{1F}\(targetLanguage.code)", out)
+                putCache("\(cleanText)\u{1F}\(usedSl)\u{1F}\(targetLanguage.code)\u{1F}\(glossaryHash)", out)
             }
         }
         return out
@@ -324,7 +325,8 @@ public final class IOSCustomApiTranslator {
         targetLanguage: TargetLanguage,
         endpointUrl: String,
         apiKey: String,
-        modelName: String
+        modelName: String,
+        matchedTerms: [(String, String)] = []
     ) async throws -> TranslationOutput {
         let trimmedUrl = endpointUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (trimmedUrl.hasPrefix("http://") || trimmedUrl.hasPrefix("https://")),
@@ -338,13 +340,15 @@ public final class IOSCustomApiTranslator {
 
         let model = modelName.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveModel = model.isEmpty ? "gpt-4o-mini" : model
+        let hint = GlossaryBiasing.buildLlmTerminologyHint(matchedTerms)
+        let hintSuffix = hint.isEmpty ? "" : " \(hint)"
         let bodyDict: [String: Any] = [
             "model": effectiveModel,
             "temperature": 0.1,
             "messages": [
                 [
                     "role": "system",
-                    "content": "You are a professional translator. Translate the user's text faithfully into \(targetLanguage.displayNameZh) (\(targetLanguage.code)). Output ONLY the translated text without explanations."
+                    "content": "You are a professional translator. Translate the user's text faithfully into \(targetLanguage.displayNameZh) (\(targetLanguage.code)). Output ONLY the translated text without explanations.\(hintSuffix)"
                 ],
                 [
                     "role": "user",
@@ -441,6 +445,8 @@ public final class IOSTranslationRouter {
         public let qwenVariant: IOSQwenModelVariant
         public let qwenUseMetal: Bool
         public let bypassCache: Bool
+        public let glossaryEntries: [GlossaryEntry]
+        public let glossaryHash: String
         public let onPartialTranslation: (@Sendable (String) -> Void)?
 
         public init(
@@ -457,6 +463,8 @@ public final class IOSTranslationRouter {
             qwenVariant: IOSQwenModelVariant = .qwen35_08B,
             qwenUseMetal: Bool = true,
             bypassCache: Bool = false,
+            glossaryEntries: [GlossaryEntry] = [],
+            glossaryHash: String = "",
             onPartialTranslation: (@Sendable (String) -> Void)? = nil
         ) {
             self.text = text
@@ -472,6 +480,8 @@ public final class IOSTranslationRouter {
             self.qwenVariant = qwenVariant
             self.qwenUseMetal = qwenUseMetal
             self.bypassCache = bypassCache
+            self.glossaryEntries = glossaryEntries
+            self.glossaryHash = glossaryHash
             self.onPartialTranslation = onPartialTranslation
         }
     }
@@ -497,23 +507,26 @@ public final class IOSTranslationRouter {
 
         // Pure-Chinese OpenCC shortcut (protects Japanese kanji sentences!)
         if targetBase == "zh" && ScriptLanguageResolver.isPureChineseCandidate(cleanText, sourceHint: req.sourceLanguage) {
-            let converted = (req.targetLanguage == .zhTW)
-                ? OpenCcBundleLoader.shared.toTraditional(cleanText)
-                : cleanText
-            return TranslationOutput(
-                translatedText: converted,
-                detectedSourceLanguageCode: "zh",
-                usedBackendLabel: (req.targetLanguage == .zhTW) ? "OpenCC 繁中轉換" : "原語言直出",
-                detectedConfidence: req.sourceLanguage == .zh ? 1.0 : 0.85
+            return postProcessZhTw(
+                TranslationOutput(
+                    translatedText: cleanText,
+                    detectedSourceLanguageCode: "zh",
+                    usedBackendLabel: (req.targetLanguage == .zhTW) ? "OpenCC 繁中轉換" : "原語言直出",
+                    detectedConfidence: req.sourceLanguage == .zh ? 1.0 : 0.85
+                ),
+                req: req
             )
         }
 
         if let strong = ScriptLanguageResolver.detectByScript(cleanText), strong.code == targetBase {
-            return TranslationOutput(
-                translatedText: cleanText,
-                detectedSourceLanguageCode: strong.code,
-                usedBackendLabel: "原語言直出",
-                detectedConfidence: strong.confidence
+            return postProcessZhTw(
+                TranslationOutput(
+                    translatedText: cleanText,
+                    detectedSourceLanguageCode: strong.code,
+                    usedBackendLabel: "原語言直出",
+                    detectedConfidence: strong.confidence
+                ),
+                req: req
             )
         }
 
@@ -529,7 +542,8 @@ public final class IOSTranslationRouter {
                     convertChineseToTraditional: req.convertChineseToTraditional,
                     isInterim: req.isInterim,
                     numThreads: req.numThreads,
-                    bypassCache: req.bypassCache
+                    bypassCache: req.bypassCache,
+                    glossaryHash: req.glossaryHash
                 )
                 return postProcessZhTw(out, req: req)
             } catch is CancellationError {
@@ -566,18 +580,22 @@ public final class IOSTranslationRouter {
                 numThreads: req.numThreads,
                 useMetal: req.qwenUseMetal,
                 bypassCache: req.bypassCache,
-                onPartial: partialHandler
+                onPartial: partialHandler,
+                glossaryEntries: req.glossaryEntries,
+                glossaryHash: req.glossaryHash
             )
             return postProcessZhTw(out, req: req)
 
         case .customApi:
+            let matchedTerms = GlossaryBiasing.matchTranslationTerms(sourceText: cleanText, entries: req.glossaryEntries)
             let out = try await customApi.translate(
                 text: cleanText,
                 sourceLanguage: req.sourceLanguage,
                 targetLanguage: req.targetLanguage,
                 endpointUrl: req.apiEndpoint,
                 apiKey: req.apiKey,
-                modelName: req.apiModel
+                modelName: req.apiModel,
+                matchedTerms: matchedTerms
             )
             return postProcessZhTw(out, req: req)
 
@@ -599,7 +617,8 @@ public final class IOSTranslationRouter {
                        convertChineseToTraditional: req.convertChineseToTraditional,
                        isInterim: req.isInterim,
                        numThreads: req.numThreads,
-                       bypassCache: req.bypassCache
+                       bypassCache: req.bypassCache,
+                       glossaryHash: req.glossaryHash
                    ) {
                     return postProcessZhTw(
                         TranslationOutput(
@@ -611,7 +630,7 @@ public final class IOSTranslationRouter {
                         req: req
                     )
                 }
-                let fb = try await googleDirect.translate(text: cleanText, sourceCodeHint: slHint, targetLanguage: req.targetLanguage, isInterim: req.isInterim, bypassCache: req.bypassCache)
+                let fb = try await googleDirect.translate(text: cleanText, sourceCodeHint: slHint, targetLanguage: req.targetLanguage, isInterim: req.isInterim, bypassCache: req.bypassCache, glossaryHash: req.glossaryHash)
                 return postProcessZhTw(
                     TranslationOutput(
                         translatedText: fb.translatedText,
@@ -626,7 +645,7 @@ public final class IOSTranslationRouter {
         case .hybridDirect:
             if !googleDirect.isInCooldown() {
                 do {
-                    let out = try await googleDirect.translate(text: cleanText, sourceCodeHint: slHint, targetLanguage: req.targetLanguage, isInterim: req.isInterim, bypassCache: req.bypassCache)
+                    let out = try await googleDirect.translate(text: cleanText, sourceCodeHint: slHint, targetLanguage: req.targetLanguage, isInterim: req.isInterim, bypassCache: req.bypassCache, glossaryHash: req.glossaryHash)
                     return postProcessZhTw(out, req: req)
                 } catch is CancellationError {
                     throw CancellationError()
@@ -639,7 +658,8 @@ public final class IOSTranslationRouter {
                            convertChineseToTraditional: req.convertChineseToTraditional,
                            isInterim: req.isInterim,
                            numThreads: req.numThreads,
-                           bypassCache: req.bypassCache
+                           bypassCache: req.bypassCache,
+                           glossaryHash: req.glossaryHash
                        ) {
                         return postProcessZhTw(
                             TranslationOutput(
@@ -667,7 +687,8 @@ public final class IOSTranslationRouter {
                        convertChineseToTraditional: req.convertChineseToTraditional,
                        isInterim: req.isInterim,
                        numThreads: req.numThreads,
-                       bypassCache: req.bypassCache
+                       bypassCache: req.bypassCache,
+                       glossaryHash: req.glossaryHash
                    ) {
                     return postProcessZhTw(
                         TranslationOutput(
@@ -689,9 +710,22 @@ public final class IOSTranslationRouter {
     }
 
     private func postProcessZhTw(_ out: TranslationOutput, req: RouteRequest) -> TranslationOutput {
-        guard req.targetLanguage == .zhTW else { return out }
+        var processed = GlossaryBiasing.applyPostTranslationGlossary(
+            sourceText: req.text,
+            translatedText: out.translatedText,
+            entries: req.glossaryEntries
+        )
+        if req.targetLanguage == .zhTW {
+            processed = OpenCcBundleLoader.shared.toTraditional(processed)
+            processed = GlossaryBiasing.preserveTargetTermsAfterOpenCc(
+                sourceText: req.text,
+                convertedText: processed,
+                entries: req.glossaryEntries,
+                toTraditionalFn: { OpenCcBundleLoader.shared.toTraditional($0) }
+            )
+        }
         return TranslationOutput(
-            translatedText: OpenCcBundleLoader.shared.toTraditional(out.translatedText),
+            translatedText: processed,
             detectedSourceLanguageCode: out.detectedSourceLanguageCode,
             usedBackendLabel: out.usedBackendLabel,
             detectedConfidence: out.detectedConfidence

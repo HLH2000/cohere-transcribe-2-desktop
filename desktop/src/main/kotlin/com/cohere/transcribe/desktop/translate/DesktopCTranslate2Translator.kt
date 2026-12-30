@@ -748,7 +748,8 @@ class DesktopCTranslate2Translator(
         isInterim: Boolean = false,
         lowLatencyMode: Boolean = false,
         numThreads: Int = DesktopPlatform.cpuCores.coerceIn(4, 8),
-        bypassCache: Boolean = false
+        bypassCache: Boolean = false,
+        glossaryHash: String = ""
     ): TranslationOutput = withContext(Dispatchers.IO) {
         val clean = text.trim()
         if (clean.isEmpty()) {
@@ -818,7 +819,7 @@ class DesktopCTranslate2Translator(
         )
 
         val forceTwFlag = targetLanguage == TargetLanguage.ZH_TW || convertChineseToTraditional
-        val cacheKey = "${detection.baseCode}|${targetLanguage.code}|$forceTwFlag|$preferredMode|$clean"
+        val cacheKey = "${detection.baseCode}|${targetLanguage.code}|$forceTwFlag|$preferredMode|$glossaryHash|$clean"
         if (!bypassCache) {
             synchronized(cacheLock) {
                 lruCache[cacheKey]?.let { return@withContext it }

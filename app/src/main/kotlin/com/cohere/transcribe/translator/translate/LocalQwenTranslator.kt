@@ -117,10 +117,12 @@ object QwenPromptHelper {
         sourceHint: CohereLanguage,
         targetLanguage: TargetLanguage,
         strictRetry: Boolean = false,
-        promptFamily: LlmPromptFamily = LlmPromptFamily.QWEN_NON_THINKING
+        promptFamily: LlmPromptFamily = LlmPromptFamily.QWEN_NON_THINKING,
+        glossaryHint: String = ""
     ): String {
         val targetDesc = targetLanguageEnglishName(targetLanguage)
         val cleanText = text.trim()
+        val hintSuffix = if (glossaryHint.isNotBlank()) " $glossaryHint" else ""
 
         if (promptFamily == LlmPromptFamily.GEMMA_TURN) {
             val gemmaTarget = when (targetLanguage) {
@@ -133,7 +135,9 @@ object QwenPromptHelper {
                 if (strictRetry) {
                     append("Translate the following sentence into ")
                     append(gemmaTarget)
-                    append(". Do not copy the original text: \"")
+                    append(". Do not copy the original text.")
+                    append(hintSuffix)
+                    append(" Sentence: \"")
                     append(escapedText)
                     append("\"")
                 } else {
@@ -142,6 +146,7 @@ object QwenPromptHelper {
                     append("\" into ")
                     append(gemmaTarget)
                     append(".")
+                    append(hintSuffix)
                 }
                 append("<end_of_turn>\n<start_of_turn>model\nThe ")
                 append(gemmaTarget)
@@ -151,17 +156,17 @@ object QwenPromptHelper {
 
         val systemInstruction = when {
             strictRetry && targetLanguage == TargetLanguage.ZH_TW ->
-                "你是專業字幕翻譯員。請將以下句子完整翻譯成現代白話的台灣繁體中文，嚴禁保留英文、日文或韓文原文，只輸出中文譯文。"
+                "你是專業字幕翻譯員。請將以下句子完整翻譯成現代白話的台灣繁體中文，嚴禁保留英文、日文或韓文原文，只輸出中文譯文。$hintSuffix"
             strictRetry && targetLanguage == TargetLanguage.ZH_CN ->
-                "你是专业字幕翻译员。请将以下句子完整翻译成现代白话的简体中文，严禁保留外语原文，只输出中文译文。"
+                "你是专业字幕翻译员。请将以下句子完整翻译成现代白话的简体中文，严禁保留外语原文，只输出中文译文。$hintSuffix"
             strictRetry ->
-                "You are a subtitle translator. Translate the entire text into natural $targetDesc. Do not copy the source language. Output only the translation."
+                "You are a subtitle translator. Translate the entire text into natural $targetDesc. Do not copy the source language. Output only the translation.$hintSuffix"
             targetLanguage == TargetLanguage.ZH_TW ->
-                "將以下外語字幕翻譯成自然口語的台灣繁體中文。只輸出繁體中文譯文，不要解釋。"
+                "將以下外語字幕翻譯成自然口語的台灣繁體中文。只輸出繁體中文譯文，不要解釋。$hintSuffix"
             targetLanguage == TargetLanguage.ZH_CN ->
-                "将以下外语字幕翻译成自然口语的简体中文。只输出简体中文译文，不要解释。"
+                "将以下外语字幕翻译成自然口语的简体中文。只输出简体中文译文，不要解释。$hintSuffix"
             else ->
-                "Translate the following subtitle into natural $targetDesc. Output only the $targetDesc translation, no explanations."
+                "Translate the following subtitle into natural $targetDesc. Output only the $targetDesc translation, no explanations.$hintSuffix"
         }
         return buildString {
             append("<|im_start|>system\n")
@@ -296,7 +301,8 @@ class QwenLlamaSession(
         cancelToken: CancellationToken = CancellationToken(),
         strictRetry: Boolean = false,
         usePromptCache: Boolean = true,
-        onPartialText: ((String) -> Unit)? = null
+        onPartialText: ((String) -> Unit)? = null,
+        glossaryHint: String = ""
     ): String {
         check(!closed) { "QwenLlamaSession 已關閉" }
         val clean = text.trim()
@@ -307,7 +313,8 @@ class QwenLlamaSession(
             sourceHint = sourceHint,
             targetLanguage = targetLanguage,
             strictRetry = strictRetry,
-            promptFamily = effectivePromptFamily
+            promptFamily = effectivePromptFamily,
+            glossaryHint = glossaryHint
         )
         val maxTokens = QwenPromptHelper.computeMaxTokens(clean, targetLanguage)
         val stops = QwenPromptHelper.stopStringsForFamily(effectivePromptFamily)
@@ -509,7 +516,9 @@ class LocalQwenTranslator(private val context: Context) : Closeable {
         detectedSourceOverride: String? = null,
         detectedConfidenceOverride: Float? = null,
         onPartialTranslation: ((String) -> Unit)? = null,
-        bypassCache: Boolean = false
+        bypassCache: Boolean = false,
+        glossaryEntries: List<com.cohere.transcribe.core.GlossaryEntry> = emptyList(),
+        glossaryHash: String = ""
     ): TranslationOutput = withContext(Dispatchers.Default) {
         val current = session
             ?: throw IllegalStateException("尚未載入本機 LLM 模型，請至「設定 → 本機離線 LLM 翻譯模型」下載並載入")
@@ -530,7 +539,12 @@ class LocalQwenTranslator(private val context: Context) : Closeable {
             ?: if (resolvedDetectedCode != "auto") 0.9f else 0.7f
 
         val activeId = _snapshot.value.activeVariant?.id.orEmpty()
-        val cacheKey = "$activeId|${sourceHint.code}|$resolvedDetectedCode|${targetLanguage.code}|$clean"
+        val effectiveHash = if (glossaryHash.isNotEmpty()) {
+            glossaryHash
+        } else {
+            com.cohere.transcribe.core.GlossaryBiasing.glossaryHash(glossaryEntries)
+        }
+        val cacheKey = "$activeId|${sourceHint.code}|$resolvedDetectedCode|${targetLanguage.code}|$effectiveHash|$clean"
         if (!bypassCache) {
             synchronized(cacheLock) {
                 lruCache[cacheKey]?.let {
@@ -573,6 +587,9 @@ class LocalQwenTranslator(private val context: Context) : Closeable {
                     } else {
                         null
                     }
+                    val termHint = com.cohere.transcribe.core.GlossaryBiasing.buildLlmTerminologyHint(
+                        com.cohere.transcribe.core.GlossaryBiasing.matchTranslationTerms(piece, glossaryEntries)
+                    )
 
                     var out = current.translateChunk(
                         text = piece,
@@ -581,8 +598,9 @@ class LocalQwenTranslator(private val context: Context) : Closeable {
                         isInterim = isInterim,
                         cancelToken = cancelToken,
                         strictRetry = false,
-                        usePromptCache = true,
-                        onPartialText = emitCombined
+                        usePromptCache = termHint.isEmpty(),
+                        onPartialText = emitCombined,
+                        glossaryHint = termHint
                     )
 
                     val needsRetry = !cancelToken.isCancelled &&
@@ -596,7 +614,8 @@ class LocalQwenTranslator(private val context: Context) : Closeable {
                             cancelToken = cancelToken,
                             strictRetry = true,
                             usePromptCache = false,
-                            onPartialText = emitCombined
+                            onPartialText = emitCombined,
+                            glossaryHint = termHint
                         )
                         if (retryOut.isNotBlank()) {
                             val retryLooksBad = ScriptLanguageResolver.looksUntranslated(

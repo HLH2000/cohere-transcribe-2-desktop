@@ -16,6 +16,15 @@
       "tintColor": "#38BDF8",
       "versions": [
         {
+          "version": "3.5.0",
+          "buildVersion": "10",
+          "date": "2026-12-30",
+          "localizedDescription": "全平台同步 v3.5.0：實測 11 段多語音檔比較 4 款 ASR 後採用「穩準雙模型」（綜合錯誤率 3.20%，中文優先 SenseVoice、日英由 Cohere 單次定稿零重寫）、單調 LocalAgreement-2 防回跳、自訂熱詞／專名詞表（Glossary + Hy-MT3 術語干預模板與 LLM/NMT 對齊），並修正 PiP 字幕關閉翻譯／原文／歷史句時的多餘空白。",
+          "downloadURL": "https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/download/v3.5.0-ios/CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa",
+          "size": 16720000,
+          "minOSVersion": "18.0"
+        },
+        {
           "version": "3.4.0",
           "buildVersion": "9",
           "date": "2026-12-29",
@@ -106,6 +115,15 @@
       "iconURL": "https://raw.githubusercontent.com/HLH2000/cohere-transcribe-2-desktop/main/ios/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
       "tintColor": "#10B981",
       "versions": [
+        {
+          "version": "3.5.0",
+          "buildVersion": "10",
+          "date": "2026-12-30",
+          "localizedDescription": "全平台同步 v3.5.0：實測 11 段多語音檔後採用「穩準雙模型」（綜合錯誤率 3.20%）、單調 LocalAgreement-2、自訂熱詞／專名詞表（Glossary + Hy-MT3 術語干預模板與 LLM/NMT 對齊），並修正 PiP 字幕多餘空白。",
+          "downloadURL": "https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/download/v3.5.0-ios/CohereTranscribe2-iOS-iPadOS-SingleApp-NoExt-unsigned.ipa",
+          "size": 16320000,
+          "minOSVersion": "18.0"
+        },
         {
           "version": "3.4.0",
           "buildVersion": "9",

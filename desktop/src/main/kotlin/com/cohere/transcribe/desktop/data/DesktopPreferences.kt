@@ -279,7 +279,11 @@ class DesktopPreferences(
 
     var asrExecutionMode: com.cohere.transcribe.core.AsrExecutionMode
         get() = com.cohere.transcribe.core.AsrExecutionMode.fromId(
-            getString("asr_execution_mode", com.cohere.transcribe.core.AsrExecutionMode.DUAL_MODEL.id)
+            getString("asr_execution_mode", com.cohere.transcribe.core.AsrExecutionMode.DUAL_PREVIEW_COHERE_FINAL.id)
         )
         set(value) = putString("asr_execution_mode", value.id)
+
+    var userGlossaryText: String
+        get() = getString("user_glossary_text", "")
+        set(value) = putString("user_glossary_text", value)
 }

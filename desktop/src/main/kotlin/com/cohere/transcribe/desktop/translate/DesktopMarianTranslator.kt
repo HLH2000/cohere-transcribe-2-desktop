@@ -845,7 +845,8 @@ class DesktopMarianTranslator(
         convertChineseToTraditional: Boolean = true,
         isInterim: Boolean = false,
         numThreads: Int = DesktopPlatform.cpuCores.coerceIn(4, 8),
-        bypassCache: Boolean = false
+        bypassCache: Boolean = false,
+        glossaryHash: String = ""
     ): TranslationOutput = withContext(Dispatchers.Default) {
         val clean = text.trim()
         if (clean.isEmpty()) {
@@ -857,7 +858,7 @@ class DesktopMarianTranslator(
         val tgtBase = targetLanguage.code.lowercase().substringBefore('-').let { if (it == "cmn") "zh" else it }
 
         val forceTwFlag = targetLanguage == TargetLanguage.ZH_TW || convertChineseToTraditional
-        val cacheKey = "$srcBase|${targetLanguage.code}|$forceTwFlag|$clean"
+        val cacheKey = "$srcBase|${targetLanguage.code}|$forceTwFlag|$glossaryHash|$clean"
         if (!bypassCache) {
             synchronized(cacheLock) {
                 lruCache[cacheKey]?.let { return@withContext it }

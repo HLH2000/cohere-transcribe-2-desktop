@@ -196,9 +196,13 @@ class AppPreferences(context: Context) {
 
     var asrExecutionMode: com.cohere.transcribe.core.AsrExecutionMode
         get() = com.cohere.transcribe.core.AsrExecutionMode.fromId(
-            prefs.getString("asr_execution_mode", com.cohere.transcribe.core.AsrExecutionMode.DUAL_MODEL.id)
+            prefs.getString("asr_execution_mode", com.cohere.transcribe.core.AsrExecutionMode.DUAL_PREVIEW_COHERE_FINAL.id)
         )
         set(value) = prefs.edit().putString("asr_execution_mode", value.id).apply()
+
+    var userGlossaryText: String
+        get() = prefs.getString(KEY_USER_GLOSSARY_TEXT, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_USER_GLOSSARY_TEXT, value).apply()
 
     companion object {
         private const val CURRENT_SCHEMA_VERSION = 5
@@ -233,5 +237,6 @@ class AppPreferences(context: Context) {
         private const val KEY_ONBOARDING_DISMISSED = "onboarding_dismissed"
         private const val KEY_AUTO_VAD_ENABLED = "auto_vad_enabled"
         private const val KEY_OVERLAY_HISTORY_LINES = "overlay_history_lines"
+        private const val KEY_USER_GLOSSARY_TEXT = "user_glossary_text"
     }
 }

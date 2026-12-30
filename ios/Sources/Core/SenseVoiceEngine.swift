@@ -40,6 +40,34 @@ public struct SenseVoiceResult: Sendable {
     public let featureTimeMs: Int64
     public let inferenceTimeMs: Int64
     public let rtf: Double
+    public let avgLogProb: Float
+    public let avgMargin: Float
+
+    public init(
+        text: String,
+        detectedLanguageCode: String,
+        emotionTag: String,
+        eventTag: String,
+        isSpeechEvent: Bool,
+        audioDurationSec: Double,
+        featureTimeMs: Int64,
+        inferenceTimeMs: Int64,
+        rtf: Double,
+        avgLogProb: Float = -0.25,
+        avgMargin: Float = 2.0
+    ) {
+        self.text = text
+        self.detectedLanguageCode = detectedLanguageCode
+        self.emotionTag = emotionTag
+        self.eventTag = eventTag
+        self.isSpeechEvent = isSpeechEvent
+        self.audioDurationSec = audioDurationSec
+        self.featureTimeMs = featureTimeMs
+        self.inferenceTimeMs = inferenceTimeMs
+        self.rtf = rtf
+        self.avgLogProb = avgLogProb
+        self.avgMargin = avgMargin
+    }
 }
 
 /// Thread-safe non-autoregressive CTC ONNX engine for SenseVoice-Small INT8 on iOS/iPadOS.
@@ -187,18 +215,26 @@ public final class SenseVoiceEngine {
         let totalFrames = logits.shape[1].intValue
         let vocabSize = logits.shape[2].intValue
         var ids = [Int](repeating: 0, count: totalFrames)
+        var frameBestVals = [Float](repeating: 0, count: totalFrames)
+        var frameMargins = [Float](repeating: 0, count: totalFrames)
         for t in 0..<totalFrames {
             let base = t * vocabSize
             var bestIdx = 0
             var bestVal = ptr[base]
+            var secondVal = -Float.greatestFiniteMagnitude
             for v in 1..<vocabSize {
                 let candidate = ptr[base + v]
                 if candidate > bestVal {
+                    secondVal = bestVal
                     bestVal = candidate
                     bestIdx = v
+                } else if candidate > secondVal {
+                    secondVal = candidate
                 }
             }
             ids[t] = bestIdx
+            frameBestVals[t] = bestVal
+            frameMargins[t] = secondVal > -Float.greatestFiniteMagnitude * 0.5 ? (bestVal - secondVal) : 0
         }
 
         let langTag = ids.count > 0 ? tokenAt(ids[0]) : ""
@@ -209,6 +245,9 @@ public final class SenseVoiceEngine {
         var piece = ""
         piece.reserveCapacity(ids.count * 2)
         var prevId = -1
+        var logProbSum: Float = 0
+        var marginSum: Float = 0
+        var emittedCount: Int = 0
         if ids.count > 4 {
             for i in 4..<ids.count {
                 let tid = ids[i]
@@ -216,11 +255,23 @@ public final class SenseVoiceEngine {
                     let tok = tokenAt(tid)
                     if !(tok.hasPrefix("<|") && tok.hasSuffix("|>")) {
                         piece.append(tok)
+                        let base = i * vocabSize
+                        let maxVal = frameBestVals[i]
+                        var sumExp: Float = 0
+                        for v in 0..<vocabSize {
+                            sumExp += expf(ptr[base + v] - maxVal)
+                        }
+                        let logProb = -logf(max(sumExp, 1e-12))
+                        logProbSum += logProb
+                        marginSum += frameMargins[i]
+                        emittedCount += 1
                     }
                 }
                 prevId = tid
             }
         }
+        let avgLogProb: Float = emittedCount > 0 ? (logProbSum / Float(emittedCount)) : -1.5
+        let avgMargin: Float = emittedCount > 0 ? (marginSum / Float(emittedCount)) : 0.0
         let text = piece.replacingOccurrences(of: "\u{2581}", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
         let contentChars = text.filter { $0.isLetter || $0.isNumber }.count
         let isNonSpeech = Self.nonSpeechEvents.contains(eventTag) || detectedLang == "nospeech"
@@ -238,7 +289,9 @@ public final class SenseVoiceEngine {
             audioDurationSec: durationSec,
             featureTimeMs: featMs,
             inferenceTimeMs: elapsedMs,
-            rtf: rtf
+            rtf: rtf,
+            avgLogProb: avgLogProb,
+            avgMargin: avgMargin
         )
     }
 

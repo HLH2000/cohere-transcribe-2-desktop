@@ -26,8 +26,13 @@ class IncrementalClauseTranslator(
 
     fun cachedCount(): Int = synchronized(lock) { clauseCache.size }
 
-    fun makeClauseKey(src: String, tgt: String, backend: String, text: String): String =
-        buildKey(src, tgt, backend, text)
+    fun makeClauseKey(
+        src: String,
+        tgt: String,
+        backend: String,
+        text: String,
+        glossaryHash: String = ""
+    ): String = buildKey(src, tgt, backend, text, glossaryHash)
 
     fun getClause(key: String): String? = getCached(key)
 
@@ -44,6 +49,7 @@ class IncrementalClauseTranslator(
         backendTag: String,
         isInterim: Boolean,
         bypassCache: Boolean = false,
+        glossaryHash: String = "",
         translateRaw: (String) -> String
     ): IncrementalResult {
         val clean = text.trim()
@@ -54,7 +60,7 @@ class IncrementalClauseTranslator(
             return IncrementalResult(translateRaw(clean).trim(), 0, 1)
         }
 
-        val fullKey = buildKey(srcCode, tgtCode, backendTag, clean)
+        val fullKey = buildKey(srcCode, tgtCode, backendTag, clean, glossaryHash)
         getCached(fullKey)?.let {
             return IncrementalResult(it, 1, 1)
         }
@@ -71,7 +77,7 @@ class IncrementalClauseTranslator(
         val translatedParts = ArrayList<String>(clauses.size)
         var reused = 0
         for (clause in clauses) {
-            val cKey = buildKey(srcCode, tgtCode, backendTag, clause)
+            val cKey = buildKey(srcCode, tgtCode, backendTag, clause, glossaryHash)
             val hit = getCached(cKey)
             if (hit != null) {
                 translatedParts.add(hit)
@@ -104,11 +110,21 @@ class IncrementalClauseTranslator(
     }
 
     @PublishedApi
-    internal fun buildKey(src: String, tgt: String, backend: String, text: String): String =
+    internal fun buildKey(
+        src: String,
+        tgt: String,
+        backend: String,
+        text: String,
+        glossaryHash: String = ""
+    ): String = if (glossaryHash.isEmpty()) {
         "${src.lowercase()}|${tgt.lowercase()}|$backend|$text"
+    } else {
+        "${src.lowercase()}|${tgt.lowercase()}|$backend|$glossaryHash|$text"
+    }
 
     companion object {
-        private val CLAUSE_DELIMITERS = charArrayOf('。', '！', '？', '!', '?', '；', ';', '，', ',')
+        // Strong sentence boundaries only — never split on commas which break SOV<->SVO reordering.
+        private val CLAUSE_DELIMITERS = charArrayOf('。', '！', '？', '!', '?', '；', ';')
 
         fun splitIntoClauses(text: String): List<String> {
             val clean = text.trim()

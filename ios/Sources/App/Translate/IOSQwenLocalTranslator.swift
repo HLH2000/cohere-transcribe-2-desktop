@@ -157,25 +157,28 @@ public enum IOSQwenPromptHelper {
         text: String,
         sourceHint: CohereLanguage,
         targetLanguage: TargetLanguage,
-        strictRetry: Bool = false
+        strictRetry: Bool = false,
+        matchedTerms: [(String, String)] = []
     ) -> String {
         let targetDesc = targetLanguageEnglishName(targetLanguage)
         let cleanText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hint = GlossaryBiasing.buildLlmTerminologyHint(matchedTerms)
+        let hintSuffix = hint.isEmpty ? "" : " \(hint)"
 
         let systemInstruction: String
         switch (strictRetry, targetLanguage) {
         case (true, .zhTW):
-            systemInstruction = "你是專業字幕翻譯員。請將以下句子完整翻譯成現代白話的台灣繁體中文，嚴禁保留英文、日文或韓文原文，只輸出中文譯文。"
+            systemInstruction = "你是專業字幕翻譯員。請將以下句子完整翻譯成現代白話的台灣繁體中文，嚴禁保留英文、日文或韓文原文，只輸出中文譯文。\(hintSuffix)"
         case (true, .zhCN):
-            systemInstruction = "你是专业字幕翻译员。请将以下句子完整翻译成现代白话的简体中文，严禁保留外语原文，只输出中文译文。"
+            systemInstruction = "你是专业字幕翻译员。请将以下句子完整翻译成现代白话的简体中文，严禁保留外语原文，只输出中文译文。\(hintSuffix)"
         case (true, _):
-            systemInstruction = "You are a subtitle translator. Translate the entire text into natural \(targetDesc). Do not copy the source language. Output only the translation."
+            systemInstruction = "You are a subtitle translator. Translate the entire text into natural \(targetDesc). Do not copy the source language. Output only the translation.\(hintSuffix)"
         case (false, .zhTW):
-            systemInstruction = "將以下外語字幕翻譯成自然口語的台灣繁體中文。只輸出繁體中文譯文，不要解釋。"
+            systemInstruction = "將以下外語字幕翻譯成自然口語的台灣繁體中文。只輸出繁體中文譯文，不要解釋。\(hintSuffix)"
         case (false, .zhCN):
-            systemInstruction = "将以下外语字幕翻译成自然口语的简体中文。只输出简体中文译文，不要解释。"
+            systemInstruction = "将以下外语字幕翻译成自然口语的简体中文。只输出简体中文译文，不要解释。\(hintSuffix)"
         case (false, _):
-            systemInstruction = "Translate the following subtitle into natural \(targetDesc). Output only the \(targetDesc) translation, no explanations."
+            systemInstruction = "Translate the following subtitle into natural \(targetDesc). Output only the \(targetDesc) translation, no explanations.\(hintSuffix)"
         }
 
         return "<|im_start|>system\n\(systemInstruction)<|im_end|>\n"
@@ -478,7 +481,9 @@ public final class IOSQwenLocalTranslator: NSObject, ObservableObject {
         numThreads: Int,
         useMetal: Bool,
         bypassCache: Bool = false,
-        onPartial: (@Sendable (String) -> Void)? = nil
+        onPartial: (@Sendable (String) -> Void)? = nil,
+        glossaryEntries: [GlossaryEntry] = [],
+        glossaryHash: String = ""
     ) async throws -> TranslationOutput {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else {
@@ -486,7 +491,7 @@ public final class IOSQwenLocalTranslator: NSObject, ObservableObject {
         }
 
         let detected = IOSOfflineLanguageDetector.detectBaseCode(clean, configuredSource: sourceLanguage)
-        let cacheKey = "\(preferredVariant.rawValue)|\(detected.code)|\(targetLanguage.code)|\(clean)"
+        let cacheKey = "\(preferredVariant.rawValue)|\(detected.code)|\(targetLanguage.code)|\(glossaryHash)|\(clean)"
         if !bypassCache, let cached = getCache(cacheKey) {
             onPartial?(cached.translatedText)
             return cached
@@ -514,13 +519,15 @@ public final class IOSQwenLocalTranslator: NSObject, ObservableObject {
                         let piece = chunk.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !piece.isEmpty else { continue }
                         let prefix = parts.joined(separator: addSpace ? " " : "")
+                        let matchedTerms = GlossaryBiasing.matchTranslationTerms(sourceText: piece, entries: glossaryEntries)
 
                         let runChunk: (Bool) throws -> String = { strict in
                             let prompt = IOSQwenPromptHelper.buildNonThinkingTranslationPrompt(
                                 text: piece,
                                 sourceHint: sourceLanguage,
                                 targetLanguage: targetLanguage,
-                                strictRetry: strict
+                                strictRetry: strict,
+                                matchedTerms: matchedTerms
                             )
                             let maxTok = IOSQwenPromptHelper.computeMaxTokens(text: piece, targetLanguage: targetLanguage)
                             let timeoutMs = isInterim ? 2200 : 12000

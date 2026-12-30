@@ -50,6 +50,7 @@ fun main() = application {
     }
 
     val liveState by hub.liveOverlayState.collectAsState()
+    val autoTranslate by hub.autoTranslateFlow.collectAsState()
 
     CompositionLocalProvider(
         LocalUiLanguage provides resolvedLang,
@@ -103,6 +104,7 @@ fun main() = application {
                 DesktopFloatingOverlayWindow(
                     state = liveState,
                     showOriginal = overlayShowOriginal,
+                    autoTranslate = autoTranslate,
                     fontSizeSp = overlayFontSizeSp,
                     clickThrough = overlayClickThrough,
                     widthPreset = overlayWidthPreset,

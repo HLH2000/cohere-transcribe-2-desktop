@@ -1123,6 +1123,10 @@ fun DesktopMainScreen(
                         asrExecutionMode = mode
                         hub.prefs.asrExecutionMode = mode
                     },
+                    userGlossaryText = hub.glossaryTextFlow.collectAsState().value,
+                    onUserGlossaryTextChanged = { raw ->
+                        hub.setUserGlossaryText(raw)
+                    },
                     senseVoiceState = senseVoiceState,
                     onDownloadSenseVoice = {
                         scope.launch {
@@ -1274,7 +1278,7 @@ fun DesktopMainScreen(
                     autoTranslate = autoTranslate,
                     onAutoTranslateChanged = {
                         autoTranslate = it
-                        hub.prefs.autoTranslate = it
+                        hub.setAutoTranslate(it)
                     },
                     convertTw = convertTw,
                     onConvertTwChanged = {
@@ -2759,6 +2763,8 @@ private fun ModelsAndSettingsPane(
     onRunBenchmark: () -> Unit,
     asrExecutionMode: com.cohere.transcribe.core.AsrExecutionMode,
     onAsrExecutionModeChanged: (com.cohere.transcribe.core.AsrExecutionMode) -> Unit,
+    userGlossaryText: String,
+    onUserGlossaryTextChanged: (String) -> Unit,
     senseVoiceState: DesktopEngineHub.DesktopSenseVoiceState,
     onDownloadSenseVoice: () -> Unit,
     onCancelSenseVoiceDownload: () -> Unit,
@@ -2998,7 +3004,8 @@ private fun ModelsAndSettingsPane(
                                     label = {
                                         Text(
                                             when (mode) {
-                                                com.cohere.transcribe.core.AsrExecutionMode.DUAL_MODEL -> pickText(lang, "雙模型穩定 (推薦)", "Dual-Model (Rec)", "デュアル安定 (推奨)", "이중 모델 (권장)", "双模型稳定 (推荐)")
+                                                com.cohere.transcribe.core.AsrExecutionMode.DUAL_PREVIEW_COHERE_FINAL -> pickText(lang, "穩準雙模型 (推薦預設)", "Stable Dual (Default)", "安定デュアル (既定)", "안정 듀얼 (권장)", "稳准双模型 (推荐默认)")
+                                                com.cohere.transcribe.core.AsrExecutionMode.DUAL_MODEL -> pickText(lang, "極速雙模型 (精修)", "Turbo Dual (Refine)", "高速デュアル (精修)", "고속 듀얼 (보정)", "极速双模型 (精修)")
                                                 com.cohere.transcribe.core.AsrExecutionMode.FAST_STREAMING -> pickText(lang, "極速 SenseVoice", "Fast SenseVoice", "高速 SenseVoice", "초고속 SenseVoice", "极速 SenseVoice")
                                                 com.cohere.transcribe.core.AsrExecutionMode.COHERE_ONLY -> pickText(lang, "高精度 Cohere", "Cohere Only", "高精度 Cohere", "고정밀 Cohere", "高精度 Cohere")
                                             },
@@ -3010,9 +3017,10 @@ private fun ModelsAndSettingsPane(
                         }
                         Text(
                             when (asrExecutionMode) {
-                                com.cohere.transcribe.core.AsrExecutionMode.DUAL_MODEL -> pickText(lang, "SenseVoice 秒出穩定草稿與首句，Cohere 背景非阻塞精修同格取代（支援中／英／日／韓；他語自動走 Cohere）", "SenseVoice delivers instant stable drafts & commits; Cohere refines in-place asynchronously (ZH/EN/JA/KO).", "SenseVoice が先行表示し、Cohere が背景で同枠を高精度に精修します。", "SenseVoice가 즉시 초안을 표시하고 Cohere가 백그라운드에서 같은 줄을 정밀 보정합니다.", "SenseVoice 秒出稳定草稿与首句，Cohere 后台非阻塞精修同格替换（支持中/英/日/韩）")
+                                com.cohere.transcribe.core.AsrExecutionMode.DUAL_PREVIEW_COHERE_FINAL -> pickText(lang, "SenseVoice 負責即時預覽；終稿依語言自動路由一次出句（中/粵用 SenseVoice、日/英用 Cohere），11 段實測綜合錯誤率 3.20%、零改字閃爍。", "SenseVoice drives live previews; each final line commits once via the best engine per language (ZH/YUE: SenseVoice, JA/EN: Cohere) — 3.20% combined error, zero rewrite flash.", "SenseVoice がリアルタイム下書きを担当し、確定文は言語別最適エンジンで1回のみ出力（中：SenseVoice、日/英：Cohere・総合誤り率 3.20%）。", "SenseVoice가 실시간 초안을 담당하고 확정 문장은 언어별 최적 엔진으로 한 번만 출력 (종합 오류율 3.20%).", "SenseVoice 负责实时预览；终稿按语言自动路由一次出句（中/粤用 SenseVoice、日/英用 Cohere），11 段实测综合错误率 3.20%、零改字闪烁。")
+                                com.cohere.transcribe.core.AsrExecutionMode.DUAL_MODEL -> pickText(lang, "SenseVoice 秒出穩定草稿與首句，Cohere 背景非阻塞精修同格取代（內建中文抗 BGM 保護；日／英自動走 Cohere 精修）。", "SenseVoice delivers instant stable drafts & commits; Cohere refines in-place asynchronously (with Chinese BGM protection).", "SenseVoice が先行表示し、Cohere が背景で同枠を高精度に精修します（中国語 BGM 保護付き）。", "SenseVoice가 즉시 초안을 표시하고 Cohere가 백그라운드에서 보정합니다 (중국어 BGM 보호).", "SenseVoice 秒出稳定草稿与首句，Cohere 后台非阻塞精修同格替换（内置中文抗 BGM 保护）。")
                                 com.cohere.transcribe.core.AsrExecutionMode.FAST_STREAMING -> pickText(lang, "僅用 SenseVoice-Small INT8（RTF ~0.06，耗電最低），適合中／英／日／韓／粵即時串流。", "Standalone SenseVoice-Small INT8 (RTF ~0.06, lowest load) for ZH/EN/JA/KO/YUE.", "SenseVoice-Small 単体（RTF 約 0.06・最軽量）日中英韓広東語向け。", "SenseVoice-Small 단독 (RTF 약 0.06, 최저 부하) 중/영/일/한/광둥어.", "仅用 SenseVoice-Small INT8（RTF ~0.06，最低负载），支持中/英/日/韩/粤。")
-                                com.cohere.transcribe.core.AsrExecutionMode.COHERE_ONLY -> pickText(lang, "單模 Cohere Transcribe 2.0：完整 14 語自動偵測與最高專有名詞／標點精準度。", "Single-model Cohere 2.0: full 14-language support with best punctuation accuracy.", "Cohere 2.0 単体：14 言語完全対応・最高精度。", "Cohere 2.0 단독: 14개 언어 전체 지원 · 최고 정확도.", "单模 Cohere Transcribe 2.0：完整 14 语自动检测与最高标点精度。")
+                                com.cohere.transcribe.core.AsrExecutionMode.COHERE_ONLY -> pickText(lang, "單模 Cohere Transcribe 2.0：完整 14 語自動偵測與最高日／歐語標點精準度。", "Single-model Cohere 2.0: full 14-language support with best JA/EN/EU punctuation accuracy.", "Cohere 2.0 単体：14 言語完全対応・日英欧最高精度。", "Cohere 2.0 단독: 14개 언어 전체 지원 · 일/영/유럽어 최고 정확도.", "单模 Cohere Transcribe 2.0：完整 14 语自动检测与最高日/欧语标点精度。")
                             },
                             fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -3339,6 +3347,108 @@ private fun ModelsAndSettingsPane(
                 // STEP 2: TRANSLATION ENGINE (SECOND!)
                 // ─────────────────────────────────────────────────────────────
                 SettingsSubTab.STEP2_TRANSLATION -> {
+                    var glossaryExpanded by remember { mutableStateOf(userGlossaryText.isNotBlank()) }
+                    val parsedGlossaryCount = remember(userGlossaryText) {
+                        com.cohere.transcribe.core.GlossaryBiasing.parse(userGlossaryText).size
+                    }
+                    SectionCard(
+                        pickText(
+                            lang,
+                            "熱詞／專名詞表（Glossary • 已設定 $parsedGlossaryCount 條）",
+                            "Glossary / Hotwords ($parsedGlossaryCount entries)",
+                            "用語集・ホットワード（$parsedGlossaryCount 件）",
+                            "용어집 / 핫워드 (${parsedGlossaryCount}개)",
+                            "热词/专名词表（Glossary • 已设置 $parsedGlossaryCount 条）"
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                pickText(
+                                    lang,
+                                    "ASR 詞彙對齊 + Hy-MT3 官方術語干預模板（也支援 TranslateGemma／LLM／NMT）",
+                                    "ASR alignment + official Hy-MT3 Terminology Intervention (also TranslateGemma/LLM/NMT)",
+                                    "ASR 補正＋Hy-MT3 公式用語介入テンプレート",
+                                    "ASR 정렬 + Hy-MT3 공식 용어 개입 템플릿",
+                                    "ASR 词汇对齐 + Hy-MT3 官方术语干预模板（也支持 TranslateGemma/LLM/NMT）"
+                                ),
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = { glossaryExpanded = !glossaryExpanded }) {
+                                Text(
+                                    if (glossaryExpanded) {
+                                        pickText(lang, "收合 ▲", "Collapse ▲", "閉じる ▲", "접기 ▲", "收起 ▲")
+                                    } else {
+                                        pickText(lang, "展開編輯 ▼", "Edit ▼", "編集 ▼", "편집 ▼", "展开编辑 ▼")
+                                    },
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
+                        if (glossaryExpanded) {
+                            Text(
+                                pickText(
+                                    lang,
+                                    "每行一條：誤聽1|誤聽2 => 正確詞、原文 -> 譯文、誤聽 => 原文 -> 譯文，或直接填專有名詞。",
+                                    "One per line: alias1|alias2 => canonical, src -> tgt, alias => src -> tgt, or plain hotword.",
+                                    "1行1件：誤認識 => 正解、原文 -> 訳語、または固有名詞。",
+                                    "줄당 1개: 오인식 => 정답, 원문 -> 번역, 또는 고유명사.",
+                                    "每行一条：误听1|误听2 => 正确词、原文 -> 译文、误听 => 原文 -> 译文，或直接填专有名词。"
+                                ),
+                                fontSize = 10.5.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            OutlinedTextField(
+                                value = userGlossaryText,
+                                onValueChange = onUserGlossaryTextChanged,
+                                modifier = Modifier.fillMaxWidth().height(118.dp),
+                                textStyle = androidx.compose.ui.text.TextStyle(fontSize = 12.sp),
+                                placeholder = {
+                                    Text(
+                                        "クライエント => クライアント -> 客戶端\n三菱酸线肝 => 三磷酸腺苷 -> ATP\nWi-Fi",
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                OutlinedButton(onClick = {
+                                    val next = listOf(userGlossaryText.trim(), com.cohere.transcribe.core.GlossaryBiasing.PRESET_VTUBER_ANIME)
+                                        .filter { it.isNotEmpty() }.joinToString("\n\n")
+                                    onUserGlossaryTextChanged(next)
+                                }) {
+                                    Text(pickText(lang, "+ VTuber / 動畫", "+ VTuber/Anime", "+ VTuber/アニメ", "+ 버튜버/애니", "+ VTuber/动画"), fontSize = 11.sp)
+                                }
+                                OutlinedButton(onClick = {
+                                    val next = listOf(userGlossaryText.trim(), com.cohere.transcribe.core.GlossaryBiasing.PRESET_GAMING)
+                                        .filter { it.isNotEmpty() }.joinToString("\n\n")
+                                    onUserGlossaryTextChanged(next)
+                                }) {
+                                    Text(pickText(lang, "+ 遊戲術語", "+ Gaming", "+ ゲーム", "+ 게임", "+ 游戏术语"), fontSize = 11.sp)
+                                }
+                                OutlinedButton(onClick = {
+                                    val next = listOf(userGlossaryText.trim(), com.cohere.transcribe.core.GlossaryBiasing.PRESET_TECH_TERMS)
+                                        .filter { it.isNotEmpty() }.joinToString("\n\n")
+                                    onUserGlossaryTextChanged(next)
+                                }) {
+                                    Text(pickText(lang, "+ 技術 / 專有名詞", "+ Tech/Terms", "+ 技術用語", "+ 기술/전문어", "+ 技术/专有名词"), fontSize = 11.sp)
+                                }
+                                if (userGlossaryText.isNotBlank()) {
+                                    TextButton(onClick = { onUserGlossaryTextChanged("") }) {
+                                        Text(pickText(lang, "清空詞表", "Clear", "消去", "비우기", "清空词表"), fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     SectionCard(strings.sectionTranslationEngine) {
                         SettingSwitch(strings.autoTranslateLabel, autoTranslate, onAutoTranslateChanged)
                         SettingSwitch(strings.convertTraditionalDesktop, convertTw, onConvertTwChanged)

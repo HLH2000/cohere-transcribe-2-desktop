@@ -112,6 +112,7 @@ fun ModelsSettingsTab(
     onApplyBenchmarkRecommendation: () -> Unit,
     onBenchAudioPresetSelected: (String) -> Unit = {},
     onAsrExecutionModeSelected: (com.cohere.transcribe.core.AsrExecutionMode) -> Unit = {},
+    onUserGlossaryTextChanged: (String) -> Unit = {},
     onDownloadSenseVoice: () -> Unit = {},
     onCancelSenseVoiceDownload: () -> Unit = {},
     onLoadSenseVoice: () -> Unit = {},
@@ -282,7 +283,8 @@ fun ModelsSettingsTab(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         val modes = listOf(
-                            com.cohere.transcribe.core.AsrExecutionMode.DUAL_MODEL to pickText(lang, "雙模型（推薦）", "Dual-Model (Best)", "デュアル（推奨）", "듀얼 모델 (추천)", "双模型（推荐）"),
+                            com.cohere.transcribe.core.AsrExecutionMode.DUAL_PREVIEW_COHERE_FINAL to pickText(lang, "穩準雙模型（預設）", "Stable Dual (Def)", "安定デュアル（既定）", "안정 듀얼 (기본)", "稳准双模型（默认）"),
+                            com.cohere.transcribe.core.AsrExecutionMode.DUAL_MODEL to pickText(lang, "極速雙模型（精修）", "Turbo Dual (Ref)", "高速デュアル（精修）", "고속 듀얼 (보정)", "极速双模型（精修）"),
                             com.cohere.transcribe.core.AsrExecutionMode.FAST_STREAMING to pickText(lang, "極速 SenseVoice", "Fast SenseVoice", "高速 SenseVoice", "고속 SenseVoice", "极速 SenseVoice"),
                             com.cohere.transcribe.core.AsrExecutionMode.COHERE_ONLY to pickText(lang, "僅 Cohere 精準", "Cohere Precision", "Cohere 精度優先", "Cohere 정밀", "仅 Cohere 精准")
                         )
@@ -295,14 +297,40 @@ fun ModelsSettingsTab(
                         }
                     }
                     Text(
-                        text = pickText(
-                            lang,
-                            "雙模型以 SenseVoice-Small (~228 MB) 快速出句並以 LocalAgreement-2 穩定草稿，背景再由 Cohere 2.0 原地精修不重複跳格。",
-                            "Dual-Model emits fast stabilized drafts via SenseVoice-Small (~228 MB) + LocalAgreement-2, then refines in-place with Cohere 2.0.",
-                            "デュアルは SenseVoice-Small (~228 MB) で高速出力し、Cohere 2.0 が裏で同じ行を精密修正します。",
-                            "듀얼 모드는 SenseVoice-Small (~228 MB)로 빠르게 출력하고 Cohere 2.0이 백그라운드에서 동일 줄을 보정합니다.",
-                            "双模型以 SenseVoice-Small (~228 MB) 快速出句并用 LocalAgreement-2 稳定草稿，后台再由 Cohere 2.0 原地精修不重复跳格。"
-                        ),
+                        text = when (state.asrExecutionMode) {
+                            com.cohere.transcribe.core.AsrExecutionMode.DUAL_PREVIEW_COHERE_FINAL -> pickText(
+                                lang,
+                                "SenseVoice 負責即時預覽；終稿依語言自動路由一次出句（中/粵用 SenseVoice、日/英用 Cohere），11 段實測綜合錯誤率 3.20%、零閃爍改字。",
+                                "SenseVoice drives live previews; final utterances commit once per language (ZH/YUE: SenseVoice, JA/EN: Cohere — 3.20% error, zero rewrite flash).",
+                                "SenseVoice がリアルタイム下書きを担当し、確定文は言語別に1回のみ出力（総合誤り率 3.20%）。",
+                                "SenseVoice가 실시간 초안을 담당하고 확정 문장은 언어별 최적 엔진으로 1회 출력 (종합 오류율 3.20%).",
+                                "SenseVoice 负责实时预览；终稿按语言自动路由一次出句（中/粤用 SenseVoice、日/英用 Cohere），综合错误率 3.20%。"
+                            )
+                            com.cohere.transcribe.core.AsrExecutionMode.DUAL_MODEL -> pickText(
+                                lang,
+                                "極速雙模型以 SenseVoice-Small (~228 MB) 快速出句，背景再由 Cohere 2.0 原地精修（內建中文抗 BGM 保護）。",
+                                "Turbo Dual emits fast drafts via SenseVoice-Small (~228 MB), then refines in-place with Cohere 2.0 (with ZH BGM guard).",
+                                "高速デュアルは SenseVoice-Small で即時出力し、Cohere 2.0 が裏で精密修正します。",
+                                "고속 듀얼은 SenseVoice-Small로 즉시 출력하고 Cohere 2.0이 백그라운드에서 보정합니다.",
+                                "极速双模型以 SenseVoice-Small (~228 MB) 快速出句，后台再由 Cohere 2.0 原地精修。"
+                            )
+                            com.cohere.transcribe.core.AsrExecutionMode.FAST_STREAMING -> pickText(
+                                lang,
+                                "僅用 SenseVoice-Small INT8（最低耗電），適合中／英／日／韓／粵即時串流。",
+                                "SenseVoice-Small INT8 only (lowest CPU/battery) for ZH/EN/JA/KO/YUE.",
+                                "SenseVoice-Small 単体（最軽量）日中英韓広東語向け。",
+                                "SenseVoice-Small 단독 (최저 부하) 중/영/일/한/광둥어.",
+                                "仅用 SenseVoice-Small INT8（最低负载），支持中/英/日/韩/粤。"
+                            )
+                            com.cohere.transcribe.core.AsrExecutionMode.COHERE_ONLY -> pickText(
+                                lang,
+                                "單模 Cohere Transcribe 2.0：完整 14 語自動偵測與最高日／歐語標點精準度。",
+                                "Single-model Cohere 2.0: full 14-language support with best JA/EN/EU punctuation accuracy.",
+                                "Cohere 2.0 単体：14 言語完全対応・日英欧最高精度。",
+                                "Cohere 2.0 단독: 14개 언어 전체 지원 · 일/영/유럽어 최고 정확도.",
+                                "单模 Cohere Transcribe 2.0：完整 14 语自动检测与最高日/欧语标点精度。"
+                            )
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -602,6 +630,95 @@ fun ModelsSettingsTab(
             }
 
             AndroidSettingsStep.STEP2_TRANSLATION -> {
+                var glossaryExpanded by remember { mutableStateOf(state.userGlossaryText.isNotBlank()) }
+                val glossaryCount = remember(state.userGlossaryText) {
+                    com.cohere.transcribe.core.GlossaryBiasing.parse(state.userGlossaryText).size
+                }
+                AndroidSectionCard(
+                    title = pickText(
+                        lang,
+                        "熱詞／專名詞表（Glossary • $glossaryCount 條）",
+                        "Glossary / Hotwords ($glossaryCount entries)",
+                        "用語集・ホットワード（$glossaryCount 件）",
+                        "용어집 / 핫워드 (${glossaryCount}개)",
+                        "热词/专名词表（Glossary • $glossaryCount 条）"
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            pickText(
+                                lang,
+                                "ASR 詞彙對齊 + 翻譯術語干預（Qwen / API / MarianMT / Google）",
+                                "ASR alignment + translation terminology biasing (Qwen / API / MarianMT / Google)",
+                                "ASR 補正＋翻訳用語介入",
+                                "ASR 정렬 + 번역 용어 개입",
+                                "ASR 词汇对齐 + 翻译术语干预"
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = { glossaryExpanded = !glossaryExpanded }) {
+                            Text(
+                                if (glossaryExpanded) pickText(lang, "收合 ▲", "Collapse ▲", "閉じる ▲", "접기 ▲", "收起 ▲")
+                                else pickText(lang, "展開編輯 ▼", "Edit ▼", "編集 ▼", "편집 ▼", "展开编辑 ▼"),
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                    if (glossaryExpanded) {
+                        Text(
+                            pickText(
+                                lang,
+                                "每行一條：誤聽 => 正確詞、原文 -> 譯文、誤聽 => 原文 -> 譯文，或專有名詞。",
+                                "One per line: alias => canonical, src -> tgt, alias => src -> tgt, or hotword.",
+                                "1行1件：誤認識 => 正解、原文 -> 訳語、または固有名詞。",
+                                "줄당 1개: 오인식 => 정답, 원문 -> 번역, 또는 고유명사.",
+                                "每行一条：误听 => 正确词、原文 -> 译文、误听 => 原文 -> 译文，或专有名词。"
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OutlinedTextField(
+                            value = state.userGlossaryText,
+                            onValueChange = onUserGlossaryTextChanged,
+                            modifier = Modifier.fillMaxWidth().height(112.dp),
+                            placeholder = {
+                                Text("クライエント => クライアント -> 客戶端\n三菱酸线肝 => 三磷酸腺苷 -> ATP\nWi-Fi", fontSize = 11.sp)
+                            }
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            OutlinedButton(onClick = {
+                                val next = listOf(state.userGlossaryText.trim(), com.cohere.transcribe.core.GlossaryBiasing.PRESET_VTUBER_ANIME)
+                                    .filter { it.isNotEmpty() }.joinToString("\n\n")
+                                onUserGlossaryTextChanged(next)
+                            }) { Text("+ VTuber/動畫", fontSize = 11.sp) }
+                            OutlinedButton(onClick = {
+                                val next = listOf(state.userGlossaryText.trim(), com.cohere.transcribe.core.GlossaryBiasing.PRESET_GAMING)
+                                    .filter { it.isNotEmpty() }.joinToString("\n\n")
+                                onUserGlossaryTextChanged(next)
+                            }) { Text("+ 遊戲術語", fontSize = 11.sp) }
+                            OutlinedButton(onClick = {
+                                val next = listOf(state.userGlossaryText.trim(), com.cohere.transcribe.core.GlossaryBiasing.PRESET_TECH_TERMS)
+                                    .filter { it.isNotEmpty() }.joinToString("\n\n")
+                                onUserGlossaryTextChanged(next)
+                            }) { Text("+ 技術詞彙", fontSize = 11.sp) }
+                            if (state.userGlossaryText.isNotBlank()) {
+                                TextButton(onClick = { onUserGlossaryTextChanged("") }) {
+                                    Text(pickText(lang, "清空", "Clear", "消去", "비우기", "清空"), fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                        }
+                    }
+                }
+
                 AndroidSectionCard(
                     title = pickText(lang, "步驟 2：即時翻譯引擎（獨立設定）", "Step 2: Live Translation Engine", "ステップ 2：リアルタイム翻訳エンジン", "단계 2: 실시간 번역 엔진", "步骤 2：实时翻译引擎")
                 ) {
