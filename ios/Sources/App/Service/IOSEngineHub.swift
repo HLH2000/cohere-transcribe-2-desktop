@@ -1273,8 +1273,7 @@ public final class IOSEngineHub: ObservableObject {
                         startMs: slice.startMs,
                         endMs: slice.endMs,
                         originalText: origDisplay,
-                        translatedText: translated,
-                        sourceLang: detectedCode
+                        translatedText: translated
                     )
                     results.append(seg)
                     let frac = slices.isEmpty ? 1.0 : Double(idx + 1) / Double(slices.count)

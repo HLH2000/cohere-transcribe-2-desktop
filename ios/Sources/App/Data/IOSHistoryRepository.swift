@@ -143,8 +143,7 @@ public final class IOSHistoryRepository {
                     startMs: startMs,
                     endMs: endMs,
                     originalText: item.transcriptText.trimmingCharacters(in: .whitespacesAndNewlines),
-                    translatedText: item.translatedText.trimmingCharacters(in: .whitespacesAndNewlines),
-                    sourceLang: item.sourceLangCode
+                    translatedText: item.translatedText.trimmingCharacters(in: .whitespacesAndNewlines)
                 )
             )
         }

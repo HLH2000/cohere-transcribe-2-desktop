@@ -410,7 +410,7 @@ final class CohereIOSTests: XCTestCase {
         let vad = prefs.currentVadConfig()
         XCTAssertEqual(vad.interimIntervalMs, 950)
         XCTAssertEqual(vad.minInterimMs, 650)
-        XCTAssertEqual(vad.preRollMs, 128)
+        XCTAssertEqual(vad.preRollMs, 160)
 
         let hub = IOSEngineHub()
         let priorNoHistory = hub.prefs.noHistoryMode
