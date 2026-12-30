@@ -428,7 +428,7 @@ struct LiveTranscribeView: View {
                     translatedText: hub.mediaResultTranslated
                 )
             ]
-        let content = SubtitleExporter.export(segs, format: hub.mediaExportFormat, trackMode: hub.mediaExportTrack, title: stem)
+        let content = SubtitleExporter.export(segments: segs, format: hub.mediaExportFormat, trackMode: hub.mediaExportTrack, title: stem)
         guard !content.isEmpty else { return nil }
         return IOSHistoryRepository.writeTempExportFile(content: content, filename: "\(stem).\(hub.mediaExportFormat.fileExtension)")
     }

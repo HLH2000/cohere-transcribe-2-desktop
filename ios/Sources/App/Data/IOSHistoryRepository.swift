@@ -148,7 +148,7 @@ public final class IOSHistoryRepository {
                 )
             )
         }
-        return SubtitleExporter.export(segments, format: format, trackMode: trackMode, title: "Cohere Transcribe History")
+        return SubtitleExporter.export(segments: segments, format: format, trackMode: trackMode, title: "Cohere Transcribe History")
     }
 
     public static func writeTempExportFile(content: String, filename: String) -> URL? {
