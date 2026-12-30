@@ -285,7 +285,7 @@ jobs:
 
   build-macos:
     name: macOS Apple Silicon (DMG)
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -492,10 +492,10 @@ jobs:
   publish-release:
     name: Publish GitHub Release v3.7.0
     needs: [ build-windows, build-macos ]
-    if: github.event_name != 'pull_request'
+    if: ${{ always() && github.event_name != 'pull_request' && (needs.build-windows.result == 'success' || needs.build-macos.result == 'success') }}
     runs-on: ubuntu-latest
     steps:
-      - name: Download Windows & macOS artifacts
+      - name: Download available Windows & macOS artifacts
         uses: actions/download-artifact@v4
         with:
           path: release-assets
@@ -503,29 +503,43 @@ jobs:
 
       - name: Compute SHA256SUMS.txt
         run: |
+          set -euo pipefail
           cd release-assets
           ls -lh
-          sha256sum CohereTranscribe2-macOS-arm64.dmg CohereTranscribe2-3.7.0.msi CohereTranscribe2-Windows-x64-Portable.zip > SHA256SUMS.txt
+          ASSETS=()
+          for f in CohereTranscribe2-macOS-arm64.dmg CohereTranscribe2-3.7.0.msi CohereTranscribe2-Windows-x64-Portable.zip; do
+            if [ -f "$f" ]; then
+              ASSETS+=("$f")
+            fi
+          done
+          if [ "${#ASSETS[@]}" -eq 0 ]; then
+            echo "No release assets found!" >&2
+            exit 1
+          fi
+          sha256sum "${ASSETS[@]}" > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Create or update GitHub Release v3.7.0
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           cd release-assets
+          ASSETS=()
+          for f in CohereTranscribe2-macOS-arm64.dmg CohereTranscribe2-3.7.0.msi CohereTranscribe2-Windows-x64-Portable.zip; do
+            if [ -f "$f" ]; then
+              ASSETS+=("$f")
+            fi
+          done
           if gh release view v3.7.0 --repo "${{ github.repository }}" >/dev/null 2>&1; then
             gh release upload v3.7.0 \
-              CohereTranscribe2-macOS-arm64.dmg \
-              CohereTranscribe2-3.7.0.msi \
-              CohereTranscribe2-Windows-x64-Portable.zip \
+              "${ASSETS[@]}" \
               SHA256SUMS.txt \
               --repo "${{ github.repository }}" \
               --clobber
           else
             gh release create v3.7.0 \
-              CohereTranscribe2-macOS-arm64.dmg \
-              CohereTranscribe2-3.7.0.msi \
-              CohereTranscribe2-Windows-x64-Portable.zip \
+              "${ASSETS[@]}" \
               SHA256SUMS.txt \
               --repo "${{ github.repository }}" \
               --title "Cohere Transcribe 2.0 Desktop v3.7.0 (No Dark Box + Turbo Dual Default + Auto-VAD v4.0 + .TXT Export)" \
@@ -535,5 +549,5 @@ jobs:
           - **Turbo Dual-Model Default**: \`DUAL_MODEL\` is now the Recommended Default with low-churn Cohere refinement (no punctuation flicker) and two-tone streaming text.
           - **Auto-VAD v4.0 Adaptive Segmentation**: Multi-sub-algorithm pace profiles (\`AUTO / Deliberate / Normal / Fast\`), syllabic-rate peak tracking, 64 ms plosive-dip immunity, multilingual semantic endpoint guards, and 288 ms hard-split overlap stitching.
           - **Lower Live Latency & 1-Click \`.TXT\` Export**: 280 ms SenseVoice interim cadence, single-clause interim cache warming, and UTF-8 BOM \`.TXT\` export across Live, Media, and History views.
-          - **Assets**: \`CohereTranscribe2-3.7.0.msi\`, \`CohereTranscribe2-Windows-x64-Portable.zip\`, \`CohereTranscribe2-macOS-arm64.dmg\`, \`SHA256SUMS.txt\`."
+          - **Assets**: \`CohereTranscribe2-3.7.0.msi\`, \`CohereTranscribe2-Windows-x64-Portable.zip\`, \`CohereTranscribe2-macOS-arm64.dmg\`, \`SHA256SUMS.txt\` (partial assets uploaded if a hosted runner pool experiences an outage)."
           fi
