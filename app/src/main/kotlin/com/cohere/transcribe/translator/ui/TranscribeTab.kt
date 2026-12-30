@@ -74,6 +74,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.cohere.transcribe.core.CohereLanguage
+import com.cohere.transcribe.core.SubtitleExportFormat
+import com.cohere.transcribe.core.SubtitleExporter
+import com.cohere.transcribe.core.SubtitleTrackMode
 import com.cohere.transcribe.core.displayName
 import com.cohere.transcribe.core.pickText
 import com.cohere.transcribe.translator.model.InputMode
@@ -105,6 +108,10 @@ fun TranscribeTab(
     onToggleRecording: () -> Unit,
     onCancelInference: () -> Unit,
     onPickMediaFile: () -> Unit,
+    onMediaExportFormatSelected: (SubtitleExportFormat) -> Unit = {},
+    onMediaExportTrackSelected: (SubtitleTrackMode) -> Unit = {},
+    onSaveMediaExport: (SubtitleExportFormat, SubtitleTrackMode) -> Unit = { _, _ -> },
+    onShareMediaExport: (SubtitleExportFormat, SubtitleTrackMode) -> Unit = { _, _ -> },
     onRetranslate: () -> Unit,
     onCopy: (String, String) -> Unit,
     onShare: (String) -> Unit,
@@ -122,6 +129,7 @@ fun TranscribeTab(
     val scrollState = rememberScrollState()
     val isBusyProcessing = state.isDecodingMedia || state.isTranscribing || state.isTranslating
     val live = state.liveOverlayState
+    val anyAsrLoaded = state.activeLoadedVariant != null || state.senseVoiceState.isLoaded
     val stickyHint = when {
         state.sourceLanguage != CohereLanguage.AUTO -> ""
         state.activeInputMode == InputMode.SYSTEM_AUDIO && live.stickyAutoLangCode.isNotBlank() -> live.stickyAutoLangCode
@@ -138,46 +146,41 @@ fun TranscribeTab(
     ) {
         Spacer(modifier = Modifier.height(2.dp))
 
-        // 0. 3-Step Beginner Onboarding Wizard (dismissible & re-openable)
-        AnimatedVisibility(visible = !state.onboardingDismissed || state.activeLoadedVariant == null) {
+        // 0. Compact 1-row setup strip (auto-hidden once any ASR model is loaded or dismissed)
+        AnimatedVisibility(visible = !state.onboardingDismissed && !anyAsrLoaded) {
             Surface(
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
                 contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        text = pickText(lang, "新手指引（3 步驟快速上手）", "Quick Start Guide (3 Steps)", "クイックガイド（3ステップ）", "빠른 시작 가이드 (3단계)", "新手指引（3 步骤快速上手）"),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer
-                    )
                     Text(
                         text = pickText(
                             lang,
-                            "① 前往「設定」先下載 1 語音（Cohere），再到 2 翻譯點 MarianMT「一鍵全裝」。\n② 回到此頁選擇來源（全系統音訊／麥克風／影音檔）與語言；可開啟「無紀錄翻譯」避免寫入歷史。\n③ 點擊開始即可顯示多行換句動畫字幕，並可在設定開啟「自動 VAD」與一鍵最佳化。",
-                            "① Open Settings → 1 Speech (Cohere) then 2 Translation (1-click install MarianMT).\n② Pick audio source & languages here; toggle No-History mode for private sessions.\n③ Start to see animated multi-line live subtitles with Auto-VAD.",
-                            "① 設定で 1 音声 (Cohere) と 2 翻訳 (MarianMT) を一括導入。\n② ソースと言語を選択（履歴オフも可）。\n③ 開始でアニメーション付き複数行字幕と自動 VAD を利用できます。",
-                            "① 설정에서 1 음성(Cohere)과 2 번역(MarianMT)을 일괄 설치하세요.\n② 소스 및 언어를 선택하고 필요 시 기록 안 함을 켜세요.\n③ 시작으로 애니메이션 다중 행 자막과 자동 VAD를 이용하세요.",
-                            "① 前往「设置」先下载 1 语音（Cohere），再到 2 翻译点 MarianMT「一键全装」。\n② 选择来源与语言，可开启「无记录翻译」。\n③ 点击开始即可显示多行换句动画字幕与自动 VAD。"
+                            "請先至設定載入語音模型（Cohere / SenseVoice）與 MarianMT 語言包",
+                            "Load an ASR model (Cohere / SenseVoice) & MarianMT pack in Settings",
+                            "設定で音声モデルと MarianMT を導入してください",
+                            "설정에서 음성 모델과 MarianMT를 먼저 로드하세요",
+                            "请先至设置加载语音模型（Cohere / SenseVoice）与 MarianMT 语言包"
                         ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.weight(1f)
                     )
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-                        if (state.activeLoadedVariant != null) {
-                            TextButton(onClick = onDismissOnboarding) {
-                                Text(pickText(lang, "不再顯示", "Dismiss", "閉じる", "닫기", "不再显示"))
-                            }
-                        }
-                        Button(onClick = onNavigateToModels) {
-                            Text(strings.quickStartGoSettings)
-                        }
+                    Button(
+                        onClick = onNavigateToModels,
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text(pickText(lang, "前往", "Setup", "設定へ", "이동", "前往"), style = MaterialTheme.typography.labelSmall)
+                    }
+                    IconButton(onClick = onDismissOnboarding, modifier = Modifier.size(24.dp)) {
+                        Icon(Icons.Rounded.Close, contentDescription = strings.close, modifier = Modifier.size(14.dp))
                     }
                 }
             }
@@ -293,14 +296,6 @@ fun TranscribeTab(
                 }
             )
             Spacer(modifier = Modifier.weight(1f))
-            if (state.onboardingDismissed && state.activeLoadedVariant != null) {
-                TextButton(onClick = onReopenOnboarding) {
-                    Text(
-                        pickText(lang, "新手指引", "Guide", "ガイド", "가이드", "新手指引"),
-                        style = MaterialTheme.typography.labelSmall
-                    )
-                }
-            }
             if (state.activeInputMode != InputMode.SYSTEM_AUDIO && (state.currentTranscript.isNotBlank() || state.currentTranslation.isNotBlank())) {
                 TextButton(onClick = onClearLiveDisplayOnly) {
                     Text(
@@ -379,6 +374,105 @@ fun TranscribeTab(
                     onPickMediaFile = onPickMediaFile,
                     onCancelInference = onCancelInference
                 )
+                if (state.mediaSegments.isNotEmpty()) {
+                    var fmtExpanded by remember { mutableStateOf(false) }
+                    var trkExpanded by remember { mutableStateOf(false) }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = pickText(
+                                    lang,
+                                    "匯出時間軸字幕（${state.mediaSegments.size} 段）",
+                                    "Export Timed Subtitles (${state.mediaSegments.size} cues)",
+                                    "タイムスタンプ字幕出力（${state.mediaSegments.size} 件）",
+                                    "타임스탬프 자막 내보내기 (${state.mediaSegments.size}개)",
+                                    "导出时间轴字幕（${state.mediaSegments.size} 段）"
+                                ),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box {
+                                    FilterChip(
+                                        selected = true,
+                                        onClick = { fmtExpanded = true },
+                                        label = { Text(".${state.mediaExportFormat.extension.uppercase()} ▾") }
+                                    )
+                                    DropdownMenu(expanded = fmtExpanded, onDismissRequest = { fmtExpanded = false }) {
+                                        SubtitleExportFormat.entries.forEach { fmt ->
+                                            DropdownMenuItem(
+                                                text = { Text("${if (fmt == state.mediaExportFormat) "✓ " else ""}${fmt.displayName(lang)}") },
+                                                onClick = { fmtExpanded = false; onMediaExportFormatSelected(fmt) }
+                                            )
+                                        }
+                                    }
+                                }
+                                Box {
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = { trkExpanded = true },
+                                        label = { Text("${state.mediaExportTrack.displayName(lang)} ▾") }
+                                    )
+                                    DropdownMenu(expanded = trkExpanded, onDismissRequest = { trkExpanded = false }) {
+                                        SubtitleTrackMode.entries.forEach { tr ->
+                                            DropdownMenuItem(
+                                                text = { Text("${if (tr == state.mediaExportTrack) "✓ " else ""}${tr.displayName(lang)}") },
+                                                onClick = { trkExpanded = false; onMediaExportTrackSelected(tr) }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = { onSaveMediaExport(state.mediaExportFormat, state.mediaExportTrack) },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(pickText(lang, "儲存字幕檔", "Save File", "ファイル保存", "파일 저장", "保存字幕文件"))
+                                }
+                                OutlinedButton(
+                                    onClick = { onShareMediaExport(state.mediaExportFormat, state.mediaExportTrack) },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(strings.share)
+                                }
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                            state.mediaSegments.take(20).forEach { seg ->
+                                val stamp = "[${SubtitleExporter.formatVttTime(seg.startMs)} → ${SubtitleExporter.formatVttTime(seg.endMs)}]"
+                                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                    Text(stamp, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                    if (seg.translatedText.isNotBlank()) {
+                                        Text(seg.translatedText, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
+                                    }
+                                    Text(seg.originalText, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            if (state.mediaSegments.size > 20) {
+                                Text(
+                                    text = "… +${state.mediaSegments.size - 20}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
                 UnifiedBilingualCard(
                     originalText = state.currentTranscript,
                     translatedText = state.currentTranslation,
@@ -449,7 +543,7 @@ private fun LiveSubtitleWorkspace(
     val lang = LocalUiLanguage.current
     val strings = LocalStrings.current
     val live = state.liveOverlayState
-    val modelReady = state.activeLoadedVariant != null
+    val modelReady = state.activeLoadedVariant != null || state.senseVoiceState.isLoaded
     val needsMicPerm = state.liveCaptureSource == LiveCaptureSource.MICROPHONE && !hasRecordPermission
     val hasMissingPrereq = !modelReady || !hasOverlayPermission || needsMicPerm
 

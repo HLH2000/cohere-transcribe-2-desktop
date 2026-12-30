@@ -1,5 +1,9 @@
 package com.cohere.transcribe.desktop.data
 
+import com.cohere.transcribe.core.SubtitleExportFormat
+import com.cohere.transcribe.core.SubtitleExporter
+import com.cohere.transcribe.core.SubtitleTrackMode
+import com.cohere.transcribe.core.TimedTranscriptSegment
 import com.cohere.transcribe.desktop.platform.DesktopPlatform
 import org.json.JSONArray
 import org.json.JSONObject
@@ -149,6 +153,33 @@ class DesktopHistoryRepository(
                     }
                 }.trimEnd()
             }
+        }
+
+        /**
+         * Exports history entries chronologically into any supported SubtitleExportFormat and track mode.
+         */
+        fun exportWithFormat(
+            items: List<DesktopHistoryItem>,
+            format: SubtitleExportFormat,
+            trackMode: SubtitleTrackMode = SubtitleTrackMode.BILINGUAL
+        ): String {
+            val ordered = items.sortedBy { it.timestampMs }
+            if (ordered.isEmpty()) return ""
+            var cursorMs = 0L
+            val segments = ordered.mapIndexed { index, item ->
+                val durMs = (item.audioDurationSec * 1000.0).toLong().coerceAtLeast(1_500L)
+                val startMs = cursorMs
+                val endMs = startMs + durMs
+                cursorMs = endMs + 150L
+                TimedTranscriptSegment(
+                    index = index + 1,
+                    startMs = startMs,
+                    endMs = endMs,
+                    originalText = item.transcriptText,
+                    translatedText = item.translatedText
+                )
+            }
+            return SubtitleExporter.export(segments, format, trackMode)
         }
 
         private fun formatSrtTime(ms: Long): String {

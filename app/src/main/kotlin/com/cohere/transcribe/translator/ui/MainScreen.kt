@@ -16,8 +16,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BrightnessAuto
+import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material3.CircularProgressIndicator
@@ -51,6 +54,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.cohere.transcribe.core.AppStrings
+import com.cohere.transcribe.core.AppThemeMode
 import com.cohere.transcribe.core.AppUiLanguage
 import com.cohere.transcribe.translator.model.CohereModelVariant
 import com.cohere.transcribe.translator.model.QwenLlmModelVariant
@@ -67,6 +71,7 @@ fun MainScreen(
     onPickMediaFile: () -> Unit,
     onPickLocalModelFolder: () -> Unit,
     onPickLocalQwenGguf: () -> Unit,
+    onSaveExportFile: (String, String) -> Unit,
     permissionPermanentlyDenied: Boolean,
     hasOverlayPermission: Boolean,
     hasRecordPermission: Boolean
@@ -103,7 +108,17 @@ fun MainScreen(
                                 translatorBackend = state.translatorBackend,
                                 isLoading = state.isLoadingModel || state.isLoadingQwenModel,
                                 onClick = { selectedTab = 2 },
-                                modifier = Modifier.padding(end = 4.dp)
+                                modifier = Modifier.padding(end = 2.dp)
+                            )
+                        }
+                        IconButton(onClick = viewModel::cycleThemeMode) {
+                            Icon(
+                                imageVector = when (state.themeMode) {
+                                    AppThemeMode.LIGHT -> Icons.Rounded.LightMode
+                                    AppThemeMode.DARK -> Icons.Rounded.DarkMode
+                                    AppThemeMode.SYSTEM -> Icons.Rounded.BrightnessAuto
+                                },
+                                contentDescription = state.themeMode.displayName(resolvedLang)
                             )
                         }
                         Box {
@@ -181,6 +196,16 @@ fun MainScreen(
                         onToggleRecording = onRequestRecordPermissionAndToggle,
                         onCancelInference = viewModel::cancelInference,
                         onPickMediaFile = onPickMediaFile,
+                        onMediaExportFormatSelected = viewModel::setMediaExportFormat,
+                        onMediaExportTrackSelected = viewModel::setMediaExportTrack,
+                        onSaveMediaExport = { format, track ->
+                            val (name, content) = viewModel.buildMediaExportContent(format, track)
+                            if (content.isNotBlank()) onSaveExportFile(name, content)
+                        },
+                        onShareMediaExport = { format, track ->
+                            val (_, content) = viewModel.buildMediaExportContent(format, track)
+                            if (content.isNotBlank()) shareText(context, content, strings)
+                        },
                         onRetranslate = viewModel::retranslateCurrent,
                         onCopy = { label, text -> copyToClipboard(context, label, text, strings) },
                         onShare = { text -> shareText(context, text, strings) },
@@ -197,6 +222,7 @@ fun MainScreen(
                         history = state.history,
                         onCopy = { label, text -> copyToClipboard(context, label, text, strings) },
                         onShare = { text -> shareText(context, text, strings) },
+                        onSaveExportFile = onSaveExportFile,
                         onSpeak = viewModel::speakText,
                         onDeleteItem = viewModel::deleteHistoryItem,
                         onClearCategory = viewModel::clearHistoryByCategory,
@@ -205,6 +231,7 @@ fun MainScreen(
                     2 -> ModelsSettingsTab(
                         state = state,
                         onUiLanguageSelected = viewModel::setUiLanguage,
+                        onThemeModeSelected = viewModel::setThemeMode,
                         onDownloadModel = viewModel::downloadModel,
                         onCancelDownload = viewModel::cancelDownload,
                         onLoadModel = viewModel::loadModel,
@@ -225,6 +252,9 @@ fun MainScreen(
                         onRunBenchmark = viewModel::runTranslationBenchmark,
                         onApplyBenchmarkRecommendation = viewModel::applyBenchmarkRecommendation,
                         onBenchAudioPresetSelected = viewModel::setBenchAudioPreset,
+                        onAsrBenchAudioPresetSelected = viewModel::setAsrBenchAudioPreset,
+                        onRunAsrBenchmark = viewModel::runAsrBenchmark,
+                        onApplyAsrBenchmarkRecommendation = viewModel::applyAsrBenchmarkRecommendation,
                         onAsrExecutionModeSelected = viewModel::setAsrExecutionMode,
                         onUserGlossaryTextChanged = viewModel::setUserGlossaryText,
                         onDownloadSenseVoice = viewModel::downloadSenseVoice,

@@ -63,6 +63,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cohere.transcribe.core.AppThemeMode
 import com.cohere.transcribe.core.AppUiLanguage
 import com.cohere.transcribe.core.TranscriptMode
 import com.cohere.transcribe.core.pickText
@@ -91,6 +92,7 @@ private enum class AndroidSettingsStep {
 fun ModelsSettingsTab(
     state: MainUiState,
     onUiLanguageSelected: (AppUiLanguage) -> Unit,
+    onThemeModeSelected: (AppThemeMode) -> Unit = {},
     onDownloadModel: (CohereModelVariant) -> Unit,
     onCancelDownload: (CohereModelVariant) -> Unit,
     onLoadModel: (CohereModelVariant) -> Unit,
@@ -111,6 +113,9 @@ fun ModelsSettingsTab(
     onRunBenchmark: () -> Unit,
     onApplyBenchmarkRecommendation: () -> Unit,
     onBenchAudioPresetSelected: (String) -> Unit = {},
+    onAsrBenchAudioPresetSelected: (String) -> Unit = {},
+    onRunAsrBenchmark: () -> Unit = {},
+    onApplyAsrBenchmarkRecommendation: () -> Unit = {},
     onAsrExecutionModeSelected: (com.cohere.transcribe.core.AsrExecutionMode) -> Unit = {},
     onUserGlossaryTextChanged: (String) -> Unit = {},
     onDownloadSenseVoice: () -> Unit = {},
@@ -145,6 +150,7 @@ fun ModelsSettingsTab(
 ) {
     val lang = LocalUiLanguage.current
     val strings = LocalStrings.current
+    val sem = LocalAndroidSemanticColors.current
     val scrollState = rememberScrollState()
     val hw = state.hardwareProfile
 
@@ -158,6 +164,7 @@ fun ModelsSettingsTab(
     var showAsrGuide by remember { mutableStateOf(false) }
     var showTxGuide by remember { mutableStateOf(false) }
     var showBergamotDetails by remember { mutableStateOf(false) }
+    var showAsrBenchmark by remember(state.asrBenchmarkReport) { mutableStateOf(state.asrBenchmarkReport != null) }
     var showBenchmark by remember(state.benchmarkReport) { mutableStateOf(state.benchmarkReport != null) }
     var showManualVad by remember { mutableStateOf(false) }
     var showAntiRewrite by remember { mutableStateOf(false) }
@@ -366,8 +373,8 @@ fun ModelsSettingsTab(
                             else -> pickText(lang, "未下載", "Not Installed", "未導入", "미설치", "未下载")
                         }
                         val svColor = when {
-                            sv.isLoaded -> Color(0xFF10B981)
-                            sv.isDownloaded -> Color(0xFF38BDF8)
+                            sv.isLoaded -> sem.successFg
+                            sv.isDownloaded -> sem.infoFg
                             else -> MaterialTheme.colorScheme.onSurfaceVariant
                         }
                         Surface(
@@ -622,9 +629,126 @@ fun ModelsSettingsTab(
                     }
                 }
 
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    Button(onClick = { activeStep = AndroidSettingsStep.STEP2_TRANSLATION }) {
-                        Text(pickText(lang, "下一步：2 翻譯引擎 →", "Next: 2 Translation →", "次へ：2 翻訳 →", "다음: 2 번역 →", "下一步：2 翻译引擎 →"))
+                AndroidSectionCard(
+                    title = pickText(
+                        lang,
+                        "語音辨識（ASR）獨立效能實測",
+                        "Speech Model (ASR) Benchmark",
+                        "音声認識（ASR）単体ベンチマーク",
+                        "음성 모델 (ASR) 단독 벤치마크",
+                        "语音识别（ASR）独立效能实测"
+                    ),
+                    trailing = {
+                        IconButton(onClick = { showAsrBenchmark = !showAsrBenchmark }, modifier = Modifier.size(30.dp)) {
+                            Icon(if (showAsrBenchmark) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, contentDescription = null)
+                        }
+                    }
+                ) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(
+                            "auto" to pickText(lang, "自動", "Auto", "自動", "자동", "自动"),
+                            "en" to pickText(lang, "英文 WAV (7.2s)", "EN WAV (7.2s)", "英語 WAV", "영어 WAV", "英文 WAV"),
+                            "ja" to pickText(lang, "日文 WAV (7.2s)", "JA WAV (7.2s)", "日本語 WAV", "일본어 WAV", "日文 WAV"),
+                            "zh" to pickText(lang, "中文 WAV (5.6s)", "ZH WAV (5.6s)", "中国語 WAV", "중국어 WAV", "中文 WAV")
+                        ).forEach { (preset, label) ->
+                            FilterChip(
+                                selected = state.asrBenchAudioPreset == preset,
+                                onClick = { onAsrBenchAudioPresetSelected(preset) },
+                                label = { Text(label, fontSize = 11.sp) }
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Rounded.Speed, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                        Text(
+                            pickText(
+                                lang,
+                                "單獨實測 SenseVoice / Cohere 2.0 / 雙模型首句與精修 RTF。",
+                                "Compare SenseVoice, Cohere 2.0, and Dual-Model latency & RTF.",
+                                "SenseVoice・Cohere・デュアルの速度と RTF を比較。",
+                                "SenseVoice·Cohere·듀얼 속도 및 RTF 비교.",
+                                "单独实测 SenseVoice / Cohere 2.0 / 双模型速度与 RTF。"
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            enabled = !state.isAsrBenchmarkRunning,
+                            onClick = { showAsrBenchmark = true; onRunAsrBenchmark() }
+                        ) {
+                            if (state.isAsrBenchmarkRunning) {
+                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                                Spacer(Modifier.width(6.dp))
+                                Text(pickText(lang, "實測中…", "Testing…", "計測中…", "측정 중…", "实测中…"))
+                            } else {
+                                Text(pickText(lang, "執行 ASR 實測", "Run ASR Bench", "ASR 実測", "ASR 실측", "执行 ASR 实测"))
+                            }
+                        }
+                    }
+                    AnimatedVisibility(visible = showAsrBenchmark && state.asrBenchmarkReport != null) {
+                        val rep = state.asrBenchmarkReport
+                        if (rep != null) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = sem.successBg,
+                                    contentColor = sem.successFg,
+                                    border = BorderStroke(1.dp, sem.successBorder),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = rep.recommendationReason,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = sem.successFg,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        OutlinedButton(onClick = onApplyAsrBenchmarkRecommendation) {
+                                            Text(pickText(lang, "套用推薦模式", "Apply Mode", "モード適用", "모드 적용", "应用推荐模式"), fontSize = 11.sp)
+                                        }
+                                    }
+                                }
+                                rep.entries.forEach { asr ->
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        contentColor = MaterialTheme.colorScheme.onSurface,
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(asr.engineName, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+                                            if (asr.status == AndroidBenchmarkStatus.MEASURED) {
+                                                Text(
+                                                    "ASR ${asr.asrMs} ms • TTFT ${asr.ttftMs} ms • RTF ${"%.3f".format(asr.rtf)}${if (asr.note.isNotBlank()) " • ${asr.note}" else ""}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            } else if (asr.note.isNotBlank()) {
+                                                Text(asr.note, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                            if (asr.transcript.isNotBlank()) {
+                                                Text("↳ ${asr.transcript}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -862,7 +986,7 @@ fun ModelsSettingsTab(
                                             !allInstalled -> Button(onClick = onDownloadAllBergamotPairs) {
                                                 Text(pickText(lang, "一鍵全裝", "Install All", "一括導入", "일괄 설치", "一键全装"))
                                             }
-                                            else -> Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = Color(0xFF10B981))
+                                            else -> Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = sem.successFg)
                                         }
                                     }
                                     if (batch.isRunning) {
@@ -891,7 +1015,7 @@ fun ModelsSettingsTab(
                                 Text(
                                     text = state.bergamotTestResult,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = if (state.bergamotTestResult.startsWith("✗")) MaterialTheme.colorScheme.error else Color(0xFF34D399)
+                                    color = if (state.bergamotTestResult.startsWith("✗")) MaterialTheme.colorScheme.error else sem.successFg
                                 )
                             }
                             Row(
@@ -1042,7 +1166,7 @@ fun ModelsSettingsTab(
                                 Text(
                                     text = state.qwenTestResult,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = if (state.qwenTestResult.startsWith("✗")) MaterialTheme.colorScheme.error else Color(0xFF34D399)
+                                    color = if (state.qwenTestResult.startsWith("✗")) MaterialTheme.colorScheme.error else sem.successFg
                                 )
                             }
                         }
@@ -1133,9 +1257,9 @@ fun ModelsSettingsTab(
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Surface(
                                     shape = RoundedCornerShape(8.dp),
-                                    color = Color(0x2610B981),
-                                    contentColor = Color(0xFFECFDF5),
-                                    border = BorderStroke(1.dp, Color(0x4D10B981)),
+                                    color = sem.successBg,
+                                    contentColor = sem.successFg,
+                                    border = BorderStroke(1.dp, sem.successBorder),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1155,7 +1279,7 @@ fun ModelsSettingsTab(
                                                 ),
                                                 style = MaterialTheme.typography.labelSmall,
                                                 fontWeight = FontWeight.SemiBold,
-                                                color = Color(0xFF10B981),
+                                                color = sem.successFg,
                                                 modifier = Modifier.weight(1f)
                                             )
                                         }
@@ -1180,63 +1304,31 @@ fun ModelsSettingsTab(
                                     }
                                 }
                                 if (report.asrResults.isNotEmpty()) {
-                                    Text(
-                                        pickText(lang, "階段 1：語音辨識（ASR）實測", "Stage 1: ASR Benchmark", "ステージ 1：ASR 実測", "1단계: ASR 실측", "阶段 1：语音识别（ASR）实测"),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                    report.asrResults.forEach { asr ->
-                                        Surface(
-                                            shape = RoundedCornerShape(8.dp),
-                                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                            contentColor = MaterialTheme.colorScheme.onSurface,
-                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
-                                            Column(Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                Text(
-                                                    asr.engineName,
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = MaterialTheme.colorScheme.onSurface
-                                                )
-                                                if (asr.status == AndroidBenchmarkStatus.MEASURED) {
-                                                    Text(
-                                                        "ASR ${asr.asrMs} ms • TTFT ${asr.ttftMs} ms • RTF ${"%.3f".format(asr.rtf)}",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.primary
-                                                    )
-                                                } else if (asr.note.isNotBlank()) {
-                                                    Text(asr.note, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                                }
-                                                if (asr.transcript.isNotBlank()) {
-                                                    Text(
-                                                        "↳ ${asr.transcript}",
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                    )
-                                                }
-                                            }
+                                    val asrSummary = report.asrResults.joinToString(" • ") { asr ->
+                                        if (asr.status == AndroidBenchmarkStatus.MEASURED) {
+                                            "${asr.engineName}: ${asr.asrMs}ms (RTF ${"%.2f".format(asr.rtf)})"
+                                        } else {
+                                            "${asr.engineName}: ${asr.note}"
                                         }
                                     }
                                     Text(
-                                        pickText(lang, "階段 2：翻譯引擎（無快取）與端到端總延遲", "Stage 2: MT (Uncached) & E2E Latency", "ステージ 2：翻訳（非キャッシュ）と E2E 遅延", "2단계: 번역 (캐시 우회) 및 E2E 지연", "阶段 2：翻译引擎（无快取）与端到端总延迟"),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.primary
+                                        text = "ASR: $asrSummary",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                                 report.entries.forEach { entry ->
                                     val (statusBg, statusFg, statusLabel) = when (entry.status) {
                                         AndroidBenchmarkStatus.MEASURED -> when {
-                                            entry.avgLatencyMs < 150L -> Triple(Color(0x2E10B981), Color(0xFF10B981), pickText(lang, "極速", "Ultra Fast", "超高速", "초고속", "极速"))
-                                            entry.avgLatencyMs < 450L -> Triple(Color(0x2E38BDF8), Color(0xFF38BDF8), pickText(lang, "流暢", "Smooth", "快適", "쾌적", "流畅"))
-                                            entry.avgLatencyMs < 900L -> Triple(Color(0x2EF59E0B), Color(0xFFF59E0B), pickText(lang, "中等", "Moderate", "普通", "보통", "中等"))
-                                            else -> Triple(Color(0x2EEF4444), Color(0xFFEF4444), pickText(lang, "偏慢", "Heavy", "やや遅い", "느림", "偏慢"))
+                                            entry.avgLatencyMs < 150L -> Triple(sem.successBg, sem.successFg, pickText(lang, "極速", "Ultra Fast", "超高速", "초고속", "极速"))
+                                            entry.avgLatencyMs < 450L -> Triple(sem.infoBg, sem.infoFg, pickText(lang, "流暢", "Smooth", "快適", "쾌적", "流畅"))
+                                            entry.avgLatencyMs < 900L -> Triple(sem.warningBg, sem.warningFg, pickText(lang, "中等", "Moderate", "普通", "보통", "中等"))
+                                            else -> Triple(sem.dangerBg, sem.dangerFg, pickText(lang, "偏慢", "Heavy", "やや遅い", "느림", "偏慢"))
                                         }
                                         AndroidBenchmarkStatus.NOT_INSTALLED -> Triple(MaterialTheme.colorScheme.surfaceContainerHighest, MaterialTheme.colorScheme.onSurfaceVariant, pickText(lang, "未安裝", "Not Installed", "未導入", "미설치", "未安装"))
-                                        AndroidBenchmarkStatus.FAILED -> Triple(Color(0x2EEF4444), MaterialTheme.colorScheme.error, pickText(lang, "失敗", "Failed", "失敗", "실패", "失败"))
+                                        AndroidBenchmarkStatus.FAILED -> Triple(sem.dangerBg, sem.dangerFg, pickText(lang, "失敗", "Failed", "失敗", "실패", "失败"))
                                     }
                                     Surface(
                                         shape = RoundedCornerShape(8.dp),
@@ -1300,15 +1392,6 @@ fun ModelsSettingsTab(
                         }
                     }
                 }
-
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    OutlinedButton(onClick = { activeStep = AndroidSettingsStep.STEP1_COHERE_ASR }) {
-                        Text(pickText(lang, "← 1 語音", "← 1 Speech", "← 1 音声", "← 1 음성", "← 1 语音"))
-                    }
-                    Button(onClick = { activeStep = AndroidSettingsStep.STEP3_SUBTITLE_VAD }) {
-                        Text(pickText(lang, "下一步：3 字幕與 VAD →", "Next: 3 Subtitles →", "次へ：3 字幕 →", "다음: 3 자막 →", "下一步：3 字幕 →"))
-                    }
-                }
             }
 
             AndroidSettingsStep.STEP3_SUBTITLE_VAD -> {
@@ -1342,7 +1425,7 @@ fun ModelsSettingsTab(
                 }
 
                 AndroidSectionCard(
-                    title = pickText(lang, "自適應自動 VAD（免手動調整）", "Adaptive Auto-VAD", "適応型自動 VAD", "적응형 자동 VAD", "自适应自动 VAD")
+                    title = pickText(lang, "自適應自動 VAD v3.6（免手動調整）", "Adaptive Auto-VAD v3.6", "適応型自動 VAD v3.6", "적응형 자동 VAD v3.6", "自适应自动 VAD v3.6")
                 ) {
                     ToggleSettingRow(
                         title = pickText(lang, "啟用自動 VAD（線上底噪 + 語速追蹤）", "Enable Auto-VAD (noise floor + speech pace)", "自動 VAD を有効化", "자동 VAD 사용", "启用自动 VAD（底噪 + 语速追踪）"),
@@ -1359,7 +1442,7 @@ fun ModelsSettingsTab(
                         Text(
                             text = when {
                                 liveAutoVadStatus.isNotBlank() -> liveAutoVadStatus
-                                state.autoVadEnabled -> pickText(lang, "自動 VAD 待命中：開始即時辨識後將顯示即時底噪／語速狀態", "Auto-VAD armed: live telemetry appears once capture starts", "自動 VAD 待機中", "자동 VAD 대기 중", "自动 VAD 待命中：开始识别后显示实时状态")
+                                state.autoVadEnabled -> pickText(lang, "Auto-VAD v3.6 待命中：開始即時辨識後將顯示即時底噪／語速狀態", "Auto-VAD v3.6 armed: live telemetry appears once capture starts", "Auto-VAD v3.6 待機中", "Auto-VAD v3.6 대기 중", "Auto-VAD v3.6 待命中：开始识别后显示实时状态")
                                 else -> pickText(lang, "已切換為手動 VAD 模式", "Manual VAD mode active", "手動 VAD モード", "수동 VAD 모드", "已切换为手动 VAD 模式")
                             },
                             style = MaterialTheme.typography.labelSmall,
@@ -1446,18 +1529,27 @@ fun ModelsSettingsTab(
                         }
                     }
                 }
-
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    OutlinedButton(onClick = { activeStep = AndroidSettingsStep.STEP2_TRANSLATION }) {
-                        Text(pickText(lang, "← 2 翻譯", "← 2 Translation", "← 2 翻訳", "← 2 번역", "← 2 翻译"))
-                    }
-                    Button(onClick = { activeStep = AndroidSettingsStep.STEP4_ADVANCED }) {
-                        Text(pickText(lang, "下一步：4 進階 →", "Next: 4 Advanced →", "次へ：4 詳細 →", "다음: 4 고급 →", "下一步：4 进阶 →"))
-                    }
-                }
             }
 
             AndroidSettingsStep.STEP4_ADVANCED -> {
+                AndroidSectionCard(
+                    title = pickText(lang, "外觀主題（深色 / 淺色 / 跟隨系統）", "Appearance Theme", "外観テーマ", "화면 테마", "外观主题（深色 / 浅色 / 跟随系统）")
+                ) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        AppThemeMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = state.themeMode == mode,
+                                onClick = { onThemeModeSelected(mode) },
+                                label = { Text(mode.displayName(lang)) }
+                            )
+                        }
+                    }
+                }
+
                 AndroidSectionCard(title = strings.uiLanguageLabel) {
                     val langOptions = AppUiLanguage.entries.map { option ->
                         AndroidDropdownOption(
@@ -1527,12 +1619,6 @@ fun ModelsSettingsTab(
                         onCheckedChange = onCpuAllowSpinningToggled
                     )
                 }
-
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
-                    OutlinedButton(onClick = { activeStep = AndroidSettingsStep.STEP3_SUBTITLE_VAD }) {
-                        Text(pickText(lang, "← 3 字幕與 VAD", "← 3 Subtitles", "← 3 字幕", "← 3 자막", "← 3 字幕"))
-                    }
-                }
             }
         }
 
@@ -1556,6 +1642,7 @@ private fun AndroidStepPill(
     completed: Boolean,
     onClick: () -> Unit
 ) {
+    val sem = LocalAndroidSemanticColors.current
     val bg = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh
     val fg = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
     val border = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
@@ -1575,7 +1662,7 @@ private fun AndroidStepPill(
                 text = if (completed) "✓" else stepNumber,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
-                color = if (completed) Color(0xFF10B981) else fg
+                color = if (completed) sem.successFg else fg
             )
             Text(
                 text = label,
@@ -1595,6 +1682,7 @@ private fun <T> AndroidDropdownPicker(
     selectedValue: T,
     onSelected: (T) -> Unit
 ) {
+    val sem = LocalAndroidSemanticColors.current
     var expanded by remember { mutableStateOf(false) }
     val selected = options.firstOrNull { it.value == selectedValue } ?: options.first()
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1623,14 +1711,14 @@ private fun <T> AndroidDropdownPicker(
                     if (selected.badge != null) {
                         Surface(
                             shape = RoundedCornerShape(6.dp),
-                            color = if (selected.highlight) Color(0x2E10B981) else MaterialTheme.colorScheme.surfaceContainerHighest,
-                            contentColor = if (selected.highlight) Color(0xFF10B981) else MaterialTheme.colorScheme.onSurface
+                            color = if (selected.highlight) sem.successBg else MaterialTheme.colorScheme.surfaceContainerHighest,
+                            contentColor = if (selected.highlight) sem.successFg else MaterialTheme.colorScheme.onSurface
                         ) {
                             Text(
                                 selected.badge,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (selected.highlight) Color(0xFF10B981) else MaterialTheme.colorScheme.onSurface,
+                                color = if (selected.highlight) sem.successFg else MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }

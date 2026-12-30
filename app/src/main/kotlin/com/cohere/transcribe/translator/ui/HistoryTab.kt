@@ -48,6 +48,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.cohere.transcribe.core.LocalizedLanguageNames
+import com.cohere.transcribe.core.SubtitleExportFormat
+import com.cohere.transcribe.core.SubtitleTrackMode
 import com.cohere.transcribe.core.pickText
 import com.cohere.transcribe.translator.data.HistoryItem
 import com.cohere.transcribe.translator.data.HistoryRepository
@@ -64,6 +66,7 @@ fun HistoryTab(
     history: List<HistoryItem>,
     onCopy: (String, String) -> Unit,
     onShare: (String) -> Unit,
+    onSaveExportFile: (String, String) -> Unit,
     onSpeak: (String, Locale) -> Unit,
     onDeleteItem: (String) -> Unit,
     onClearCategory: (InputMode) -> Unit,
@@ -76,6 +79,10 @@ fun HistoryTab(
     var showClearConfirm by remember { mutableStateOf(false) }
     var categoryMenuExpanded by remember { mutableStateOf(false) }
     var pendingCategoryClear by remember { mutableStateOf<InputMode?>(null) }
+    var exportFormat by remember { mutableStateOf(SubtitleExportFormat.SRT) }
+    var exportTrack by remember { mutableStateOf(SubtitleTrackMode.BILINGUAL) }
+    var formatMenuExpanded by remember { mutableStateOf(false) }
+    var trackMenuExpanded by remember { mutableStateOf(false) }
 
     val filtered = remember(history, query, selectedMode) {
         val q = query.trim().lowercase(Locale.ROOT)
@@ -201,10 +208,73 @@ fun HistoryTab(
             }
         }
 
+        if (filtered.isNotEmpty()) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                item {
+                    Box {
+                        FilterChip(
+                            selected = true,
+                            onClick = { formatMenuExpanded = true },
+                            label = { Text(".${exportFormat.extension.uppercase()} ▾") }
+                        )
+                        DropdownMenu(expanded = formatMenuExpanded, onDismissRequest = { formatMenuExpanded = false }) {
+                            SubtitleExportFormat.entries.forEach { fmt ->
+                                DropdownMenuItem(
+                                    text = { Text("${if (fmt == exportFormat) "✓ " else ""}${fmt.displayName(lang)}") },
+                                    onClick = { formatMenuExpanded = false; exportFormat = fmt }
+                                )
+                            }
+                        }
+                    }
+                }
+                item {
+                    Box {
+                        FilterChip(
+                            selected = false,
+                            onClick = { trackMenuExpanded = true },
+                            label = { Text("${exportTrack.displayName(lang)} ▾") }
+                        )
+                        DropdownMenu(expanded = trackMenuExpanded, onDismissRequest = { trackMenuExpanded = false }) {
+                            SubtitleTrackMode.entries.forEach { tr ->
+                                DropdownMenuItem(
+                                    text = { Text("${if (tr == exportTrack) "✓ " else ""}${tr.displayName(lang)}") },
+                                    onClick = { trackMenuExpanded = false; exportTrack = tr }
+                                )
+                            }
+                        }
+                    }
+                }
+                item {
+                    TextButton(onClick = {
+                        val exported = HistoryRepository.exportWithFormat(filtered, exportFormat, exportTrack)
+                        if (exported.isNotBlank()) onSaveExportFile("cohere-history.${exportFormat.extension}", exported)
+                    }) {
+                        Icon(Icons.Rounded.Subtitles, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(pickText(lang, "儲存", "Save", "保存", "저장", "保存"))
+                    }
+                }
+                item {
+                    TextButton(onClick = {
+                        val exported = HistoryRepository.exportWithFormat(filtered, exportFormat, exportTrack)
+                        if (exported.isNotBlank()) onShare(exported)
+                    }) {
+                        Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(strings.share)
+                    }
+                }
+            }
+        }
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
+                .padding(horizontal = 16.dp, vertical = 2.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -214,16 +284,6 @@ fun HistoryTab(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (filtered.isNotEmpty()) {
-                    TextButton(onClick = {
-                        val srt = HistoryRepository.exportToSrt(filtered, includeOriginal = true)
-                        if (srt.isNotBlank()) onShare(srt)
-                    }) {
-                        Icon(Icons.Rounded.Subtitles, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(strings.exportSrt)
-                    }
-                }
                 Box {
                     TextButton(onClick = {
                         val cur = selectedMode

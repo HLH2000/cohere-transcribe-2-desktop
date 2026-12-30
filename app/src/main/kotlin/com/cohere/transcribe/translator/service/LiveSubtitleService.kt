@@ -123,6 +123,8 @@ class LiveSubtitleService : Service() {
     private var translationJob: Job? = null
     @Volatile private var interimTranslationJob: Job? = null
     @Volatile private var asrRtfEma: Double = 0.25
+    @Volatile private var lastInterimFastLane: Boolean = false
+    private var lastPushedLightTheme: Boolean = false
     private var sileroVad: SileroVadEngine? = null
 
     private val isPaused = AtomicBoolean(false)
@@ -420,6 +422,11 @@ class LiveSubtitleService : Service() {
             val vad = hub.openSileroVadOrNull()
             sileroVad = vad
             val (segmenter, vadName) = hub.createSegmenter(vad)
+            val initFastLane = shouldUseSenseVoiceFor(hub.prefs.sourceLanguage)
+            lastInterimFastLane = initFastLane
+            if (initFastLane) {
+                segmenter.dynamicInterimCooldownMs = 420
+            }
 
             val recorder = try {
                 recordFactory()
@@ -503,10 +510,20 @@ class LiveSubtitleService : Service() {
                         lastConfigSyncNs = nowNs
                         segmenter.config = hub.currentVadConfig()
                         val rtf = asrRtfEma
-                        segmenter.dynamicInterimCooldownMs = when {
-                            rtf > 0.75 -> -1
-                            rtf > 0.45 -> 1_800
-                            else -> 950
+                        val isFast = lastInterimFastLane || shouldUseSenseVoiceFor(hub.prefs.sourceLanguage)
+                        segmenter.dynamicInterimCooldownMs = if (isFast) {
+                            when {
+                                rtf > 0.75 -> -1
+                                rtf > 0.45 -> 1_500
+                                rtf > 0.25 -> 650
+                                else -> 400
+                            }
+                        } else {
+                            when {
+                                rtf > 0.75 -> -1
+                                rtf > 0.45 -> 1_600
+                                else -> 850
+                            }
                         }
                     }
 
@@ -527,7 +544,7 @@ class LiveSubtitleService : Service() {
                         }
                     }
 
-                    if (nowNs - lastUiPushNs >= 200_000_000L) {
+                    if (nowNs - lastUiPushNs >= 120_000_000L) {
                         lastUiPushNs = nowNs
                         val tel = segmenter.autoVadTelemetry()
                         val lang = hub.uiLanguage.value.resolve()
@@ -546,11 +563,11 @@ class LiveSubtitleService : Service() {
                             val thText = String.format(java.util.Locale.US, "%.2f", tel.effectiveStartThreshold)
                             pickText(
                                 lang,
-                                "自動 VAD v3 • $regimeLabel • $paceLabel • 閾值 $thText • ${tel.effectiveHangoverMs}ms",
-                                "Auto-VAD v3 • $regimeLabel • $paceLabel • th $thText • ${tel.effectiveHangoverMs}ms",
-                                "自動 VAD v3 • $regimeLabel • $paceLabel • 閾値 $thText • ${tel.effectiveHangoverMs}ms",
-                                "자동 VAD v3 • $regimeLabel • $paceLabel • 임계 $thText • ${tel.effectiveHangoverMs}ms",
-                                "自动 VAD v3 • $regimeLabel • $paceLabel • 阈值 $thText • ${tel.effectiveHangoverMs}ms"
+                                "自動 VAD v3.6 • $regimeLabel • $paceLabel • 閾值 $thText • ${tel.effectiveHangoverMs}ms",
+                                "Auto-VAD v3.6 • $regimeLabel • $paceLabel • th $thText • ${tel.effectiveHangoverMs}ms",
+                                "自動 VAD v3.6 • $regimeLabel • $paceLabel • 閾値 $thText • ${tel.effectiveHangoverMs}ms",
+                                "자동 VAD v3.6 • $regimeLabel • $paceLabel • 임계 $thText • ${tel.effectiveHangoverMs}ms",
+                                "自动 VAD v3.6 • $regimeLabel • $paceLabel • 阈值 $thText • ${tel.effectiveHangoverMs}ms"
                             )
                         } else {
                             ""
@@ -583,7 +600,13 @@ class LiveSubtitleService : Service() {
                             lastPushedAutoTranslate = autoTxPref
                             overlay?.setAutoTranslate(autoTxPref)
                         }
-                        if (speaking != lastPushedSpeaking || drmWarn != lastPushedDrmWarn || historyChanged || showOrigChanged || autoTxChanged) {
+                        val isLightPref = hub.isLightThemeNow()
+                        val lightChanged = isLightPref != lastPushedLightTheme
+                        if (lightChanged) {
+                            lastPushedLightTheme = isLightPref
+                            overlay?.setLightTheme(isLightPref)
+                        }
+                        if (speaking != lastPushedSpeaking || drmWarn != lastPushedDrmWarn || historyChanged || showOrigChanged || autoTxChanged || lightChanged) {
                             lastPushedSpeaking = speaking
                             lastPushedDrmWarn = drmWarn
                             overlay?.update(hub.liveOverlayState.value)
@@ -787,6 +810,7 @@ class LiveSubtitleService : Service() {
         if (useSv && sv != null) {
             val svLang = resolveSenseVoiceLanguage(configuredSource, effectiveSource)
             val svRes = runCatching { sv.transcribe(clippedSamples, svLang) }.getOrNull() ?: return
+            updateDynamicInterimCadence(svRes.rtf, fastLane = true)
             if (!svRes.isSpeechEvent && svRes.text.length < 4) return
             val aligned = hub.applyGlossaryToTranscript(svRes.text)
             val localized = hub.formatForDisplay(aligned, configuredSource)
@@ -801,6 +825,7 @@ class LiveSubtitleService : Service() {
                 forceRepetitionGuard = true,
                 isCancelled = { stopFlag.get() || isPaused.get() || !finalChannel.isEmpty }
             ) ?: return
+            updateDynamicInterimCadence(asrOnly.asrResult.rtf, fastLane = false)
             val aligned = hub.applyGlossaryToTranscript(asrOnly.displayTranscript)
             rawInterimText = agreementStabilizer.observe(aligned).displayText
             avgLogProb = asrOnly.asrResult.avgLogProb
@@ -940,6 +965,7 @@ class LiveSubtitleService : Service() {
             if (mayPreferSv && sv != null) {
                 val svRes = runCatching { sv.transcribe(segment.samples, svLang) }.getOrNull()
                 if (svRes != null) {
+                    updateDynamicInterimCadence(svRes.rtf, fastLane = true)
                     val aligned = hub.applyGlossaryToTranscript(svRes.text)
                     val localized = hub.formatForDisplay(aligned, configuredSource)
                     val filteredSv = TranscriptSanitizer.filterLiveTranscript(
@@ -991,6 +1017,7 @@ class LiveSubtitleService : Service() {
         } else if (sv != null && shouldUseSenseVoiceFor(configuredSource)) {
             val svRes = runCatching { sv.transcribe(segment.samples, svLang) }.getOrNull()
             if (svRes != null) {
+                updateDynamicInterimCadence(svRes.rtf, fastLane = true)
                 val aligned = hub.applyGlossaryToTranscript(svRes.text)
                 val localized = hub.formatForDisplay(aligned, configuredSource)
                 val filteredDraft = TranscriptSanitizer.filterLiveTranscript(
@@ -1093,7 +1120,7 @@ class LiveSubtitleService : Service() {
             return
         }
 
-        asrRtfEma = (0.65 * asrRtfEma + 0.35 * asrOnly.asrResult.rtf).coerceIn(0.05, 5.0)
+        updateDynamicInterimCadence(asrOnly.asrResult.rtf, fastLane = false)
 
         val lockedLang = synchronized(stickyLock) { stickyTracker.lockedLanguage }
         val alignedCohere = hub.applyGlossaryToTranscript(asrOnly.displayTranscript)
@@ -1467,14 +1494,22 @@ class LiveSubtitleService : Service() {
         }
     }
 
+    private fun updateDynamicInterimCadence(rawRtf: Double, fastLane: Boolean) {
+        asrRtfEma = (0.65 * asrRtfEma + 0.35 * rawRtf).coerceIn(0.05, 5.0)
+        lastInterimFastLane = fastLane
+    }
+
     private fun ensureOverlay() {
         if (overlay != null) return
+        val lightNow = hub.isLightThemeNow()
+        lastPushedLightTheme = lightNow
         overlay = FloatingSubtitleOverlay(
             context = this,
             initialShowOriginal = hub.prefs.overlayShowOriginal,
             initialFontSizeSp = hub.prefs.overlayFontSizeSp,
             initialHistoryLines = hub.prefs.overlayHistoryLines,
             initialAutoTranslate = hub.prefs.autoTranslate,
+            initialLightTheme = lightNow,
             onTogglePause = {
                 val next = !isPaused.get()
                 isPaused.set(next)

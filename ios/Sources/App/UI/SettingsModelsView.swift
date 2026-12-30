@@ -21,6 +21,7 @@ struct SettingsModelsView: View {
     @State private var showAsrGuide = false
     @State private var showTxGuide = false
     @State private var showBenchmark = false
+    @State private var showAsrBenchmark = false
     @State private var showManualVad = false
     @State private var showFilters = false
     @State private var showGlossary = false
@@ -164,12 +165,7 @@ struct SettingsModelsView: View {
             }
         }
 
-        Section {
-            Button(iosPickText(lang, zhTW: "下一步：2 翻譯引擎 →", en: "Next: 2 Translation →", ja: "次へ：2 翻訳 →", ko: "다음: 2 번역 →", zhCN: "下一步：2 翻译引擎 →")) {
-                activeStep = .step2Translation
-            }
-            .frame(maxWidth: .infinity)
-        }
+        IOSAsrBenchmarkSection(hub: hub, accent: accent, showAsrBenchmark: $showAsrBenchmark)
     }
 
     @ViewBuilder
@@ -296,18 +292,6 @@ struct SettingsModelsView: View {
         }
 
         IOSBenchmarkSection(hub: hub, accent: accent, showBenchmark: $showBenchmark)
-
-        Section {
-            HStack {
-                Button(iosPickText(lang, zhTW: "← 1 語音", en: "← 1 Speech", ja: "← 1 音声", ko: "← 1 음성", zhCN: "← 1 语音")) {
-                    activeStep = .step1Cohere
-                }
-                Spacer()
-                Button(iosPickText(lang, zhTW: "下一步：3 字幕與 VAD →", en: "Next: 3 Subtitles →", ja: "次へ：3 字幕 →", ko: "다음: 3 자막 →", zhCN: "下一步：3 字幕与 VAD →")) {
-                    activeStep = .step3SubtitleVad
-                }
-            }
-        }
     }
 
     @ViewBuilder
@@ -347,13 +331,13 @@ struct SettingsModelsView: View {
             hub.pipManager.applyAppearance(showOriginal: prefs.pipShowOriginal, fontSize: newSize, aspectPreset: prefs.pipAspectPreset, historyLineCount: prefs.overlayHistoryLines, autoTranslate: prefs.autoTranslate)
         }
 
-        Section(iosPickText(lang, zhTW: "自適應自動 VAD（免手動調整）", en: "Adaptive Auto-VAD", ja: "適応型自動 VAD", ko: "적응형 자동 VAD", zhCN: "自适应自动 VAD")) {
-            Toggle(iosPickText(lang, zhTW: "啟用自動 VAD（線上底噪 + 語速追蹤）", en: "Enable Auto-VAD (noise floor + pace)", ja: "自動 VAD を有効化", ko: "자동 VAD 사용", zhCN: "启用自动 VAD"), isOn: $prefs.autoVadEnabled)
+        Section(iosPickText(lang, zhTW: "自適應自動 VAD v3.6（免手動調整）", en: "Adaptive Auto-VAD v3.6", ja: "適応型自動 VAD v3.6", ko: "적응형 자동 VAD v3.6", zhCN: "自适应自动 VAD v3.6")) {
+            Toggle(iosPickText(lang, zhTW: "啟用自動 VAD v3.6（線上底噪 + 廣播壓縮響度 + 語速追蹤）", en: "Enable Auto-VAD v3.6 (noise floor + AGC + pace)", ja: "自動 VAD v3.6 を有効化", ko: "자동 VAD v3.6 사용", zhCN: "启用自动 VAD v3.6"), isOn: $prefs.autoVadEnabled)
             Text(
                 !hub.liveState.autoVadStatus.isEmpty
                     ? hub.liveState.autoVadStatus
                     : (prefs.autoVadEnabled
-                        ? iosPickText(lang, zhTW: "自動 VAD 待命中：開始即時辨識後顯示底噪與語速狀態", en: "Auto-VAD armed: live status appears during capture", ja: "自動 VAD 待機中", ko: "자동 VAD 대기 중", zhCN: "自动 VAD 待命中")
+                        ? iosPickText(lang, zhTW: "自動 VAD v3.6 待命中：微停頓切句、廣播壓縮正規化谷值尋點與 RTF 動態預覽", en: "Auto-VAD v3.6 armed: micro-dip soft-split, broadcast RMS valley & live RTF cadence", ja: "自動 VAD v3.6 待機中", ko: "자동 VAD v3.6 대기 중", zhCN: "自动 VAD v3.6 待命中")
                         : iosPickText(lang, zhTW: "已切換為手動 VAD 模式", en: "Manual VAD mode active", ja: "手動 VAD モード", ko: "수동 VAD 모드", zhCN: "已切换为手动 VAD"))
             )
             .font(.caption2)
@@ -397,22 +381,21 @@ struct SettingsModelsView: View {
                 Toggle(strings.toggleStrictVad, isOn: $prefs.enableStrictVadFilter)
             }
         }
-
-        Section {
-            HStack {
-                Button(iosPickText(lang, zhTW: "← 2 翻譯", en: "← 2 Translation", ja: "← 2 翻訳", ko: "← 2 번역", zhCN: "← 2 翻译")) {
-                    activeStep = .step2Translation
-                }
-                Spacer()
-                Button(iosPickText(lang, zhTW: "下一步：4 進階 →", en: "Next: 4 Advanced →", ja: "次へ：4 詳細 →", ko: "다음: 4 고급 →", zhCN: "下一步：4 进阶 →")) {
-                    activeStep = .step4Advanced
-                }
-            }
-        }
     }
 
     @ViewBuilder
     private var step4AdvancedSections: some View {
+        Section {
+            Picker(iosPickText(lang, zhTW: "外觀主題", en: "Appearance", ja: "外観テーマ", ko: "화면 테마", zhCN: "外观主题"), selection: $prefs.themeMode) {
+                ForEach(IOSThemeMode.allCases) { mode in
+                    Text(mode.displayNameZh).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+        } header: {
+            Text(iosPickText(lang, zhTW: "外觀主題（深色 / 淺色 / 跟隨系統）", en: "Appearance (Dark / Light / System)", ja: "外観テーマ", ko: "화면 테마", zhCN: "外观主题（深色 / 浅色 / 跟随系统）"))
+        }
+
         Section {
             Picker(strings.uiLanguageLabel, selection: $prefs.uiLanguage) {
                 ForEach(IOSUiLanguage.allCases) { option in
@@ -444,12 +427,6 @@ struct SettingsModelsView: View {
             if hub.loadedEngine != nil {
                 Button(strings.applyAndReload) { hub.loadSelectedModel() }
                 Button(strings.unloadReleaseMem, role: .destructive) { hub.unloadModel() }
-            }
-        }
-
-        Section {
-            Button(iosPickText(lang, zhTW: "← 3 字幕與 VAD", en: "← 3 Subtitles", ja: "← 3 字幕", ko: "← 3 자막", zhCN: "← 3 字幕")) {
-                activeStep = .step3SubtitleVad
             }
         }
     }
@@ -665,28 +642,13 @@ private struct IOSBenchmarkReportBody: View {
         .padding(.vertical, 2)
 
         if !report.asrResults.isEmpty {
-            Text("階段 1：語音辨識（ASR）實測")
-                .font(.caption2.weight(.bold))
-                .foregroundColor(accent)
-            ForEach(report.asrResults) { asr in
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(asr.engineName).font(.caption.weight(.semibold))
-                    if asr.status == .measured {
-                        Text("ASR \(asr.asrMs) ms • TTFT \(asr.ttftMs) ms • RTF \(String(format: "%.3f", asr.rtf))")
-                            .font(.caption2)
-                            .foregroundColor(accent)
-                    } else if !asr.note.isEmpty {
-                        Text(asr.note).font(.caption2).foregroundColor(.secondary)
-                    }
-                    if !asr.transcript.isEmpty {
-                        Text("↳ \(asr.transcript)").font(.caption2).foregroundColor(.secondary)
-                    }
-                }
-                .padding(.vertical, 2)
+            let measuredAsr = report.asrResults.filter { $0.status == .measured }
+            if !measuredAsr.isEmpty {
+                let summary = measuredAsr.map { "\($0.engineName) \($0.asrMs)ms" }.joined(separator: " • ")
+                Text("ASR 參考（完整比較請見步驟 1）：\(summary)")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
             }
-            Text("階段 2：翻譯引擎（無快取）與 E2E 總延遲")
-                .font(.caption2.weight(.bold))
-                .foregroundColor(accent)
         }
 
         ForEach(report.entries) { entry in
@@ -980,6 +942,114 @@ private struct IOSQwenLocalSection: View {
                 prefs.selectedQwenVariant = .customGguf
                 prefs.translatorBackend = .localQwen
                 qwen.importCustomGguf(from: picked, autoLoadAfter: true, numThreads: prefs.numThreads, useMetal: prefs.qwenUseMetal)
+            }
+        }
+    }
+}
+
+private struct IOSAsrBenchmarkSection: View {
+    @ObservedObject var hub: IOSEngineHub
+    let accent: Color
+    @Binding var showAsrBenchmark: Bool
+
+    var body: some View {
+        Section {
+            DisclosureGroup("語音模型速度實測（ASR Benchmark）", isExpanded: $showAsrBenchmark) {
+                Picker("測試音檔", selection: $hub.asrBenchAudioPreset) {
+                    Text("自動").tag("auto")
+                    Text("英文").tag("en")
+                    Text("日文").tag("ja")
+                    Text("中文").tag("zh")
+                }
+                .pickerStyle(.segmented)
+
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("實測 SenseVoice / Cohere 2.0 / 雙模型速度與 RTF")
+                            .font(.caption)
+                        Text("不需翻譯模型，直接比較首句與完整辨識耗時")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    Button(hub.isAsrBenchmarkRunning ? "實測中…" : "執行實測") {
+                        showAsrBenchmark = true
+                        hub.runAsrBenchmark()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(hub.isAsrBenchmarkRunning)
+                }
+
+                if let report = hub.asrBenchmarkReport {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("ASR 實測 #\(report.runNumber) • \(report.audioLabel) • 解碼+VAD \(report.decodeAndVadMs)ms")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(.green)
+                        Text(report.recommendationReason)
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.green)
+                        Button("套用推薦模式") {
+                            hub.applyAsrBenchmarkRecommendation()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                    .padding(.vertical, 2)
+
+                    ForEach(report.entries) { entry in
+                        let badgeText: String = {
+                            switch entry.status {
+                            case .measured:
+                                if entry.rtf < 0.35 { return "極速" }
+                                if entry.rtf < 0.70 { return "流暢" }
+                                return "偏慢"
+                            case .notInstalled: return "未安裝"
+                            case .failed: return "失敗"
+                            }
+                        }()
+                        let badgeColor: Color = {
+                            switch entry.status {
+                            case .measured:
+                                if entry.rtf < 0.35 { return .green }
+                                if entry.rtf < 0.70 { return accent }
+                                return .orange
+                            case .notInstalled: return .secondary
+                            case .failed: return .red
+                            }
+                        }()
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 8) {
+                                Text(entry.engineName)
+                                    .font(.caption.weight(.semibold))
+                                    .lineLimit(2)
+                                Spacer()
+                                Text(badgeText)
+                                    .font(.caption2.bold())
+                                    .foregroundColor(badgeColor)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(badgeColor.opacity(0.18))
+                                    .cornerRadius(6)
+                            }
+                            if entry.status == .measured {
+                                Text("ASR \(entry.asrMs) ms • TTFT \(entry.ttftMs) ms • RTF \(String(format: "%.3f", entry.rtf))")
+                                    .font(.caption2)
+                                    .foregroundColor(accent)
+                            }
+                            if !entry.note.isEmpty {
+                                Text(entry.note).font(.caption2).foregroundColor(.secondary)
+                            }
+                            if !entry.transcript.isEmpty {
+                                Text("↳ \(entry.transcript)")
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(2)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
             }
         }
     }

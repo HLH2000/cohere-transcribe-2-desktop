@@ -286,4 +286,11 @@ class DesktopPreferences(
     var userGlossaryText: String
         get() = getString("user_glossary_text", "")
         set(value) = putString("user_glossary_text", value)
+
+    var themeMode: com.cohere.transcribe.core.AppThemeMode
+        get() = com.cohere.transcribe.core.AppThemeMode.fromId(
+            getString("theme_mode", com.cohere.transcribe.core.AppThemeMode.DARK.id),
+            default = com.cohere.transcribe.core.AppThemeMode.DARK
+        )
+        set(value) = putString("theme_mode", value.id)
 }

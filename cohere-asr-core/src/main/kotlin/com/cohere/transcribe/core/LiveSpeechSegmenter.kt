@@ -146,14 +146,16 @@ class LiveSpeechSegmenter(
     private val manualInterimSuppressTailFrames = max(1, (450.0 / frameMs).toInt())
     private val autoInterimSuppressTailFrames = max(1, (650.0 / frameMs).toInt())
 
-    // Adaptive Auto-VAD v3 online state
+    // Adaptive Auto-VAD v3.6 online state
     @Volatile private var ambientProbEma = 0.05f
     @Volatile private var ambientRmsEma = 0.004f
+    @Volatile private var activeSpeechRmsEma = 0.05f
     @Volatile private var utteranceDurationEmaMs = 2_400f
     @Volatile private var interPauseEmaMs = 550f
     @Volatile private var recentHardSplitRatio = 0f
     @Volatile private var lastSnrDb = 0f
     private var framesSinceLastEmission = 0
+    private var microDipFrames = 0
 
     /**
      * Optional controller-driven interim cooldown override based on live ASR RTF.
@@ -276,9 +278,9 @@ class LiveSpeechSegmenter(
     }
 
     private fun resolveAutoSoftSplitMs(pace: AutoVadPace): Int = when (pace) {
-        AutoVadPace.FAST -> 1_450
-        AutoVadPace.DELIBERATE -> 2_300
-        AutoVadPace.NORMAL -> 1_750
+        AutoVadPace.FAST -> 1_350
+        AutoVadPace.DELIBERATE -> 2_200
+        AutoVadPace.NORMAL -> 1_600
     }
 
     private fun resolveAutoHardSplitMs(pace: AutoVadPace): Int = when (pace) {
@@ -396,11 +398,13 @@ class LiveSpeechSegmenter(
         framesSinceLastInterim = 0
         ambientProbEma = 0.05f
         ambientRmsEma = 0.004f
+        activeSpeechRmsEma = 0.05f
         utteranceDurationEmaMs = 2_400f
         interPauseEmaMs = 550f
         recentHardSplitRatio = 0f
         lastSnrDb = 0f
         framesSinceLastEmission = 0
+        microDipFrames = 0
         lastSpeechProb = 0f
         lastFrameRms = 0f
     }
@@ -479,7 +483,8 @@ class LiveSpeechSegmenter(
             }
 
             val energyGuardPassed = !autoVad || ambientRmsEma <= 0.015f ||
-                rms >= ambientRmsEma * 1.15f || prob >= effectiveStart + 0.12f
+                rms >= ambientRmsEma * 1.15f || prob >= effectiveStart + 0.12f ||
+                (metrics.isValidSpectrum && metrics.speechBandRatio >= 0.58f && metrics.spectralFlatness < 0.35f && rawProb >= 0.52f)
             val reqStartFrames = if (
                 autoVad &&
                 metrics.isValidSpectrum &&
@@ -504,6 +509,7 @@ class LiveSpeechSegmenter(
                     }
                     inSpeech = true
                     trailingSilenceFrames = 0
+                    microDipFrames = 0
                     framesSinceLastInterim = 0
                     clearSpeechBuffers()
                     val count = preRollCount.coerceAtMost(maxPreRollFrames)
@@ -541,6 +547,15 @@ class LiveSpeechSegmenter(
         speechFrameSpeechBand.add(metrics.speechBandRatio)
         speechFrameValidSpec.add(metrics.isValidSpectrum)
         framesSinceLastInterim++
+
+        if (autoVad && prob >= effectiveStart) {
+            activeSpeechRmsEma = (0.90f * activeSpeechRmsEma + 0.10f * rms).coerceIn(0.005f, 0.5f)
+        }
+        if (prob < effectiveStart * 0.85f && (prob < effectiveEnd || (rms > 1e-6f && rms < activeSpeechRmsEma * 0.42f))) {
+            microDipFrames++
+        } else {
+            microDipFrames = 0
+        }
 
         if (prob >= effectiveEnd) {
             trailingSilenceFrames = 0
@@ -581,15 +596,22 @@ class LiveSpeechSegmenter(
             }
             inSpeech = false
             trailingSilenceFrames = 0
+            microDipFrames = 0
             framesSinceLastInterim = 0
             framesSinceLastEmission = 0
             clearSpeechBuffers()
             return
         }
 
-        // 2. Soft-split on brief dip once speech exceeds softSplitMs
-        if (currentCount >= softSplitFrames && trailingSilenceFrames >= softDipFrames) {
-            val dropTail = (trailingSilenceFrames - tailKeepFrames / 2).coerceAtLeast(0)
+        // 2. Soft-split on brief dip once speech exceeds softSplitMs (catches AGC-compressed breath dips)
+        val softDipTriggered = if (autoVad) {
+            trailingSilenceFrames >= 3 || microDipFrames >= 2
+        } else {
+            trailingSilenceFrames >= softDipFrames
+        }
+        if (currentCount >= softSplitFrames && softDipTriggered) {
+            val activeDip = max(trailingSilenceFrames, microDipFrames)
+            val dropTail = (activeDip - tailKeepFrames / 2).coerceAtLeast(0)
             val endExclusive = (currentCount - dropTail).coerceAtLeast(minSpeechFrames)
             val quality = evaluateSegmentQuality(endExclusive, effectiveEnd, minSpeechFrames, useStrictFilter)
             if (quality.accepted) {
@@ -605,15 +627,23 @@ class LiveSpeechSegmenter(
             }
             keepSuffixAsNextUtterance(endExclusive)
             trailingSilenceFrames = 0
+            microDipFrames = 0
             framesSinceLastInterim = 0
             return
         }
 
-        // 3. Hard-split within trailing 1.2 s window (smoothed valley if strict VAD filter or Auto-VAD enabled)
+        // 3. Hard-split within trailing 1.2 s window (segment-normalized RMS valley if strict/Auto-VAD enabled)
         if (currentCount >= hardSplitFrames) {
             val searchStart = (currentCount - hardSearchFrames).coerceAtLeast(minSpeechFrames)
             var bestIdx = currentCount - 1
             if (useStrictFilter) {
+                var maxSegRms = 0.02f
+                for (i in searchStart until currentCount) {
+                    val prevIdx = (i - 1).coerceAtLeast(0)
+                    val nextIdx = (i + 1).coerceAtMost(currentCount - 1)
+                    val sr = 0.25f * speechFrameRms[prevIdx] + 0.50f * speechFrameRms[i] + 0.25f * speechFrameRms[nextIdx]
+                    if (sr > maxSegRms) maxSegRms = sr
+                }
                 var bestScore = Float.POSITIVE_INFINITY
                 for (i in searchStart until currentCount) {
                     val prevIdx = (i - 1).coerceAtLeast(0)
@@ -626,7 +656,8 @@ class LiveSpeechSegmenter(
                         0.25f * speechFrameRms[prevIdx] +
                             0.50f * speechFrameRms[i] +
                             0.25f * speechFrameRms[nextIdx]
-                    val score = smoothedProb + 0.30f * min(1f, smoothedRms * 8f)
+                    val normRms = (smoothedRms / maxSegRms).coerceIn(0f, 1f)
+                    val score = smoothedProb + 0.30f * normRms
                     if (score < bestScore) {
                         bestScore = score
                         bestIdx = i
@@ -660,28 +691,36 @@ class LiveSpeechSegmenter(
             }
             keepSuffixAsNextUtterance(splitExclusive)
             trailingSilenceFrames = 0
+            microDipFrames = 0
             framesSinceLastInterim = 0
             return
         }
 
-        // 4. Periodic interim preview snapshot (dynamically throttled/suppressed under load)
+        // 4. Periodic interim preview snapshot (allows fast ASR <600ms cadence or load throttling)
         val cooldownOverride = dynamicInterimCooldownMs
         if (cfg.enableInterim && cooldownOverride >= 0) {
-            val effInterimIntervalMs = if (autoVad) {
-                max(cfg.interimIntervalMs, if (cooldownOverride > 0) cooldownOverride else 950)
-            } else if (cooldownOverride > 0) {
-                max(cfg.interimIntervalMs, cooldownOverride)
-            } else {
-                cfg.interimIntervalMs
+            val effInterimIntervalMs = when {
+                cooldownOverride > 0 -> cooldownOverride
+                autoVad -> max(cfg.interimIntervalMs, 950)
+                else -> cfg.interimIntervalMs
             }
             val interimIntervalFrames = if (effInterimIntervalMs == cfg.interimIntervalMs) {
                 cachedInterimIntervalFrames
             } else {
                 max(1, (effInterimIntervalMs / frameMs).toInt())
             }
-            val suppressTailFrames = if (autoVad) autoInterimSuppressTailFrames else manualInterimSuppressTailFrames
+            val effMinInterimFrames = if (cooldownOverride in 1..600) {
+                min(cachedMinInterimFrames, max(1, (cooldownOverride / frameMs).toInt()))
+            } else {
+                cachedMinInterimFrames
+            }
+            val suppressTailFrames = when {
+                cooldownOverride in 1..550 -> max(1, (300.0 / frameMs).toInt())
+                autoVad -> autoInterimSuppressTailFrames
+                else -> manualInterimSuppressTailFrames
+            }
             if (
-                currentCount >= cachedMinInterimFrames &&
+                currentCount >= effMinInterimFrames &&
                 framesSinceLastInterim >= interimIntervalFrames &&
                 (hardSplitFrames - currentCount) > suppressTailFrames
             ) {

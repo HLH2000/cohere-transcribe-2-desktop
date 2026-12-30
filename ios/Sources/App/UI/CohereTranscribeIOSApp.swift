@@ -9,10 +9,27 @@ struct CohereTranscribeIOSApp: App {
 
     var body: some Scene {
         WindowGroup {
-            MainRootView(hub: hub, prefs: hub.prefs, pipManager: hub.pipManager, downloadManager: hub.downloadManager)
-                .preferredColorScheme(.dark)
+            ThemeRootWrapper(hub: hub, prefs: hub.prefs)
                 .background(TranslationTaskHost(coordinator: hub.appleTranslator))
         }
+    }
+}
+
+private struct ThemeRootWrapper: View {
+    @ObservedObject var hub: IOSEngineHub
+    @ObservedObject var prefs: IOSPreferences
+
+    private var resolvedColorScheme: ColorScheme? {
+        switch prefs.themeMode {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+
+    var body: some View {
+        MainRootView(hub: hub, prefs: prefs, pipManager: hub.pipManager, downloadManager: hub.downloadManager)
+            .preferredColorScheme(resolvedColorScheme)
     }
 }
 

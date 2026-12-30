@@ -6,12 +6,17 @@ import android.speech.tts.TextToSpeech
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.cohere.transcribe.core.AppStrings
+import com.cohere.transcribe.core.AppThemeMode
 import com.cohere.transcribe.core.AppUiLanguage
 import com.cohere.transcribe.core.CohereLanguage
 import com.cohere.transcribe.core.ResolvedUiLanguage
 import com.cohere.transcribe.core.SegmenterEvent
 import com.cohere.transcribe.core.SileroVadEngine
 import com.cohere.transcribe.core.StickyLanguageTracker
+import com.cohere.transcribe.core.SubtitleExportFormat
+import com.cohere.transcribe.core.SubtitleExporter
+import com.cohere.transcribe.core.SubtitleTrackMode
+import com.cohere.transcribe.core.TimedTranscriptSegment
 import com.cohere.transcribe.core.TranscriptMode
 import com.cohere.transcribe.core.pickText
 import com.cohere.transcribe.translator.CohereTranslateApp
@@ -31,6 +36,7 @@ import com.cohere.transcribe.translator.model.ModelDownloadManager
 import com.cohere.transcribe.translator.model.QwenDownloadProgress
 import com.cohere.transcribe.translator.model.QwenLlmModelVariant
 import com.cohere.transcribe.translator.model.QwenModelDownloadManager
+import com.cohere.transcribe.translator.service.AndroidAsrBenchmarkReport
 import com.cohere.transcribe.translator.service.AndroidBenchmarkReport
 import com.cohere.transcribe.translator.service.LiveOverlayState
 import com.cohere.transcribe.translator.translate.BergamotBatchDownloadState
@@ -73,6 +79,7 @@ enum class LatencyPreset(
 
 data class MainUiState(
     val uiLanguage: AppUiLanguage = AppUiLanguage.SYSTEM,
+    val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val hardwareProfile: DimensityHardwareProfile,
     val selectedVariant: CohereModelVariant = CohereModelVariant.COHERE_2_NANO_INT8,
     val downloadedVariants: Set<CohereModelVariant> = emptySet(),
@@ -118,6 +125,10 @@ data class MainUiState(
     val isTranslating: Boolean = false,
     val activeInputMode: InputMode = InputMode.SYSTEM_AUDIO,
     val activeMediaFileName: String = "",
+    val mediaSegments: List<TimedTranscriptSegment> = emptyList(),
+    val mediaSourceFileStem: String = "",
+    val mediaExportFormat: SubtitleExportFormat = SubtitleExportFormat.SRT,
+    val mediaExportTrack: SubtitleTrackMode = SubtitleTrackMode.BILINGUAL,
     val liveElapsedLatencyMs: Long = 0L,
     val liveFirstTokenLatencyMs: Long = 0L,
     val liveChunkProgress: Pair<Int, Int>? = null,
@@ -156,6 +167,9 @@ data class MainUiState(
     val benchmarkReport: AndroidBenchmarkReport? = null,
     val isBenchmarkRunning: Boolean = false,
     val benchAudioPreset: String = "auto",
+    val asrBenchmarkReport: AndroidAsrBenchmarkReport? = null,
+    val isAsrBenchmarkRunning: Boolean = false,
+    val asrBenchAudioPreset: String = "auto",
     val asrExecutionMode: com.cohere.transcribe.core.AsrExecutionMode = com.cohere.transcribe.core.AsrExecutionMode.DUAL_PREVIEW_COHERE_FINAL,
     val userGlossaryText: String = "",
     val senseVoiceState: com.cohere.transcribe.translator.service.AppEngineHub.AndroidSenseVoiceState = com.cohere.transcribe.translator.service.AppEngineHub.AndroidSenseVoiceState(),
@@ -190,6 +204,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _uiState = MutableStateFlow(
         MainUiState(
             uiLanguage = prefs.uiLanguage,
+            themeMode = prefs.themeMode,
             hardwareProfile = hardwareProfile,
             selectedVariant = prefs.selectedModelVariant,
             selectedQwenVariant = prefs.selectedQwenVariant,
@@ -235,6 +250,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setThemeMode(mode: AppThemeMode) {
+        hub.setThemeMode(mode)
+        _uiState.update { it.copy(themeMode = mode) }
+    }
+
+    fun cycleThemeMode() {
+        setThemeMode(_uiState.value.themeMode.next())
+    }
+
     init {
         initTts()
         refreshDownloadedState()
@@ -242,6 +266,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             hub.uiLanguage.collect { lang ->
                 _uiState.update { it.copy(uiLanguage = lang) }
+            }
+        }
+        viewModelScope.launch {
+            hub.themeMode.collect { mode ->
+                _uiState.update { it.copy(themeMode = mode) }
             }
         }
         viewModelScope.launch {
@@ -257,6 +286,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             hub.isBenchmarkRunning.collect { running ->
                 _uiState.update { it.copy(isBenchmarkRunning = running) }
+            }
+        }
+        viewModelScope.launch {
+            hub.asrBenchmarkReport.collect { report ->
+                _uiState.update { it.copy(asrBenchmarkReport = report) }
+            }
+        }
+        viewModelScope.launch {
+            hub.isAsrBenchmarkRunning.collect { running ->
+                _uiState.update { it.copy(isAsrBenchmarkRunning = running) }
             }
         }
         viewModelScope.launch {
@@ -1278,8 +1317,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun importMediaFile(uri: Uri) {
-        if (hub.engine == null) {
-            _uiState.update { it.copy(errorBanner = "請先下載並載入 Cohere Transcribe 2.0 模型") }
+        if (hub.engine == null && hub.senseVoiceEngine == null) {
+            _uiState.update { it.copy(errorBanner = "請先下載並載入 Cohere Transcribe 2.0 或 SenseVoice-Small 模型") }
             return
         }
         if (_uiState.value.isRecording) stopRecording()
@@ -1295,6 +1334,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     isTranscribing = false,
                     isTranslating = false,
                     activeMediaFileName = "讀取中...",
+                    mediaSegments = emptyList(),
+                    mediaSourceFileStem = "",
                     liveElapsedLatencyMs = 0L,
                     liveFirstTokenLatencyMs = 0L,
                     liveChunkProgress = null,
@@ -1308,10 +1349,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val decoded = AndroidMediaAudioDecoder.decodeUriWithMetrics(appContext, uri)
                 val kindLabel = if (decoded.isVideo) "影片" else "音檔"
+                val stem = decoded.displayName.substringBeforeLast('.').ifBlank { "cohere-subtitles" }
                 _uiState.update {
                     it.copy(
                         isDecodingMedia = false,
-                        activeMediaFileName = "${decoded.displayName} ($kindLabel)"
+                        isTranscribing = true,
+                        activeMediaFileName = "${decoded.displayName} ($kindLabel)",
+                        mediaSourceFileStem = stem,
+                        statusMessage = "正在進行 VAD 分段辨識與時間軸字幕產生..."
                     )
                 }
                 if (decoded.samples.isEmpty()) {
@@ -1319,14 +1364,91 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _uiState.update { it.copy(isTranscribing = false, errorBanner = "媒體檔案音軌為空") }
                     return@launch
                 }
-                transcribeAndTranslate(
+                val state = _uiState.value
+                val timed = hub.transcribeMediaSamplesTimed(
                     samples = decoded.samples,
-                    appendToExisting = false,
-                    inputMode = InputMode.MEDIA_FILE,
-                    sourceLabel = "${decoded.displayName} ($kindLabel)",
-                    pipelineStartNs = pipelineStartNs,
-                    decodeOrQueueLatencyMs = decoded.decodeLatencyMs
+                    sourceLanguage = state.sourceLanguage,
+                    translationSourceLanguage = state.sourceLanguage,
+                    targetLanguage = state.targetLanguage,
+                    transcriptMode = state.transcriptMode,
+                    autoTranslate = state.autoTranslate,
+                    convertTraditional = state.convertChineseToTraditional,
+                    onSegmentReady = { _, allSegs ->
+                        _uiState.update { cur ->
+                            cur.copy(
+                                mediaSegments = allSegs,
+                                currentTranscript = allSegs.joinToString("\n") { it.originalText },
+                                currentTranslation = allSegs.mapNotNull { it.translatedText.takeIf(String::isNotBlank) }.joinToString("\n")
+                            )
+                        }
+                    },
+                    onChunkProgress = { completed, total ->
+                        _uiState.update { it.copy(liveChunkProgress = completed to total) }
+                    },
+                    isCancelled = { cancelInferenceFlag.get() }
                 )
+                stopLatencyTicker()
+                if (timed == null) {
+                    _uiState.update { it.copy(isTranscribing = false, errorBanner = "尚未載入語音模型") }
+                    return@launch
+                }
+                val totalLatencyMs = max(1L, (System.nanoTime() - pipelineStartNs) / 1_000_000L)
+                if (timed.fullTranscript.isNotBlank()) {
+                    val measurement = LatencyMeasurement(
+                        inputMode = InputMode.MEDIA_FILE,
+                        sourceLabel = "${decoded.displayName} ($kindLabel)",
+                        audioDurationSec = timed.audioDurationSec,
+                        captureOrDecodeLatencyMs = decoded.decodeLatencyMs,
+                        featureLatencyMs = 0L,
+                        encoderLatencyMs = 0L,
+                        firstTokenLatencyMs = 0L,
+                        asrLatencyMs = timed.asrLatencyMs,
+                        translateLatencyMs = timed.translateLatencyMs,
+                        totalLatencyMs = totalLatencyMs,
+                        rtf = timed.rtf,
+                        chunkCount = timed.segments.size,
+                        tokenCount = timed.fullTranscript.length
+                    )
+                    val historyItem = HistoryItem(
+                        sourceLangCode = timed.detectedSourceCode,
+                        targetLangCode = state.targetLanguage.code,
+                        transcriptText = timed.fullTranscript,
+                        translatedText = timed.fullTranslation,
+                        audioDurationSec = timed.audioDurationSec,
+                        inferenceTimeMs = timed.asrLatencyMs,
+                        rtf = timed.rtf,
+                        backendLabel = timed.backendLabel,
+                        inputModeId = InputMode.MEDIA_FILE.id,
+                        sourceLabel = "${decoded.displayName} ($kindLabel)",
+                        decodeLatencyMs = decoded.decodeLatencyMs,
+                        firstTokenLatencyMs = 0L,
+                        translateLatencyMs = timed.translateLatencyMs,
+                        totalLatencyMs = totalLatencyMs
+                    )
+                    hub.appendHistoryAndRecordStats(historyItem, measurement)
+                }
+                _uiState.update { cur ->
+                    cur.copy(
+                        isDecodingMedia = false,
+                        isTranscribing = false,
+                        isTranslating = false,
+                        mediaSegments = timed.segments,
+                        currentTranscript = timed.fullTranscript,
+                        currentTranslation = timed.fullTranslation,
+                        lastDetectedSourceCode = timed.detectedSourceCode,
+                        lastAudioDurationSec = timed.audioDurationSec,
+                        lastInferenceTimeMs = timed.asrLatencyMs,
+                        lastRtf = timed.rtf,
+                        lastBackendLabel = timed.backendLabel,
+                        liveElapsedLatencyMs = totalLatencyMs,
+                        liveChunkProgress = null,
+                        statusMessage = if (timed.segments.isEmpty()) {
+                            "未偵測到有效語音（已自動防止幻覺）"
+                        } else {
+                            "影音檔完成（${timed.segments.size} 段字幕）• 總延遲 ${LatencyFormatter.formatMs(totalLatencyMs)} • RTF ${LatencyFormatter.formatRtf(timed.rtf)}"
+                        }
+                    )
+                }
             } catch (ce: CancellationException) {
                 stopLatencyTicker()
                 _uiState.update {
@@ -1746,12 +1868,72 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setAsrBenchAudioPreset(preset: String) {
+        _uiState.update { it.copy(asrBenchAudioPreset = preset) }
+    }
+
+    fun runAsrBenchmark() {
+        viewModelScope.launch {
+            val report = hub.runAsrBenchmark(audioPreset = _uiState.value.asrBenchAudioPreset)
+            _uiState.update { it.copy(statusMessage = report.recommendationReason) }
+        }
+    }
+
+    fun applyAsrBenchmarkRecommendation() {
+        val applied = hub.applyAsrBenchmarkRecommendation() ?: return
+        _uiState.update {
+            it.copy(
+                asrExecutionMode = applied,
+                statusMessage = "已套用推薦語音辨識模式"
+            )
+        }
+    }
+
+    fun setMediaExportFormat(format: SubtitleExportFormat) {
+        _uiState.update { it.copy(mediaExportFormat = format) }
+    }
+
+    fun setMediaExportTrack(track: SubtitleTrackMode) {
+        _uiState.update { it.copy(mediaExportTrack = track) }
+    }
+
+    fun buildMediaExportContent(
+        format: SubtitleExportFormat = _uiState.value.mediaExportFormat,
+        track: SubtitleTrackMode = _uiState.value.mediaExportTrack
+    ): Pair<String, String> {
+        val state = _uiState.value
+        val stem = state.mediaSourceFileStem.ifBlank { "cohere-subtitles" }
+        val content = if (state.mediaSegments.isNotEmpty()) {
+            SubtitleExporter.export(state.mediaSegments, format, track, title = stem)
+        } else if (state.currentTranscript.isNotBlank() || state.currentTranslation.isNotBlank()) {
+            SubtitleExporter.export(
+                listOf(
+                    TimedTranscriptSegment(
+                        index = 1,
+                        startMs = 0L,
+                        endMs = 5_000L,
+                        originalText = state.currentTranscript,
+                        translatedText = state.currentTranslation
+                    )
+                ),
+                format,
+                track,
+                title = stem
+            )
+        } else {
+            ""
+        }
+        return "$stem.${format.extension}" to content
+    }
+
     fun clearLiveDisplayOnly() {
         hub.clearLiveDisplayOnly()
         _uiState.update {
             it.copy(
                 currentTranscript = "",
                 currentTranslation = "",
+                mediaSegments = emptyList(),
+                mediaSourceFileStem = "",
                 lastDetectedSourceCode = "",
                 statusMessage = "已清空目前畫面（不影響紀錄與匯出頁面）"
             )
@@ -1772,6 +1954,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     currentTranscript = "",
                     currentTranslation = "",
+                    mediaSegments = emptyList(),
+                    mediaSourceFileStem = "",
                     lastDetectedSourceCode = "",
                     statusMessage = "已全部清除（涵蓋即時轉錄與紀錄頁面）"
                 )

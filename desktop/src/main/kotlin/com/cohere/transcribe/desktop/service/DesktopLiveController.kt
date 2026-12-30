@@ -259,6 +259,9 @@ class DesktopLiveController(
                 vad = hub.openSileroVadOrNull()
                 activeVad = vad
                 val (segmenter, vadName) = hub.createSegmenter(vad)
+                if (shouldUseSenseVoiceFor(hub.prefs.sourceLanguage)) {
+                    segmenter.dynamicInterimCooldownMs = 420
+                }
                 activeSegmenter = segmenter
 
                 hub.updateLiveOverlayState {
@@ -328,7 +331,7 @@ class DesktopLiveController(
                         segmenter.config = hub.currentVadConfig()
                     }
 
-                    if (nowNs - lastUiPushNs >= 200_000_000L) {
+                    if (nowNs - lastUiPushNs >= 120_000_000L) {
                         lastUiPushNs = nowNs
                         val tel = segmenter.autoVadTelemetry()
                         val lang = hub.uiLanguage.value.resolve()
@@ -348,11 +351,11 @@ class DesktopLiveController(
                             val interimTag = if (segmenter.dynamicInterimCooldownMs < 0) " • 省電模式" else ""
                             pickText(
                                 lang,
-                                "自動 VAD v3 • $regimeLabel • $paceLabel • 閾值 $thText • ${tel.effectiveHangoverMs}ms$interimTag",
-                                "Auto-VAD v3 • $regimeLabel • $paceLabel • th $thText • ${tel.effectiveHangoverMs}ms",
-                                "自動 VAD v3 • $regimeLabel • $paceLabel • 閾値 $thText • ${tel.effectiveHangoverMs}ms",
-                                "자동 VAD v3 • $regimeLabel • $paceLabel • 임계 $thText • ${tel.effectiveHangoverMs}ms",
-                                "自动 VAD v3 • $regimeLabel • $paceLabel • 阈值 $thText • ${tel.effectiveHangoverMs}ms"
+                                "自動 VAD v3.6 • $regimeLabel • $paceLabel • 閾值 $thText • ${tel.effectiveHangoverMs}ms$interimTag",
+                                "Auto-VAD v3.6 • $regimeLabel • $paceLabel • th $thText • ${tel.effectiveHangoverMs}ms",
+                                "自動 VAD v3.6 • $regimeLabel • $paceLabel • 閾値 $thText • ${tel.effectiveHangoverMs}ms",
+                                "자동 VAD v3.6 • $regimeLabel • $paceLabel • 임계 $thText • ${tel.effectiveHangoverMs}ms",
+                                "自动 VAD v3.6 • $regimeLabel • $paceLabel • 阈值 $thText • ${tel.effectiveHangoverMs}ms"
                             )
                         } else {
                             ""
@@ -879,13 +882,7 @@ class DesktopLiveController(
             return
         }
 
-        val segRtf = asrOnly.asrResult.rtf.coerceIn(0.02, 3.0)
-        asrRtfEma = 0.65 * asrRtfEma + 0.35 * segRtf
-        activeSegmenter?.dynamicInterimCooldownMs = when {
-            asrRtfEma > 0.75 -> -1
-            asrRtfEma > 0.45 -> 1_800
-            else -> 950
-        }
+        updateDynamicInterimCadence(asrOnly.asrResult.rtf, fastLaneActive = false)
 
         val lockedLang = synchronized(stickyLock) { stickyTracker.lockedLanguage }
         val alignedCohere = hub.applyGlossaryToTranscript(asrOnly.displayTranscript)
@@ -959,6 +956,17 @@ class DesktopLiveController(
         )
     }
 
+    private fun updateDynamicInterimCadence(rawRtf: Double, fastLaneActive: Boolean) {
+        val segRtf = rawRtf.coerceIn(0.02, 3.0)
+        asrRtfEma = 0.65 * asrRtfEma + 0.35 * segRtf
+        activeSegmenter?.dynamicInterimCooldownMs = when {
+            asrRtfEma > 0.75 -> -1
+            asrRtfEma > 0.45 -> 1_500
+            fastLaneActive && asrRtfEma < 0.25 -> 400
+            else -> 650
+        }
+    }
+
     private fun emitSenseVoiceFinal(
         itemId: String,
         filteredDraft: String,
@@ -971,6 +979,7 @@ class DesktopLiveController(
         providerLabel: String,
         reasonTag: String
     ) {
+        updateDynamicInterimCadence(svRes.rtf, fastLaneActive = true)
         val pseudoMeta = com.cohere.transcribe.core.ModelMetadataInfo(
             layoutName = "SenseVoice-Small INT8",
             encoderInputName = "x",

@@ -27,6 +27,7 @@ public final class IOSLiveController {
     private var lastConfigSyncNs: UInt64 = 0
     private var lastPushedAutoStatus: String = ""
     private var asrRtfEma: Double = 0.25
+    private var lastInterimFastLane: Bool = false
     private var interimTxTask: Task<Void, Never>?
     private var activeMode: InputMode = .systemAudio
 
@@ -108,6 +109,14 @@ public final class IOSLiveController {
             }
         }
         activeSegmenter = segmenter
+
+        let initFastLane = shouldUseSenseVoiceFor(hub.prefs.sourceLanguage) && hub.senseVoiceEngine != nil
+        stateLock.lock()
+        lastInterimFastLane = initFastLane
+        stateLock.unlock()
+        if initFastLane {
+            segmenter.dynamicInterimCooldownMs = 420
+        }
 
         hub.liveState = LiveSubtitleState(
             isRunning: true,
@@ -194,6 +203,7 @@ public final class IOSLiveController {
         lastConfigSyncNs = 0
         lastPushedAutoStatus = ""
         asrRtfEma = 0.25
+        lastInterimFastLane = false
         stickyTracker.reset()
         agreementStabilizer.reset()
         clauseTranslator.clear()
@@ -231,13 +241,26 @@ public final class IOSLiveController {
             seg.config = hub.prefs.currentVadConfig()
             stateLock.lock()
             let rtf = asrRtfEma
+            let fastLane = lastInterimFastLane
             stateLock.unlock()
-            if rtf > 0.75 {
-                seg.dynamicInterimCooldownMs = -1
-            } else if rtf > 0.45 {
-                seg.dynamicInterimCooldownMs = 1_800
+            if fastLane {
+                if rtf > 0.75 {
+                    seg.dynamicInterimCooldownMs = -1
+                } else if rtf > 0.45 {
+                    seg.dynamicInterimCooldownMs = 1_500
+                } else if rtf > 0.25 {
+                    seg.dynamicInterimCooldownMs = 650
+                } else {
+                    seg.dynamicInterimCooldownMs = 400
+                }
             } else {
-                seg.dynamicInterimCooldownMs = 950
+                if rtf > 0.75 {
+                    seg.dynamicInterimCooldownMs = -1
+                } else if rtf > 0.45 {
+                    seg.dynamicInterimCooldownMs = 1_600
+                } else {
+                    seg.dynamicInterimCooldownMs = 850
+                }
             }
         }
 
@@ -265,7 +288,7 @@ public final class IOSLiveController {
             }
         }
 
-        if nowNs - lastUiPushNs >= 200_000_000 {
+        if nowNs - lastUiPushNs >= 120_000_000 {
             lastUiPushNs = nowNs
             let prob = seg.lastSpeechProb
             let speaking = seg.isSpeaking
@@ -291,11 +314,11 @@ public final class IOSLiveController {
                     let thText = String(format: "%.2f", tel.effectiveStartThreshold)
                     autoStatus = iosPickText(
                         lang,
-                        zhTW: "自動 VAD v3 • \(regimeLabel) • \(paceLabel) • 閾值 \(thText) • \(tel.effectiveHangoverMs)ms",
-                        en: "Auto-VAD v3 • \(regimeLabel) • \(paceLabel) • th \(thText) • \(tel.effectiveHangoverMs)ms",
-                        ja: "自動 VAD v3 • \(regimeLabel) • \(paceLabel) • 閾値 \(thText) • \(tel.effectiveHangoverMs)ms",
-                        ko: "자동 VAD v3 • \(regimeLabel) • \(paceLabel) • 임계 \(thText) • \(tel.effectiveHangoverMs)ms",
-                        zhCN: "自动 VAD v3 • \(regimeLabel) • \(paceLabel) • 阈值 \(thText) • \(tel.effectiveHangoverMs)ms"
+                        zhTW: "自動 VAD v3.6 • \(regimeLabel) • \(paceLabel) • 閾值 \(thText) • \(tel.effectiveHangoverMs)ms",
+                        en: "Auto-VAD v3.6 • \(regimeLabel) • \(paceLabel) • th \(thText) • \(tel.effectiveHangoverMs)ms",
+                        ja: "自動 VAD v3.6 • \(regimeLabel) • \(paceLabel) • 閾値 \(thText) • \(tel.effectiveHangoverMs)ms",
+                        ko: "자동 VAD v3.6 • \(regimeLabel) • \(paceLabel) • 임계 \(thText) • \(tel.effectiveHangoverMs)ms",
+                        zhCN: "自动 VAD v3.6 • \(regimeLabel) • \(paceLabel) • 阈值 \(thText) • \(tel.effectiveHangoverMs)ms"
                     )
                 } else {
                     autoStatus = ""
@@ -309,6 +332,14 @@ public final class IOSLiveController {
                 self.hub.liveState.audioLevel = level
             }
         }
+    }
+
+    private func updateDynamicInterimCadence(_ rawRtf: Double, fastLane: Bool) {
+        stateLock.lock()
+        let clamped = min(5.0, max(0.05, rawRtf))
+        asrRtfEma = min(5.0, max(0.05, 0.65 * asrRtfEma + 0.35 * clamped))
+        lastInterimFastLane = fastLane
+        stateLock.unlock()
     }
 
     private func scheduleWorkerIfNeeded() {
@@ -529,6 +560,7 @@ public final class IOSLiveController {
         if useSv, let sv = hub.senseVoiceEngine {
             let svLang: CohereLanguage = (configured == .auto && stickyEnabled) ? effective : configured
             guard let svRes = try? sv.transcribe(audioSamples: clippedSamples, language: svLang) else { return }
+            updateDynamicInterimCadence(svRes.rtf, fastLane: true)
             if !svRes.isSpeechEvent && svRes.text.count < 4 { return }
             let cleaned = sanitizer ? TranscriptSanitizer.clean(svRes.text) : svRes.text.trimmingCharacters(in: .whitespacesAndNewlines)
             let aligned = GlossaryBiasing.applyAsrAlignment(text: cleaned, entries: glossaryEntries)
@@ -556,6 +588,7 @@ public final class IOSLiveController {
                 enableRepetitionGuard: true,
                 maxTokensCap: 24
             ) else { return }
+            updateDynamicInterimCadence(res.rtf, fastLane: false)
             let rawInterimDisplay = sanitizer ? TranscriptSanitizer.clean(res.text) : res.text.trimmingCharacters(in: .whitespacesAndNewlines)
             let aligned = GlossaryBiasing.applyAsrAlignment(text: rawInterimDisplay, entries: glossaryEntries)
             let localizedInterim = (convertPartialTw && ScriptLanguageResolver.isPureChineseCandidate(aligned, sourceHint: configured))
@@ -684,6 +717,7 @@ public final class IOSLiveController {
         if shouldUseSenseVoiceFor(configured), let sv = hub.senseVoiceEngine {
             let svLang: CohereLanguage = (configured == .auto && stickyEnabled) ? effective : configured
             if let svRes = try? sv.transcribe(audioSamples: samples, language: svLang) {
+                updateDynamicInterimCadence(svRes.rtf, fastLane: true)
                 let rawSv = sanitizer ? TranscriptSanitizer.clean(svRes.text) : svRes.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 let alignedSv = GlossaryBiasing.applyAsrAlignment(text: rawSv, entries: glossaryEntries)
                 let localizedSv = (convertPartialTw && ScriptLanguageResolver.isPureChineseCandidate(alignedSv, sourceHint: configured))
@@ -968,8 +1002,8 @@ public final class IOSLiveController {
             return
         }
 
+        updateDynamicInterimCadence(asrRes.rtf, fastLane: false)
         stateLock.lock()
-        asrRtfEma = min(5.0, max(0.05, 0.65 * asrRtfEma + 0.35 * asrRes.rtf))
         let lockedLang = stickyTracker.lockedLanguage
         stateLock.unlock()
 

@@ -127,6 +127,17 @@ public struct IOSBenchmarkEntry: Identifiable, Sendable {
     }
 }
 
+public struct IOSAsrBenchmarkReport: Sendable {
+    public let timestamp: Date
+    public let audioLabel: String
+    public let audioDurationSec: Double
+    public let decodeAndVadMs: Int64
+    public let entries: [IOSAsrBenchmarkEntry]
+    public let recommendedMode: IOSAsrExecutionMode
+    public let recommendationReason: String
+    public let runNumber: Int
+}
+
 public struct IOSBenchmarkReport: Sendable {
     public let timestamp: Date
     public let targetLanguage: TargetLanguage
@@ -180,6 +191,10 @@ public final class IOSEngineHub: ObservableObject {
     @Published public var isBenchmarkRunning: Bool = false
     @Published public var benchAudioPreset: String = "auto"
     private var benchmarkRunCounter: Int = 0
+    @Published public var asrBenchmarkReport: IOSAsrBenchmarkReport?
+    @Published public var isAsrBenchmarkRunning: Bool = false
+    @Published public var asrBenchAudioPreset: String = "auto"
+    private var asrBenchRunCounter: Int = 0
     @Published public var statsByMode: [InputMode: ModeLatencyStats] = [
         .systemAudio: ModeLatencyStats(mode: .systemAudio),
         .microphone: ModeLatencyStats(mode: .microphone),
@@ -192,6 +207,10 @@ public final class IOSEngineHub: ObservableObject {
     @Published public var mediaStatusText: String = ""
     @Published public var mediaResultOriginal: String = ""
     @Published public var mediaResultTranslated: String = ""
+    @Published public var mediaSegments: [TimedTranscriptSegment] = []
+    @Published public var mediaSourceFileStem: String = "cohere-subtitles"
+    @Published public var mediaExportFormat: SubtitleExportFormat = .srt
+    @Published public var mediaExportTrack: SubtitleTrackMode = .bilingual
     private var mediaTask: Task<Void, Never>?
 
     private var memoryObserver: NSObjectProtocol?
@@ -279,6 +298,8 @@ public final class IOSEngineHub: ObservableObject {
         clearLiveRecentLines()
         mediaResultOriginal = ""
         mediaResultTranslated = ""
+        mediaSegments = []
+        mediaSourceFileStem = "cohere-subtitles"
         mediaStatusText = ""
     }
 
@@ -925,6 +946,159 @@ public final class IOSEngineHub: ObservableObject {
         prefs.translatorBackend = rec
     }
 
+    public func runAsrBenchmark(audioPreset: String? = nil) {
+        guard !isAsrBenchmarkRunning else { return }
+        isAsrBenchmarkRunning = true
+        asrBenchRunCounter += 1
+        let runNumber = asrBenchRunCounter
+        let chosenPreset = audioPreset ?? asrBenchAudioPreset
+        let configuredSrc = prefs.sourceLanguage
+        let targetLang = prefs.targetLanguage
+        let resolvedPreset: String
+        if chosenPreset == "en" || chosenPreset == "ja" || chosenPreset == "zh" {
+            resolvedPreset = chosenPreset
+        } else if configuredSrc == .ja {
+            resolvedPreset = "ja"
+        } else if targetLang == .en {
+            resolvedPreset = "zh"
+        } else {
+            resolvedPreset = "en"
+        }
+        let sampleSrc: CohereLanguage = resolvedPreset == "ja" ? .ja : (resolvedPreset == "zh" ? .zh : .en)
+        let threads = prefs.numThreads
+        let hadSvLoaded = senseVoiceEngine != nil
+        let existingSv = senseVoiceEngine
+        let existingCohere = loadedEngine
+
+        Task { [weak self] in
+            guard let self else { return }
+            let decodeStartNs = DispatchTime.now().uptimeNanoseconds
+            let wavSamples: [Float]
+            let audioLabel: String
+            do {
+                let loaded = try WavBenchmarkReader.loadBundled(preset: resolvedPreset)
+                wavSamples = loaded.samples
+                audioLabel = loaded.label
+            } catch {
+                self.asrBenchmarkReport = IOSAsrBenchmarkReport(
+                    timestamp: Date(),
+                    audioLabel: resolvedPreset,
+                    audioDurationSec: 0,
+                    decodeAndVadMs: 0,
+                    entries: [],
+                    recommendedMode: .dualPreviewCohereFinal,
+                    recommendationReason: "音檔解碼失敗：\(error.localizedDescription)",
+                    runNumber: runNumber
+                )
+                self.isAsrBenchmarkRunning = false
+                return
+            }
+            let audioDurationSec = Double(wavSamples.count) / 16_000.0
+            let vad = self.openSileroVadOrNil()
+            let fallback = EnergyVadDetector()
+            var frame = [Float](repeating: 0, count: SileroVadEngine.frameSamples)
+            var offset = 0
+            while offset + SileroVadEngine.frameSamples <= wavSamples.count {
+                frame.replaceSubrange(0..<SileroVadEngine.frameSamples, with: wavSamples[offset..<(offset + SileroVadEngine.frameSamples)])
+                if let vad {
+                    _ = (try? vad.predictSpeechProbability(frame512: frame)) ?? fallback.adaptiveSpeechProbability(frame: frame)
+                } else {
+                    _ = fallback.adaptiveSpeechProbability(frame: frame)
+                }
+                offset += SileroVadEngine.frameSamples
+            }
+            vad?.close()
+            let decodeAndVadMs = max(Int64(1), Int64((DispatchTime.now().uptimeNanoseconds - decodeStartNs) / 1_000_000))
+
+            var entries: [IOSAsrBenchmarkEntry] = []
+            var svMs: Int64 = 0
+            var svTranscript = ""
+            if hadSvLoaded || IOSSenseVoicePack.isDownloaded() {
+                var tempSv: SenseVoiceEngine?
+                do {
+                    let svToUse: SenseVoiceEngine
+                    if let cur = existingSv {
+                        svToUse = cur
+                    } else if let paths = IOSSenseVoicePack.resolvePaths() {
+                        let created = try SenseVoiceEngine(modelPaths: paths, numThreads: min(4, max(2, threads / 2)))
+                        tempSv = created
+                        svToUse = created
+                    } else {
+                        throw NSError(domain: "com.cohere.transcribe.sensevoice", code: 1, userInfo: [NSLocalizedDescriptionKey: "找不到 SenseVoice 模型"])
+                    }
+                    let res = try await Task.detached(priority: .userInitiated) {
+                        try svToUse.transcribe(audioSamples: wavSamples, language: sampleSrc)
+                    }.value
+                    svMs = res.inferenceTimeMs
+                    svTranscript = res.text
+                    entries.append(IOSAsrBenchmarkEntry(engineId: "sensevoice", engineName: "SenseVoice-Small INT8", status: .measured, asrMs: res.inferenceTimeMs, ttftMs: res.inferenceTimeMs, rtf: res.rtf, transcript: res.text, note: "\(res.detectedLanguageCode) • \(res.eventTag)"))
+                } catch {
+                    entries.append(IOSAsrBenchmarkEntry(engineId: "sensevoice", engineName: "SenseVoice-Small INT8", status: .failed, note: error.localizedDescription))
+                }
+                tempSv?.close()
+            } else {
+                entries.append(IOSAsrBenchmarkEntry(engineId: "sensevoice", engineName: "SenseVoice-Small INT8", status: .notInstalled, note: "未下載 (228 MB)"))
+            }
+
+            var coMs: Int64 = 0
+            var coTranscript = ""
+            if let co = existingCohere {
+                do {
+                    let res = try await Task.detached(priority: .userInitiated) {
+                        try co.transcribe(audioSamples: wavSamples, language: sampleSrc, mode: .clean, enableRepetitionGuard: true)
+                    }.value
+                    coMs = res.inferenceTimeMs
+                    coTranscript = res.text
+                    entries.append(IOSAsrBenchmarkEntry(engineId: "cohere", engineName: "Cohere Transcribe 2.0", status: .measured, asrMs: res.inferenceTimeMs, ttftMs: res.firstTokenLatencyMs, rtf: res.rtf, transcript: res.text, note: res.modelInfo.providerLabel))
+                } catch {
+                    entries.append(IOSAsrBenchmarkEntry(engineId: "cohere", engineName: "Cohere Transcribe 2.0", status: .failed, note: error.localizedDescription))
+                }
+            } else {
+                entries.append(IOSAsrBenchmarkEntry(engineId: "cohere", engineName: "Cohere Transcribe 2.0", status: .notInstalled, note: "請先載入 Cohere 模型"))
+            }
+
+            if svMs > 0 && coMs > 0 {
+                let dualRtf = audioDurationSec > 0 ? (Double(svMs) / 1000.0) / audioDurationSec : 0
+                entries.append(IOSAsrBenchmarkEntry(engineId: "dual_model", engineName: "雙模型 (SV 首句 + Cohere 精修)", status: .measured, asrMs: svMs, ttftMs: svMs, rtf: dualRtf, transcript: coTranscript.isEmpty ? svTranscript : coTranscript, note: "首句 \(svMs)ms / 精修 \(coMs)ms"))
+            }
+
+            let recMode: IOSAsrExecutionMode
+            let reason: String
+            if svMs > 0 && coMs > 0 {
+                recMode = .dualPreviewCohereFinal
+                reason = "實測 #\(runNumber) 推薦：穩準雙模型（SV 首句 \(svMs)ms / Cohere 精修 \(coMs)ms）"
+            } else if svMs > 0 {
+                recMode = .fastStreaming
+                let rtf = audioDurationSec > 0 ? (Double(svMs) / 1000.0) / audioDurationSec : 0
+                reason = String(format: "實測 #%d 推薦：極速 SenseVoice（%lldms • RTF %.3f）", runNumber, svMs, rtf)
+            } else if coMs > 0 {
+                recMode = .cohereOnly
+                let rtf = audioDurationSec > 0 ? (Double(coMs) / 1000.0) / audioDurationSec : 0
+                reason = String(format: "實測 #%d 推薦：Cohere 精準（%lldms • RTF %.3f）", runNumber, coMs, rtf)
+            } else {
+                recMode = .dualPreviewCohereFinal
+                reason = "請先下載或載入 SenseVoice / Cohere 模型後再執行實測。"
+            }
+
+            self.asrBenchmarkReport = IOSAsrBenchmarkReport(
+                timestamp: Date(),
+                audioLabel: audioLabel,
+                audioDurationSec: audioDurationSec,
+                decodeAndVadMs: decodeAndVadMs,
+                entries: entries,
+                recommendedMode: recMode,
+                recommendationReason: reason,
+                runNumber: runNumber
+            )
+            self.isAsrBenchmarkRunning = false
+        }
+    }
+
+    public func applyAsrBenchmarkRecommendation() {
+        guard let rec = asrBenchmarkReport?.recommendedMode else { return }
+        prefs.asrExecutionMode = rec
+    }
+
     @discardableResult
     public func applySmartAutoConfig() -> String {
         let pickVariant: IOSModelVariant = IOSModelVariant.isFullModelMemoryRecommended ? .fullInt8 : .nanoInt8
@@ -955,15 +1129,29 @@ public final class IOSEngineHub: ObservableObject {
     }
 
     public func transcribeMediaFile(url: URL, displayName: String) {
-        guard let engine = loadedEngine else {
-            mediaStatusText = "請先在「模型與設定」下載並載入模型"
+        let hasCohere = loadedEngine != nil
+        let hasSv = senseVoiceEngine != nil
+        guard hasCohere || hasSv else {
+            mediaStatusText = "請先在「模型與設定」下載並載入 Cohere 或 SenseVoice 模型"
             return
         }
+        let stemBase = (displayName as NSString).deletingPathExtension
+        let stem = stemBase.isEmpty ? "cohere-subtitles" : stemBase
+        let useSvPrimary = hasSv && (
+            !hasCohere ||
+                prefs.asrExecutionMode == .fastStreaming ||
+                (prefs.asrExecutionMode == .dualPreviewCohereFinal && (prefs.sourceLanguage == .zh))
+        )
+        let cohereRef = loadedEngine
+        let svRef = senseVoiceEngine
+
         mediaTask?.cancel()
         isTranscribingMedia = true
         mediaProgress = 0
         mediaResultOriginal = ""
         mediaResultTranslated = ""
+        mediaSegments = []
+        mediaSourceFileStem = stem
         mediaStatusText = "正在解碼音訊軌..."
 
         let sourceLang = prefs.sourceLanguage
@@ -992,117 +1180,163 @@ public final class IOSEngineHub: ObservableObject {
 
                 let samples = try await IOSMediaDecoder.decodeTo16kMono(url: url) { p in
                     Task { @MainActor [weak self] in
-                        self?.mediaProgress = p * 0.45
+                        self?.mediaProgress = p * 0.35
                     }
                 }
                 let decodeMs = Int64((DispatchTime.now().uptimeNanoseconds - startNs) / 1_000_000)
+                let audioDurationSec = Double(samples.count) / 16_000.0
 
                 await MainActor.run {
-                    self.mediaStatusText = "Cohere Transcribe 2.0 辨識中..."
-                    self.mediaProgress = 0.48
+                    self.mediaStatusText = "正在進行 VAD 分段辨識與時間軸字幕產生..."
+                    self.mediaProgress = 0.38
                 }
 
-                let asrRes = try await Task.detached(priority: .userInitiated) {
-                    try engine.transcribe(
-                        audioSamples: samples,
-                        language: sourceLang,
-                        mode: transcriptMode,
-                        onPartialText: { partial in
-                            let localized = ((convertZhTw || targetLang == .zhTW) && ScriptLanguageResolver.isPureChineseCandidate(partial, sourceHint: sourceLang))
-                                ? OpenCcBundleLoader.shared.toTraditional(partial)
-                                : partial
-                            Task { @MainActor [weak self] in
-                                self?.mediaResultOriginal = localized
-                            }
-                        },
-                        isCancelled: { Task.isCancelled },
-                        onChunkProgress: { done, total in
-                            Task { @MainActor [weak self] in
-                                let frac = total > 0 ? Double(done) / Double(total) : 1.0
-                                self?.mediaProgress = 0.48 + frac * 0.42
-                            }
-                        },
-                        enableRepetitionGuard: repGuard
-                    )
-                }.value
+                let vad = self.openSileroVadOrNil()
+                let slices = SubtitleExporter.sliceAudioByVad(
+                    samples: samples,
+                    sampleRate: 16_000,
+                    speechProbProvider: vad != nil ? { frame in
+                        return (try? vad?.predictSpeechProbability(frame512: frame)) ?? 0
+                    } : nil
+                )
+                vad?.close()
 
-                let rawCleanText = sanitizer ? TranscriptSanitizer.clean(asrRes.text) : asrRes.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                let cleanText = GlossaryBiasing.applyAsrAlignment(text: rawCleanText, entries: glossaryEntries)
-                var translated = ""
-                var txMs: Int64 = 0
+                var results: [TimedTranscriptSegment] = []
+                var totalAsrMs: Int64 = 0
+                var totalTxMs: Int64 = 0
                 var detectedCode = sourceLang.code
                 var backendLabel = ""
 
-                if autoTranslate && !cleanText.isEmpty {
-                    await MainActor.run { self.mediaStatusText = "正在翻譯..." }
-                    let txStart = DispatchTime.now().uptimeNanoseconds
-                    let out = try await self.translationRouter.translate(
-                        IOSTranslationRouter.RouteRequest(
-                            text: cleanText,
-                            sourceLanguage: sourceLang,
-                            targetLanguage: targetLang,
-                            backend: backend,
-                            convertChineseToTraditional: convertZhTw,
-                            apiEndpoint: endpoint,
-                            apiKey: key,
-                            apiModel: model,
-                            numThreads: threads,
-                            qwenVariant: qwenVariant,
-                            qwenUseMetal: qwenUseMetal,
-                            glossaryEntries: glossaryEntries,
-                            glossaryHash: glossaryHash,
-                            onPartialTranslation: { partialTx in
-                                Task { @MainActor [weak self] in
-                                    self?.mediaResultTranslated = partialTx
-                                }
-                            }
-                        )
+                for (idx, slice) in slices.enumerated() {
+                    if Task.isCancelled { throw CancellationError() }
+                    let rawText: String
+                    let asrMs: Int64
+                    if useSvPrimary, let sv = svRef {
+                        let svLang: CohereLanguage = SenseVoiceEngine.isSupportedLanguage(sourceLang) ? sourceLang : .auto
+                        let svRes = try await Task.detached(priority: .userInitiated) {
+                            try sv.transcribe(audioSamples: slice.samples, language: svLang)
+                        }.value
+                        rawText = sanitizer ? TranscriptSanitizer.clean(svRes.text) : svRes.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        asrMs = svRes.inferenceTimeMs
+                        if !svRes.detectedLanguageCode.isEmpty { detectedCode = svRes.detectedLanguageCode }
+                        if backendLabel.isEmpty { backendLabel = "SenseVoice-Small" }
+                    } else if let eng = cohereRef {
+                        let asrRes = try await Task.detached(priority: .userInitiated) {
+                            try eng.transcribe(
+                                audioSamples: slice.samples,
+                                language: sourceLang,
+                                mode: transcriptMode,
+                                isCancelled: { Task.isCancelled },
+                                enableRepetitionGuard: repGuard
+                            )
+                        }.value
+                        rawText = sanitizer ? TranscriptSanitizer.clean(asrRes.text) : asrRes.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        asrMs = asrRes.inferenceTimeMs
+                    } else {
+                        break
+                    }
+                    totalAsrMs += asrMs
+                    if rawText.isEmpty { continue }
+                    let aligned = GlossaryBiasing.applyAsrAlignment(text: rawText, entries: glossaryEntries)
+                    let origDisplay = ((convertZhTw || targetLang == .zhTW) && ScriptLanguageResolver.isPureChineseCandidate(aligned, sourceHint: sourceLang))
+                        ? OpenCcBundleLoader.shared.toTraditional(aligned)
+                        : aligned
+
+                    var translated = ""
+                    if autoTranslate && !Task.isCancelled {
+                        let txStart = DispatchTime.now().uptimeNanoseconds
+                        if let out = try? await self.translationRouter.translate(
+                            IOSTranslationRouter.RouteRequest(
+                                text: aligned,
+                                sourceLanguage: sourceLang,
+                                targetLanguage: targetLang,
+                                backend: backend,
+                                convertChineseToTraditional: convertZhTw,
+                                apiEndpoint: endpoint,
+                                apiKey: key,
+                                apiModel: model,
+                                numThreads: threads,
+                                qwenVariant: qwenVariant,
+                                qwenUseMetal: qwenUseMetal,
+                                glossaryEntries: glossaryEntries,
+                                glossaryHash: glossaryHash
+                            )
+                        ) {
+                            translated = out.translatedText
+                            if !out.detectedSourceLanguageCode.isEmpty { detectedCode = out.detectedSourceLanguageCode }
+                            if !out.usedBackendLabel.isEmpty { backendLabel = out.usedBackendLabel }
+                        }
+                        totalTxMs += max(Int64(1), Int64((DispatchTime.now().uptimeNanoseconds - txStart) / 1_000_000))
+                    }
+                    let seg = TimedTranscriptSegment(
+                        index: results.count + 1,
+                        startMs: slice.startMs,
+                        endMs: slice.endMs,
+                        originalText: origDisplay,
+                        translatedText: translated,
+                        sourceLang: detectedCode
                     )
-                    txMs = max(Int64(1), Int64((DispatchTime.now().uptimeNanoseconds - txStart) / 1_000_000))
-                    translated = out.translatedText
-                    detectedCode = out.detectedSourceLanguageCode
-                    backendLabel = out.usedBackendLabel
+                    results.append(seg)
+                    let frac = slices.isEmpty ? 1.0 : Double(idx + 1) / Double(slices.count)
+                    let snapSegs = results
+                    let snapOrig = results.map { $0.originalText }.joined(separator: "\n")
+                    let snapTrans = results.map { $0.translatedText }.filter { !$0.isEmpty }.joined(separator: "\n")
+                    await MainActor.run {
+                        self.mediaSegments = snapSegs
+                        self.mediaResultOriginal = snapOrig
+                        self.mediaResultTranslated = snapTrans
+                        self.mediaProgress = 0.38 + frac * 0.60
+                    }
                 }
 
+                let cleanText = results.map { $0.originalText }.joined(separator: "\n")
+                let translated = results.map { $0.translatedText }.filter { !$0.isEmpty }.joined(separator: "\n")
                 let totalMs = max(Int64(1), Int64((DispatchTime.now().uptimeNanoseconds - startNs) / 1_000_000))
-                let measurement = LatencyMeasurement(
-                    inputMode: .mediaFile,
-                    sourceLabel: displayName,
-                    audioDurationSec: asrRes.audioDurationSec,
-                    captureOrDecodeLatencyMs: decodeMs,
-                    featureLatencyMs: asrRes.featureTimeMs,
-                    encoderLatencyMs: asrRes.encoderTimeMs,
-                    firstTokenLatencyMs: asrRes.firstTokenLatencyMs,
-                    asrLatencyMs: asrRes.inferenceTimeMs,
-                    translateLatencyMs: txMs,
-                    totalLatencyMs: totalMs,
-                    rtf: asrRes.rtf,
-                    chunkCount: asrRes.chunkCount,
-                    tokenCount: asrRes.tokenCount
-                )
-                let item = IOSHistoryItem(
-                    sourceLangCode: detectedCode,
-                    targetLangCode: targetLang.code,
-                    transcriptText: cleanText,
-                    translatedText: translated,
-                    audioDurationSec: asrRes.audioDurationSec,
-                    inferenceTimeMs: asrRes.inferenceTimeMs,
-                    rtf: asrRes.rtf,
-                    backendLabel: backendLabel,
-                    inputModeId: InputMode.mediaFile.rawValue,
-                    sourceLabel: displayName,
-                    decodeLatencyMs: decodeMs,
-                    firstTokenLatencyMs: asrRes.firstTokenLatencyMs,
-                    translateLatencyMs: txMs,
-                    totalLatencyMs: totalMs
-                )
+                let rtf = audioDurationSec > 0 ? (Double(totalAsrMs) / 1000.0) / audioDurationSec : 0
 
+                if !cleanText.isEmpty {
+                    let measurement = LatencyMeasurement(
+                        inputMode: .mediaFile,
+                        sourceLabel: displayName,
+                        audioDurationSec: audioDurationSec,
+                        captureOrDecodeLatencyMs: decodeMs,
+                        featureLatencyMs: 0,
+                        encoderLatencyMs: 0,
+                        firstTokenLatencyMs: 0,
+                        asrLatencyMs: totalAsrMs,
+                        translateLatencyMs: totalTxMs,
+                        totalLatencyMs: totalMs,
+                        rtf: rtf,
+                        chunkCount: results.count,
+                        tokenCount: cleanText.count
+                    )
+                    let item = IOSHistoryItem(
+                        sourceLangCode: detectedCode,
+                        targetLangCode: targetLang.code,
+                        transcriptText: cleanText,
+                        translatedText: translated,
+                        audioDurationSec: audioDurationSec,
+                        inferenceTimeMs: totalAsrMs,
+                        rtf: rtf,
+                        backendLabel: backendLabel,
+                        inputModeId: InputMode.mediaFile.rawValue,
+                        sourceLabel: displayName,
+                        decodeLatencyMs: decodeMs,
+                        firstTokenLatencyMs: 0,
+                        translateLatencyMs: totalTxMs,
+                        totalLatencyMs: totalMs
+                    )
+                    self.appendHistoryAndRecordStats(item, measurement: measurement)
+                }
+
+                self.mediaSegments = results
                 self.mediaResultOriginal = cleanText
                 self.mediaResultTranslated = translated
                 self.mediaProgress = 1.0
-                self.mediaStatusText = "完成（總耗時 \(LatencyFormatter.formatMs(totalMs)) • RTF \(LatencyFormatter.formatRtf(asrRes.rtf))）"
+                self.mediaStatusText = results.isEmpty
+                    ? "未偵測到有效語音"
+                    : "完成（\(results.count) 段字幕 • 總耗時 \(LatencyFormatter.formatMs(totalMs)) • RTF \(LatencyFormatter.formatRtf(rtf))）"
                 self.isTranscribingMedia = false
-                self.appendHistoryAndRecordStats(item, measurement: measurement)
             } catch is CancellationError {
                 self.isTranscribingMedia = false
                 self.mediaStatusText = "已取消轉錄"

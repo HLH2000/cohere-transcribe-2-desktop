@@ -1,6 +1,7 @@
 package com.cohere.transcribe.translator.data
 
 import android.content.Context
+import com.cohere.transcribe.core.AppThemeMode
 import com.cohere.transcribe.core.AppUiLanguage
 import com.cohere.transcribe.core.CohereLanguage
 import com.cohere.transcribe.core.TranscriptMode
@@ -204,6 +205,13 @@ class AppPreferences(context: Context) {
         get() = prefs.getString(KEY_USER_GLOSSARY_TEXT, "").orEmpty()
         set(value) = prefs.edit().putString(KEY_USER_GLOSSARY_TEXT, value).apply()
 
+    var themeMode: AppThemeMode
+        get() = AppThemeMode.fromId(
+            prefs.getString(KEY_THEME_MODE, AppThemeMode.SYSTEM.id),
+            default = AppThemeMode.SYSTEM
+        )
+        set(value) = prefs.edit().putString(KEY_THEME_MODE, value.id).apply()
+
     companion object {
         private const val CURRENT_SCHEMA_VERSION = 5
         private const val KEY_PREF_SCHEMA_VERSION = "pref_schema_version"
@@ -238,5 +246,6 @@ class AppPreferences(context: Context) {
         private const val KEY_AUTO_VAD_ENABLED = "auto_vad_enabled"
         private const val KEY_OVERLAY_HISTORY_LINES = "overlay_history_lines"
         private const val KEY_USER_GLOSSARY_TEXT = "user_glossary_text"
+        private const val KEY_THEME_MODE = "theme_mode"
     }
 }

@@ -1,6 +1,10 @@
 package com.cohere.transcribe.translator.data
 
 import android.content.Context
+import com.cohere.transcribe.core.SubtitleExportFormat
+import com.cohere.transcribe.core.SubtitleExporter
+import com.cohere.transcribe.core.SubtitleTrackMode
+import com.cohere.transcribe.core.TimedTranscriptSegment
 import com.cohere.transcribe.translator.model.InputMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -130,6 +134,30 @@ class HistoryRepository(context: Context) {
                 sb.appendLine()
             }
             return sb.toString().trimEnd()
+        }
+
+        fun exportWithFormat(
+            items: List<HistoryItem>,
+            format: SubtitleExportFormat,
+            trackMode: SubtitleTrackMode = SubtitleTrackMode.BILINGUAL
+        ): String {
+            if (items.isEmpty()) return ""
+            val chronological = items.sortedBy { it.timestampMs }
+            var cursorMs = 0L
+            val segments = chronological.mapIndexed { index, item ->
+                val durMs = ((item.audioDurationSec * 1000.0).toLong()).coerceIn(1_200L, 12_000L)
+                val startMs = cursorMs
+                val endMs = cursorMs + durMs
+                cursorMs = endMs + 100L
+                TimedTranscriptSegment(
+                    index = index + 1,
+                    startMs = startMs,
+                    endMs = endMs,
+                    originalText = item.transcriptText,
+                    translatedText = item.translatedText
+                )
+            }
+            return SubtitleExporter.export(segments, format, trackMode)
         }
 
         private fun formatSrtTime(totalMs: Long): String {

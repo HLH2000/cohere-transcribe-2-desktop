@@ -1,5 +1,41 @@
 import Foundation
 
+public enum IOSThemeMode: String, CaseIterable, Identifiable, Codable, Sendable {
+    case system = "system"
+    case light = "light"
+    case dark = "dark"
+
+    public var id: String { rawValue }
+
+    public var displayNameZh: String {
+        switch self {
+        case .system: return "跟隨系統"
+        case .light: return "淺色"
+        case .dark: return "深色"
+        }
+    }
+
+    public var iconName: String {
+        switch self {
+        case .system: return "circle.lefthalf.filled"
+        case .light: return "sun.max.fill"
+        case .dark: return "moon.fill"
+        }
+    }
+
+    public func next() -> IOSThemeMode {
+        switch self {
+        case .dark: return .light
+        case .light: return .system
+        case .system: return .dark
+        }
+    }
+
+    public static func fromId(_ id: String) -> IOSThemeMode {
+        return allCases.first(where: { $0.rawValue == id }) ?? .dark
+    }
+}
+
 public enum IOSTranslatorBackend: String, CaseIterable, Identifiable, Codable, Sendable {
     case marianMt = "marian_mt"
     case localQwen = "local_qwen"
@@ -196,6 +232,10 @@ public final class IOSPreferences: ObservableObject {
     @Published public var userGlossaryText: String {
         didSet { defaults.set(userGlossaryText, forKey: "user_glossary_text") }
     }
+    // v3.6.0 Light/Dark/System theme mode
+    @Published public var themeMode: IOSThemeMode {
+        didSet { defaults.set(themeMode.rawValue, forKey: "theme_mode") }
+    }
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -236,6 +276,7 @@ public final class IOSPreferences: ObservableObject {
         self.overlayHistoryLines = min(2, max(0, storedLines))
         self.asrExecutionMode = IOSAsrExecutionMode.fromId(defaults.string(forKey: "asr_execution_mode") ?? "dual_preview_cohere_final")
         self.userGlossaryText = defaults.string(forKey: "user_glossary_text") ?? ""
+        self.themeMode = IOSThemeMode.fromId(defaults.string(forKey: "theme_mode") ?? "dark")
     }
 
     public func currentVadConfig() -> VadConfig {
@@ -249,7 +290,7 @@ public final class IOSPreferences: ObservableObject {
             minSpeechMs: 260,
             softSplitMs: softMs,
             hardSplitMs: vadHardSplitMs,
-            preRollMs: 128,
+            preRollMs: 160,
             interimIntervalMs: 950,
             minInterimMs: 650,
             enableInterim: liveInterimEnabled,

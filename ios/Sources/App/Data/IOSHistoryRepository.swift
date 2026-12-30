@@ -123,6 +123,34 @@ public final class IOSHistoryRepository {
         }.joined(separator: "\n\n")
     }
 
+    public static func exportWithFormat(
+        _ items: [IOSHistoryItem],
+        format: SubtitleExportFormat,
+        trackMode: SubtitleTrackMode = .bilingual
+    ) -> String {
+        let ordered = items.sorted { $0.timestampMs < $1.timestampMs }
+        guard !ordered.isEmpty else { return "" }
+        var segments: [TimedTranscriptSegment] = []
+        var cursorMs: Int64 = 0
+        for (idx, item) in ordered.enumerated() {
+            let durMs = max(Int64(1_500), Int64(item.audioDurationSec * 1000.0))
+            let startMs = cursorMs
+            let endMs = startMs + durMs
+            cursorMs = endMs + 150
+            segments.append(
+                TimedTranscriptSegment(
+                    index: idx + 1,
+                    startMs: startMs,
+                    endMs: endMs,
+                    originalText: item.transcriptText.trimmingCharacters(in: .whitespacesAndNewlines),
+                    translatedText: item.translatedText.trimmingCharacters(in: .whitespacesAndNewlines),
+                    sourceLang: item.sourceLangCode
+                )
+            )
+        }
+        return SubtitleExporter.export(segments, format: format, trackMode: trackMode, title: "Cohere Transcribe History")
+    }
+
     public static func writeTempExportFile(content: String, filename: String) -> URL? {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
         do {

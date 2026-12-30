@@ -71,6 +71,16 @@ struct MainRootView: View {
     }
 
     @ViewBuilder
+    private var themeCycleButton: some View {
+        Button {
+            prefs.themeMode = prefs.themeMode.next()
+        } label: {
+            Image(systemName: prefs.themeMode.iconName)
+        }
+        .accessibilityLabel(prefs.themeMode.displayNameZh)
+    }
+
+    @ViewBuilder
     private var languageMenuButton: some View {
         Menu {
             ForEach(IOSUiLanguage.allCases) { option in
@@ -103,7 +113,8 @@ struct MainRootView: View {
                 )
                 .navigationTitle(strings.tabLive)
                 .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        themeCycleButton
                         languageMenuButton
                     }
                 }
@@ -111,7 +122,8 @@ struct MainRootView: View {
                 HistoryExportView(hub: hub, prefs: prefs)
                     .navigationTitle(strings.tabHistory)
                     .toolbar {
-                        ToolbarItem(placement: .topBarTrailing) {
+                        ToolbarItemGroup(placement: .topBarTrailing) {
+                            themeCycleButton
                             languageMenuButton
                         }
                     }
@@ -123,7 +135,8 @@ struct MainRootView: View {
                 )
                 .navigationTitle(strings.tabSettings)
                 .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        themeCycleButton
                         languageMenuButton
                     }
                 }

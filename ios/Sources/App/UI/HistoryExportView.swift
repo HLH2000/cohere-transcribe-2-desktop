@@ -6,6 +6,8 @@ struct HistoryExportView: View {
     @ObservedObject var prefs: IOSPreferences
     @State private var searchText = ""
     @State private var filterMode: InputMode?
+    @State private var exportFormat: SubtitleExportFormat = .srt
+    @State private var exportTrack: SubtitleTrackMode = .bilingual
     @State private var copiedItemId: String?
     @State private var showClearConfirm = false
     @State private var pendingCategoryClear: InputMode?
@@ -27,40 +29,67 @@ struct HistoryExportView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Menu {
-                    Button(strings.allModes) { filterMode = nil }
-                    ForEach(InputMode.allCases) { mode in
-                        Button(mode.displayName(in: lang)) { filterMode = mode }
-                    }
-                } label: {
-                    Label(filterMode?.shortLabel(in: lang) ?? strings.allShort, systemImage: "line.3.horizontal.decrease.circle")
-                        .font(.caption.bold())
-                }
-                .buttonStyle(.bordered)
-
-                Spacer()
-
-                if let srtURL = makeExportURL(ext: "srt") {
-                    ShareLink(item: srtURL) {
-                        Label(strings.exportSrt, systemImage: "captions.bubble")
-                            .font(.caption.bold())
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(filteredItems.isEmpty)
-                }
-
-                if let txtURL = makeExportURL(ext: "txt") {
-                    ShareLink(item: txtURL) {
-                        Label(strings.exportTxt, systemImage: "doc.text")
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    Menu {
+                        Button(strings.allModes) { filterMode = nil }
+                        ForEach(InputMode.allCases) { mode in
+                            Button(mode.displayName(in: lang)) { filterMode = mode }
+                        }
+                    } label: {
+                        Label(filterMode?.shortLabel(in: lang) ?? strings.allShort, systemImage: "line.3.horizontal.decrease.circle")
                             .font(.caption.bold())
                     }
                     .buttonStyle(.bordered)
-                    .disabled(filteredItems.isEmpty)
+
+                    Menu {
+                        ForEach(SubtitleExportFormat.allCases) { fmt in
+                            Button {
+                                exportFormat = fmt
+                            } label: {
+                                if fmt == exportFormat {
+                                    Label(fmt.displayNameZh, systemImage: "checkmark")
+                                } else {
+                                    Text(fmt.displayNameZh)
+                                }
+                            }
+                        }
+                    } label: {
+                        Text(".\(exportFormat.fileExtension.uppercased()) ▾")
+                            .font(.caption.bold())
+                    }
+                    .buttonStyle(.bordered)
+
+                    Menu {
+                        ForEach(SubtitleTrackMode.allCases) { tr in
+                            Button {
+                                exportTrack = tr
+                            } label: {
+                                if tr == exportTrack {
+                                    Label(tr.displayNameZh, systemImage: "checkmark")
+                                } else {
+                                    Text(tr.displayNameZh)
+                                }
+                            }
+                        }
+                    } label: {
+                        Text("\(exportTrack.displayNameZh) ▾")
+                            .font(.caption.bold())
+                    }
+                    .buttonStyle(.bordered)
+
+                    if let exportURL = makeExportURL() {
+                        ShareLink(item: exportURL) {
+                            Label(strings.exportSrt.replacingOccurrences(of: "SRT", with: exportFormat.fileExtension.uppercased()), systemImage: "square.and.arrow.up")
+                                .font(.caption.bold())
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(filteredItems.isEmpty)
+                    }
                 }
+                .padding(.horizontal)
+                .padding(.vertical, 8)
             }
-            .padding(.horizontal)
-            .padding(.vertical, 8)
 
             if filteredItems.isEmpty {
                 ContentUnavailableView(
@@ -75,7 +104,7 @@ struct HistoryExportView: View {
                             HStack {
                                 Text("\(item.sourceLangCode) → \(item.targetLangCode)")
                                     .font(.caption2.bold())
-                                    .foregroundColor(Color(red: 56/255, green: 189/255, blue: 248/255))
+                                    .foregroundColor(.accentColor)
                                 if !item.sourceLabel.isEmpty {
                                     Text(item.sourceLabel).font(.caption2).foregroundColor(.secondary).lineLimit(1)
                                 }
@@ -86,10 +115,11 @@ struct HistoryExportView: View {
                             }
                             Text(item.transcriptText)
                                 .font(.subheadline)
+                                .foregroundColor(.primary)
                             if !item.translatedText.isEmpty && item.translatedText != item.transcriptText {
                                 Text(item.translatedText)
                                     .font(.body.weight(.medium))
-                                    .foregroundColor(Color(red: 125/255, green: 211/255, blue: 252/255))
+                                    .foregroundColor(.accentColor)
                             }
                             HStack {
                                 Button(copiedItemId == item.id ? "✓ \(strings.copiedShort)" : strings.copyBilingual) {
@@ -106,7 +136,7 @@ struct HistoryExportView: View {
                                     }
                                 }
                                 .font(.caption2)
-                                .foregroundColor(copiedItemId == item.id ? .green : Color(red: 56/255, green: 189/255, blue: 248/255))
+                                .foregroundColor(copiedItemId == item.id ? .green : .accentColor)
                                 Spacer()
                                 if !item.backendLabel.isEmpty {
                                     Text(item.backendLabel).font(.caption2).foregroundColor(.secondary)
@@ -173,14 +203,20 @@ struct HistoryExportView: View {
                 Text("僅清除 \(cnt) 筆「\(cat.shortLabel(in: lang))」的紀錄，不影響其他類別或即時畫面。")
             }
         }
-        .background(Color(red: 2/255, green: 6/255, blue: 23/255))
+        .background(Color(uiColor: .systemGroupedBackground))
     }
 
-    private func makeExportURL(ext: String) -> URL? {
+    private func makeExportURL() -> URL? {
         guard !filteredItems.isEmpty else { return nil }
-        let content = ext == "srt"
-            ? IOSHistoryRepository.exportToSrt(filteredItems, includeOriginal: true)
-            : IOSHistoryRepository.exportToTxt(filteredItems)
-        return IOSHistoryRepository.writeTempExportFile(content: content, filename: "cohere_subtitles.\(ext)")
+        let content = IOSHistoryRepository.exportWithFormat(
+            filteredItems,
+            format: exportFormat,
+            trackMode: exportTrack
+        )
+        guard !content.isEmpty else { return nil }
+        return IOSHistoryRepository.writeTempExportFile(
+            content: content,
+            filename: "cohere_history.\(exportFormat.fileExtension)"
+        )
     }
 }

@@ -16,9 +16,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -169,7 +169,7 @@ internal fun computeFixedOverlayHeightDp(
 ): Float {
     val safeHistory = clampedHistory.coerceIn(0, 2)
     val effectiveShowOriginal = showOriginal && autoTranslate
-    val headerAndPaddingDp = 38f
+    val headerAndPaddingDp = 48f
     val prev2LineH = if (safeHistory >= 2) (fontSizeSp * 0.96f).coerceAtLeast(16f) + 3f else 0f
     val prev1OrigLineH = if (safeHistory >= 1 && effectiveShowOriginal) (fontSizeSp * 0.84f).coerceAtLeast(14f) + 1f else 0f
     val prev1TransLineH = if (safeHistory >= 1) (fontSizeSp * 1.06f).coerceAtLeast(18f) * 2f + 3f else 0f
@@ -178,13 +178,13 @@ internal fun computeFixedOverlayHeightDp(
     val currentTransH = (fontSizeSp + 6f) * 2f + 4f
     val warningBannerH = if (hasWarningBanner) 30f else 0f
     return (headerAndPaddingDp + prev2LineH + prev1OrigLineH + prev1TransLineH + dividerH + currentOrigH + currentTransH + warningBannerH)
-        .coerceIn(72f, 460f)
+        .coerceIn(82f, 470f)
 }
 
 /**
  * Undecorated, fully transparent, always-on-top floating bilingual subtitle window.
  * Keeps the outer transparent AWT/Skiko window ceiling fixed to enabled layout features
- * (zero Skiko flicker) while bottom-anchoring a wrapContentHeight dark card so unused
+ * (zero Skiko flicker) while bottom-anchoring a wrapContentHeight card so unused
  * space collapses cleanly to zero when features or lines are absent.
  */
 @Composable
@@ -207,7 +207,8 @@ fun DesktopFloatingOverlayWindow(
     onToggleCaptureSource: () -> Unit,
     onSwitchToMicrophone: () -> Unit,
     onToggleClickThrough: () -> Unit,
-    autoTranslate: Boolean = true
+    autoTranslate: Boolean = true,
+    isLightTheme: Boolean = false
 ) {
     val lang = LocalUiLanguage.current
     val strings = LocalStrings.current
@@ -367,27 +368,43 @@ fun DesktopFloatingOverlayWindow(
                         )
                     },
                 shape = RoundedCornerShape(14.dp),
-                color = Color(0xDC0A1120),
-                contentColor = Color.White,
-                border = BorderStroke(1.dp, Color(0x36FFFFFF)),
+                color = if (isLightTheme) Color(0xEBFFFFFF) else Color(0xDC0A1120),
+                contentColor = if (isLightTheme) Color(0xFF0F172A) else Color.White,
+                border = BorderStroke(1.dp, if (isLightTheme) Color(0x330F172A) else Color(0x36FFFFFF)),
                 shadowElevation = 0.dp
             ) {
+                val primaryTextColor = if (isLightTheme) Color(0xFF0F172A) else Color.White
+                val streamingTextColor = if (isLightTheme) Color(0xFF1E293B) else Color(0xFFE2E8F0)
+                val origTextColor = if (isLightTheme) Color(0xFF475569) else Color(0xFFCBD5E1)
+                val prev1Color = if (isLightTheme) Color(0xFF334155) else Color(0xD4E2E8F0)
+                val prev1OrigColor = if (isLightTheme) Color(0x9964748B) else Color(0x9994A3B8)
+                val prev2Color = if (isLightTheme) Color(0xB364748B) else Color(0x94CBD5E1)
+                val dividerColor = if (isLightTheme) Color(0x1F0F172A) else Color(0x2CFFFFFF)
+                val headerTextColor = if (isLightTheme) Color(0xFF334155) else Color(0xFFE2E8F0)
+                val neutralPillBg = if (isLightTheme) Color(0x180F172A) else Color(0x28FFFFFF)
+                val errorTextColor = if (isLightTheme) Color(0xFFB91C1C) else Color(0xFFFCA5A5)
+                val warnTextColor = if (isLightTheme) Color(0xFF92400E) else Color(0xFFFDE68A)
+
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .wrapContentHeight()
-                        .padding(horizontal = 14.dp, vertical = 7.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    // Ultra-minimal auto-dimming micro-header
+                    // Auto-dimming micro-header with minHeight so CJK pills never clip vertically
                     Row(
-                        modifier = Modifier.fillMaxWidth().height(22.dp).alpha(headerAlpha),
-                        verticalAlignment = Alignment.CenterVertically
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 28.dp)
+                            .alpha(headerAlpha),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         val dotColor = when {
                             state.isPaused -> Color(0xFFF59E0B)
                             state.isVadSpeaking -> Color(0xFF10B981)
-                            else -> Color(0xFF64748B)
+                            else -> if (isLightTheme) Color(0xFF94A3B8) else Color(0xFF64748B)
                         }
                         Box(
                             modifier = Modifier
@@ -395,46 +412,45 @@ fun DesktopFloatingOverlayWindow(
                                 .clip(CircleShape)
                                 .background(dotColor)
                         )
-                        Spacer(Modifier.width(7.dp))
                         Text(
                             text = when {
                                 state.isPaused -> strings.statusPaused
                                 state.latestLatencyMs > 0L -> LatencyFormatter.formatMs(state.latestLatencyMs)
                                 else -> strings.statusListening
                             },
-                            color = Color(0xFFE2E8F0),
+                            color = headerTextColor,
                             fontSize = 11.sp,
+                            lineHeight = 14.sp,
+                            maxLines = 1,
+                            softWrap = false,
                             fontWeight = FontWeight.Medium
                         )
 
                         if (state.stickyAutoLangCode.isNotBlank()) {
-                            Spacer(Modifier.width(6.dp))
                             OverlayPill(
                                 text = state.stickyAutoLangCode.uppercase(),
-                                bgColor = Color(0x383B82F6),
-                                textColor = Color(0xFFBFDBFE),
+                                bgColor = if (isLightTheme) Color(0xFFDBEAFE) else Color(0x383B82F6),
+                                textColor = if (isLightTheme) Color(0xFF1E40AF) else Color(0xFFBFDBFE),
                                 onClick = null
                             )
                         }
 
-                        Spacer(Modifier.width(6.dp))
                         OverlayPill(
                             text = if (state.captureSource == LiveCaptureSource.SYSTEM_PLAYBACK) {
                                 strings.overlaySourceSystem
                             } else {
                                 strings.overlaySourceMic
                             },
-                            bgColor = Color(0x2D5EEAD4),
-                            textColor = Color(0xFF5EEAD4),
+                            bgColor = if (isLightTheme) Color(0xFFCCFBF1) else Color(0x2D5EEAD4),
+                            textColor = if (isLightTheme) Color(0xFF0F766E) else Color(0xFF5EEAD4),
                             onClick = onToggleCaptureSource
                         )
 
                         if (state.noHistoryMode) {
-                            Spacer(Modifier.width(6.dp))
                             OverlayPill(
                                 text = pickText(lang, "無紀錄", "Incognito", "履歴オフ", "기록안함", "无记录"),
-                                bgColor = Color(0x38F59E0B),
-                                textColor = Color(0xFFFDE68A),
+                                bgColor = if (isLightTheme) Color(0xFFFEF3C7) else Color(0x38F59E0B),
+                                textColor = warnTextColor,
                                 onClick = null
                             )
                         }
@@ -447,52 +463,63 @@ fun DesktopFloatingOverlayWindow(
                                 1 -> pickText(lang, "2句", "2L", "2行", "2줄", "2句")
                                 else -> pickText(lang, "3句", "3L", "3行", "3줄", "3句")
                             },
-                            bgColor = Color(0x2B93C5FD),
-                            textColor = Color(0xFFBFDBFE),
+                            bgColor = if (isLightTheme) Color(0xFFDBEAFE) else Color(0x2B93C5FD),
+                            textColor = if (isLightTheme) Color(0xFF1D4ED8) else Color(0xFFBFDBFE),
                             onClick = onCycleHistoryLines
                         )
-                        Spacer(Modifier.width(4.dp))
                         OverlayPill(
                             text = when (widthPreset) {
-                                "compact" -> pickText(lang, "窄", "S", "狭", "좁", "窄")
-                                "ultra_wide" -> pickText(lang, "超寬", "L", "広", "넓", "超宽")
-                                else -> pickText(lang, "寬", "M", "標", "중", "宽")
+                                "compact" -> pickText(lang, "小框", "S", "小", "소", "小框")
+                                "ultra_wide" -> pickText(lang, "大框", "L", "大", "대", "大框")
+                                else -> pickText(lang, "中框", "M", "中", "중", "中框")
                             },
-                            bgColor = Color(0x28FFFFFF),
-                            textColor = Color(0xFFE2E8F0),
+                            bgColor = neutralPillBg,
+                            textColor = headerTextColor,
                             onClick = onCycleWidthPreset
                         )
-                        Spacer(Modifier.width(4.dp))
                         if (DesktopPlatform.currentOs == DesktopOs.WINDOWS || DesktopPlatform.currentOs == DesktopOs.MACOS) {
-                            OverlayIconButton(
-                                text = if (clickThrough) strings.overlayLock else strings.overlayPass,
-                                tint = if (clickThrough) Color(0xFFFDE68A) else Color(0xFFCBD5E1),
+                            OverlayPill(
+                                text = if (clickThrough) {
+                                    pickText(lang, "鎖定", "Locked", "固定", "잠금", "锁定")
+                                } else {
+                                    pickText(lang, "穿透", "Pass", "透過", "투과", "穿透")
+                                },
+                                bgColor = if (clickThrough) {
+                                    if (isLightTheme) Color(0xFFFEF3C7) else Color(0x38F59E0B)
+                                } else {
+                                    neutralPillBg
+                                },
+                                textColor = if (clickThrough) warnTextColor else headerTextColor,
                                 onClick = onToggleClickThrough
                             )
                         }
                         OverlayIconButton(
                             text = strings.overlayOrig,
-                            tint = if (effectiveShowOriginal) Color(0xFF93C5FD) else Color(0xFF94A3B8),
+                            tint = if (effectiveShowOriginal) {
+                                if (isLightTheme) Color(0xFF1D4ED8) else Color(0xFF93C5FD)
+                            } else {
+                                if (isLightTheme) Color(0xFF94A3B8) else Color(0xFF94A3B8)
+                            },
                             onClick = onToggleOriginal
                         )
                         OverlayIconButton(
                             text = "−",
-                            tint = Color(0xFFE2E8F0),
+                            tint = headerTextColor,
                             onClick = { onFontSizeChanged((fontSizeSp - 2f).coerceIn(14f, 34f)) }
                         )
                         OverlayIconButton(
                             text = "+",
-                            tint = Color(0xFFE2E8F0),
+                            tint = headerTextColor,
                             onClick = { onFontSizeChanged((fontSizeSp + 2f).coerceIn(14f, 34f)) }
                         )
                         OverlayIconButton(
                             text = if (state.isPaused) "▸" else "❚❚",
-                            tint = Color(0xFFF1F5F9),
+                            tint = primaryTextColor,
                             onClick = onTogglePause
                         )
                         OverlayIconButton(
                             text = "✕",
-                            tint = Color(0xFFFCA5A5),
+                            tint = errorTextColor,
                             onClick = onClose
                         )
                     }
@@ -501,7 +528,7 @@ fun DesktopFloatingOverlayWindow(
                     if (clampedHistory >= 2 && stack.prev2Text.isNotBlank()) {
                         Text(
                             text = stack.prev2Text,
-                            color = Color(0x94CBD5E1),
+                            color = prev2Color,
                             fontSize = (fontSizeSp * 0.72f).coerceAtLeast(11.5f).sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -516,7 +543,7 @@ fun DesktopFloatingOverlayWindow(
                     if (clampedHistory >= 1 && effectiveShowOriginal && stack.prev1Orig.isNotBlank()) {
                         Text(
                             text = stack.prev1Orig,
-                            color = Color(0x9994A3B8),
+                            color = prev1OrigColor,
                             fontSize = (fontSizeSp * 0.60f).coerceAtLeast(10.5f).sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -527,7 +554,7 @@ fun DesktopFloatingOverlayWindow(
                     if (clampedHistory >= 1 && stack.prev1Text.isNotBlank()) {
                         Text(
                             text = stack.prev1Text,
-                            color = Color(0xD4E2E8F0),
+                            color = prev1Color,
                             fontSize = (fontSizeSp * 0.80f).coerceAtLeast(12.5f).sp,
                             lineHeight = (fontSizeSp * 0.98f).coerceAtLeast(16f).sp,
                             maxLines = 2,
@@ -543,7 +570,7 @@ fun DesktopFloatingOverlayWindow(
                     if (clampedHistory >= 1 && stack.showDivider) {
                         HorizontalDivider(
                             thickness = 0.5.dp,
-                            color = Color(0x2CFFFFFF),
+                            color = dividerColor,
                             modifier = Modifier.padding(vertical = 2.dp)
                         )
                     }
@@ -551,7 +578,7 @@ fun DesktopFloatingOverlayWindow(
                     if (effectiveShowOriginal && stack.currentOrig.isNotBlank()) {
                         Text(
                             text = stack.currentOrig,
-                            color = Color(0xFFCBD5E1),
+                            color = origTextColor,
                             fontSize = (fontSizeSp - 5f).coerceAtLeast(12f).sp,
                             fontStyle = if (state.interimOriginal.isNotBlank()) FontStyle.Italic else FontStyle.Normal,
                             softWrap = true,
@@ -565,9 +592,9 @@ fun DesktopFloatingOverlayWindow(
                         Text(
                             text = stack.currentTrans,
                             color = when {
-                                state.errorMessage != null && state.latestTranslated.isBlank() -> Color(0xFFFCA5A5)
-                                state.interimTranslated.isNotBlank() -> Color(0xFFE2E8F0)
-                                else -> Color.White
+                                state.errorMessage != null && state.latestTranslated.isBlank() -> errorTextColor
+                                state.interimTranslated.isNotBlank() -> streamingTextColor
+                                else -> primaryTextColor
                             },
                             fontSize = fontSizeSp.sp,
                             fontWeight = FontWeight.Medium,
@@ -592,7 +619,7 @@ fun DesktopFloatingOverlayWindow(
                             state.errorMessage != null -> {
                                 Text(
                                     text = "⚠ ${state.errorMessage}",
-                                    color = Color(0xFFFCA5A5),
+                                    color = errorTextColor,
                                     fontSize = 11.sp,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
@@ -601,7 +628,7 @@ fun DesktopFloatingOverlayWindow(
                             state.drmSilenceWarning -> {
                                 Text(
                                     text = DesktopPlatform.silenceWarningText(strings),
-                                    color = Color(0xFFFDE68A),
+                                    color = warnTextColor,
                                     fontSize = 11.sp,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
@@ -624,12 +651,21 @@ private fun OverlayPill(
     onClick: (() -> Unit)?
 ) {
     val mod = Modifier
+        .defaultMinSize(minHeight = 24.dp)
         .clip(RoundedCornerShape(6.dp))
         .background(bgColor)
         .let { if (onClick != null) it.clickable { onClick() } else it }
-        .padding(horizontal = 7.dp, vertical = 2.dp)
-    Box(modifier = mod) {
-        Text(text = text, color = textColor, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+        .padding(horizontal = 8.dp, vertical = 3.dp)
+    Box(modifier = mod, contentAlignment = Alignment.Center) {
+        Text(
+            text = text,
+            color = textColor,
+            fontSize = 11.sp,
+            lineHeight = 14.sp,
+            maxLines = 1,
+            softWrap = false,
+            fontWeight = FontWeight.SemiBold
+        )
     }
 }
 
@@ -641,11 +677,20 @@ private fun OverlayIconButton(
 ) {
     Box(
         modifier = Modifier
+            .defaultMinSize(minWidth = 26.dp, minHeight = 24.dp)
             .clip(RoundedCornerShape(6.dp))
             .clickable { onClick() }
-            .padding(horizontal = 7.dp, vertical = 2.dp),
+            .padding(horizontal = 6.dp, vertical = 3.dp),
         contentAlignment = Alignment.Center
     ) {
-        Text(text = text, color = tint, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        Text(
+            text = text,
+            color = tint,
+            fontSize = 12.sp,
+            lineHeight = 14.sp,
+            maxLines = 1,
+            softWrap = false,
+            fontWeight = FontWeight.SemiBold
+        )
     }
 }

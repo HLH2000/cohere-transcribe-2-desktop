@@ -2,14 +2,14 @@
 
 # Cohere Transcribe 2.0
 
-[![桌面版 Release](https://img.shields.io/badge/Desktop-v3.5.0-2563EB?style=flat-square)](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.5.0)
-[![iOS 與 iPadOS Release](https://img.shields.io/badge/iOS_%2F_iPadOS-v3.5.0--ios-0EA5E9?style=flat-square)](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.5.0-ios)
-[![Android Release](https://img.shields.io/badge/Android-v3.5.0--android-16A34A?style=flat-square)](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.5.0-android)
+[![桌面版 Release](https://img.shields.io/badge/Desktop-v3.6.0-2563EB?style=flat-square)](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.6.0)
+[![iOS 與 iPadOS Release](https://img.shields.io/badge/iOS_%2F_iPadOS-v3.6.0--ios-0EA5E9?style=flat-square)](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.6.0-ios)
+[![Android Release](https://img.shields.io/badge/Android-v3.6.0--android-16A34A?style=flat-square)](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.6.0-android)
 [![介面語系](https://img.shields.io/badge/介面語言-5_國語言_+_自動-7C3AED?style=flat-square)](#多國語言介面與體驗優化)
 
-跨平台、**本機優先的即時語音辨識與雙語字幕翻譯工具**，統一版本 `v3.5.0` 核心採用 **語言感知穩準雙模型 ASR（`SenseVoice-Small INT8` 中文優先 + `Cohere Transcribe 2.0` 日英單次定稿，11 段實測錯誤率 `3.20%`）**、**單調 `LocalAgreement-2` 防回跳**、**自訂熱詞／專名詞表（含騰訊 `Hy-MT3` 官方術語干預模板）**、**Auto-VAD v3 + Silero VAD v5**、**免裝 Python 原生 C++ `CTranslate2`（`OPUS-MT-tc-big` ＋ 直譯 `ja→zh` ＋ `M2M100-418M`）**、**一級整合 `MarianMT` ONNX（含直譯 `zh→ja`）**，以及 **免裝 Ollama 內建 GPU 翻譯引擎（`Hy-MT3 1.8B` / `TranslateGemma 4B`）**。
+跨平台、**本機優先的即時語音辨識與雙語字幕翻譯工具**，統一版本 `v3.6.0` 核心採用 **語言感知穩準雙模型 ASR（`SenseVoice-Small INT8` 中文優先 + `Cohere Transcribe 2.0` 日英單次定稿，11 段實測錯誤率 `3.20%`）**、**單調 `LocalAgreement-2` 防回跳**、**自訂熱詞／專名詞表（含騰訊 `Hy-MT3` 官方術語干預模板）**、**Auto-VAD v3.6 + Silero VAD v5**、**免裝 Python 原生 C++ `CTranslate2`（`OPUS-MT-tc-big` ＋ 直譯 `ja→zh` ＋ `M2M100-418M`）**、**一級整合 `MarianMT` ONNX（含直譯 `zh→ja`）**，以及 **免裝 Ollama 內建 GPU 翻譯引擎（`Hy-MT3 1.8B` / `TranslateGemma 4B`）**。
 
-完整涵蓋 **Windows x64**（支援 **NVIDIA / AMD / Intel Vulkan 與 WebGPU 加速**）、**macOS (Apple Silicon arm64)**（**Metal 與 CoreML**）、**Android (arm64-v8a)** 與 **iOS / iPadOS 18+**，支援**全系統音訊擷取**、**麥克風即時收音**與**影片／音檔離線轉錄**。
+完整涵蓋 **Windows x64**（支援 **NVIDIA / AMD / Intel Vulkan 與 WebGPU 加速**）、**macOS (Apple Silicon arm64)**（**Metal 與 CoreML**）、**Android (arm64-v8a)** 與 **iOS / iPadOS 18+**，支援**全系統音訊擷取**、**麥克風即時收音**與**影片／音檔離線轉錄**，並提供**深色／淺色／跟隨系統主題**與 **7 格式時間軸字幕匯出**。
 
 ---
 
@@ -17,37 +17,48 @@
 
 ```mermaid
 flowchart LR
-    A["音訊來源 (系統音訊 / 麥克風 / 音檔)"] --> B["Auto-VAD v3 + Silero VAD v5"]
-    B --> C1["快速通道: SenseVoice-Small INT8 (中文優先 + 單調 LA-2)"]
+    A["音訊來源 (系統音訊 / 麥克風 / 音檔)"] --> B["Auto-VAD v3.6 + Silero VAD v5"]
+    B --> C1["快速通道: SenseVoice-Small INT8 (400ms 預覽 + 中文優先)"]
     B --> C2["精準通道: Cohere Transcribe 2.0 (日英單次定稿)"]
     C1 --> G["Glossary ASR 詞彙對齊"]
     C2 --> G
     G --> D["分句預譯快取 + Hy-MT3 術語干預模板"]
-    D --> E["譯後術語強制替換 + OpenCC zh-TW + 零空白緊湊字幕"]
+    D --> E["譯後術語強制替換 + OpenCC zh-TW + 淺/深色懸浮字幕 / 7 格式匯出"]
 ```
 
-- **隱私優先、免裝外部工具**：桌面版 `v3.5.0` 直接內建 **原生 C++ `cohere-ct2-worker` v2.0.0（`CTranslate2 v4.9.5` + `SentencePiece v0.2.0`）** 與 **`llama-server`（`b13729`，Vulkan / Metal）**，免裝 Python、免裝 Ollama、免裝 CUDA Toolkit 即可運行。
+- **隱私優先、免裝外部工具**：桌面版 `v3.6.0` 直接內建 **原生 C++ `cohere-ct2-worker` v2.0.0（`CTranslate2 v4.9.5` + `SentencePiece v0.2.0`）** 與 **`llama-server`（`b13729`，Vulkan / Metal）**，免裝 Python、免裝 Ollama、免裝 CUDA Toolkit 即可運行。
 - **自動記憶體／顯存卸載**：啟動時不預先載入閒置翻譯模型；切換引擎時立即卸載其他翻譯程序（`OPUS-MT` 保留雙槽位 LRU 熱快取免重載樞紐翻譯）；閒置逾時（預設翻譯 3 分鐘、語音 6 分鐘，下次開始自動重載）自動釋放 RAM / VRAM，並提供一鍵**立即釋放記憶體**按鈕。
 - **跨平台核心共用**：Android 與 Desktop 共用 `cohere-asr-core/` 核心邏輯；iOS / iPadOS 則採用原生 Swift + Objective-C++ `OrtBridge` 與 `llama.cpp`（支援 Metal GPU）。
 
 ---
 
-## 下載與支援平台總覽（統一版號 `v3.5.0`）
+## 下載與支援平台總覽（統一版號 `v3.6.0`）
 
 | 平台 | 版本 | 下載方式／檔案 | 最低系統需求 |
 | --- | --- | --- | --- |
-| **Windows (x64)** | `v3.5.0` | [CohereTranscribe2-3.5.0.msi](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.5.0) · [免安裝 Portable ZIP](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.5.0) | Windows 10/11 x64（支援 Vulkan / DX12 顯卡加速） |
-| **macOS (Apple Silicon)** | `v3.5.0` | [CohereTranscribe2-macOS-arm64.dmg](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.5.0) | macOS 13+（`arm64` M1/M2/M3/M4） |
-| **Android** | `v3.5.0-android`（`versionCode 18`） | [CohereTranscribe2-v3.5.0-Android-arm64-v8a.apk](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.5.0-android)（已簽章直接安裝版） | Android 9+（`minSdk 28`、`arm64-v8a`、16 KB 對齊） |
-| **iOS / iPadOS** | `v3.5.0-ios`（`build 10`） | [完整版 IPA（含 Extension）](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.5.0-ios) · [單包相容版 SingleApp-NoExt IPA](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.5.0-ios) · [Xcode 原始碼包](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.5.0-ios) | iOS 18+ / iPadOS 18+（`arm64`） |
+| **Windows (x64)** | `v3.6.0` | [CohereTranscribe2-3.6.0.msi](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.6.0) · [免安裝 Portable ZIP](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.6.0) | Windows 10/11 x64（支援 Vulkan / DX12 顯卡加速） |
+| **macOS (Apple Silicon)** | `v3.6.0` | [CohereTranscribe2-macOS-arm64.dmg](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.6.0) | macOS 13+（`arm64` M1/M2/M3/M4） |
+| **Android** | `v3.6.0-android`（`versionCode 19`） | [CohereTranscribe2-v3.6.0-Android-arm64-v8a.apk](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.6.0-android)（已簽章直接安裝版） | Android 9+（`minSdk 28`、`arm64-v8a`、16 KB 對齊） |
+| **iOS / iPadOS** | `v3.6.0-ios`（`build 11`） | [完整版 IPA（含 Extension）](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.6.0-ios) · [單包相容版 SingleApp-NoExt IPA](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.6.0-ios) · [Xcode 原始碼包](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.6.0-ios) | iOS 18+ / iPadOS 18+（`arm64`） |
 
 每個 GitHub Release 皆隨附 `SHA256SUMS.txt` 可供驗證檔案完整性。
 
 ---
 
-## 統一更新 `v3.5.0` 重點功能
+## 統一更新 `v3.6.0` 重點功能
 
-四大平台同步升級至 **`3.5.0`**，完成 4 款 ASR 模型實測選型、導入 **Scheme A/B 穩準雙模型預設**、**Glossary / 官方 Hy-MT3 術語干預**，並修正懸浮字幕多餘空白：
+四大平台同步升級至 **`3.6.0`**，全面導入淺色模式、介面精簡去重複、獨立語音模型 Benchmark、Auto-VAD v3.6 優化與影音多格式字幕匯出：
+
+- **深色／淺色／跟隨系統外觀主題（`AppThemeMode`）**：桌面版、Android 與 iOS 全平台適配淺色與深色語意色盤（含桌面版與 Android 懸浮字幕淺/深色自適應），工具列／側欄一鍵循環切換。
+- **Auto-VAD v3.6 與更即時延遲優化**：導入微停頓智慧切句、廣播壓縮響度正規化谷值尋點、SenseVoice 快軌 `400ms` 動態預覽、`preRollMs = 160` 與 `120ms` 音量狀態更新。
+- **介面簡化去重複 & 步驟 1 獨立 ASR Benchmark**：修正桌面版懸浮字幕頂列中文字元裁切，移除重複的實測標題／按鈕與重複的上下步導覽列，收合步驟 2 報表中重複的 ASR 列，並在步驟 1 新增獨立的**語音模型速度實測（ASR Benchmark）**。
+- **影音檔 VAD 時間軸切分 & 7 格式字幕匯出**：影片／音檔轉錄支援 Silero/Energy VAD 時間軸分段，並於影音頁面與紀錄頁面統一支援 **`SRT / VTT / ASS / TXT / TXT 含時間軸 / LRC / JSON`** × **`雙語 / 僅譯文 / 僅原文`** 匯出與分享。
+
+---
+
+## 前版回顧（`v3.5.0` / `v3.4.0`）
+
+`v3.5.0` 完成 4 款 ASR 模型實測選型、導入 **Scheme A/B 穩準雙模型預設**、**Glossary / 官方 Hy-MT3 術語干預**，並修正懸浮字幕多餘空白：
 
 - **4 款 ASR 模型實測比較（CPU 4T，11 段多語困難音檔）**：
 
@@ -58,16 +69,7 @@ flowchart LR
 | Qwen3-ASR-0.6B INT8 | auto | 941M | 8886ms | 1103M | 2105M | 6.79% | 9.13% | 9.79% | 3.72% | 3249ms | 0.389 |
 | Fun-ASR-Nano-2512 INT8 | auto | 963M | 12551ms | 1131M | 1741M | 288.87% | 563.22% | 80.84% | 152.59% | 6494ms | 0.886 |
 
-- **語言感知穩準雙模型（`SenseVoice + Cohere`）** 綜合錯誤率僅 **`3.20%`**（`(4×2.00 + 2×4.69 + 5×3.56)/11`），零額外 1 GB 下載；`Fun-ASR-Nano-2512 INT8` 因 CPU INT8 嚴重重複迴圈不予採用，`Qwen3-ASR-0.6B INT8` 因慢 6.7 倍且日英不如 Cohere Nano 暫不打包。
-- **Scheme A/B 穩定度修正**：預設 **穩準雙模型**（`DUAL_PREVIEW_COHERE_FINAL`）單次定稿零重寫跳格；桌面版 CT2 修正 `opts.repetition_penalty = 1.0f`；單調 `LocalAgreement-2` 防回跳；真實 CTC `avgLogProb`/`avgMargin`；6 秒 SenseVoice 預覽窗；僅保留強句尾分句（`。！？!?；;`）；race-safe `pendingRefines` 與真實 Dual-Guard 移除。
-- **自訂熱詞／專名詞表（Glossary）與騰訊 `Hy-MT3` 官方術語干預模板**：步驟 2 新增可收合編輯器與一鍵預設詞表（VTuber/動畫、遊戲、技術名詞），支援 ASR 後處理詞彙對齊、`Tencent-Hunyuan/Hy-MT3` 官方術語干預模板、LLM 術語提示（TranslateGemma / Qwen3.5 / API）、NMT 譯後強制替換、OpenCC 後保留指定譯法與 `glossaryHash` 快取隔離。
-- **零多餘空白懸浮字幕（桌面版 / Android / iOS）**：保留桌面版 Skiko 無閃爍固定外框，內層緊貼字幕高度（`wrapContentHeight()`）；關閉原文、自動翻譯或歷史句後立即收合無效空間。
-
----
-
-## 前版回顧（`v3.4.0`）
-
-`v3.4.0` 導入雙模型 SenseVoice + Cohere 並行管線、直譯 `ja→zh` CT2（17 組）與 `zh→ja` MarianMT ONNX（7 組）、非取消式分句預譯快取（加速 33.8%）與端到端無快取實測 Benchmark。
+- `v3.4.0` 導入雙模型 SenseVoice + Cohere 並行管線、直譯 `ja→zh` CT2（17 組）與 `zh→ja` MarianMT ONNX（7 組）、非取消式分句預譯快取（加速 33.8%）與端到端無快取實測 Benchmark。
 
 *（完整保留 `v3.3.0` / `v3.2.0` / `v3.1.0` 所有功能：無閃爍懸浮字幕、Auto-VAD v3 多訊號聲學融合、防鬼句過濾與 100% 繁體中文 `zh-TW` OpenCC 轉換。）*
 
@@ -75,7 +77,7 @@ flowchart LR
 
 ## PC 顯卡硬體加速（AMD / NVIDIA / Intel）
 
-桌面版 `v3.4.0` 結合 **原生 C++ `CTranslate2`（0 MB 顯存 CPU）**、**Vulkan / Metal（`llama-server`）翻譯加速** 與 **ONNX Runtime 1.32.0 Plugin Execution Provider 語音辨識加速**，支援 DXGI 自動顯卡偵測、多顯卡指定切換，以及失敗自動回退 CPU：
+桌面版 `v3.6.0` 結合 **原生 C++ `CTranslate2`（0 MB 顯存 CPU）**、**Vulkan / Metal（`llama-server`）翻譯加速** 與 **ONNX Runtime 1.32.0 Plugin Execution Provider 語音辨識加速**，支援 DXGI 自動顯卡偵測、多顯卡指定切換，以及失敗自動回退 CPU：
 
 | 加速後端 | 支援顯卡 | 安裝方式 | 推薦模型 | 說明 |
 | --- | --- | --- | --- | --- |
@@ -110,7 +112,7 @@ flowchart LR
 | --- | --- | --- | --- | --- |
 | **`OPUS-MT-tc-big` / `OPUS-MT`（CTranslate2）**（預設推薦） | 極快（CPU） | 是 | **0 MB 顯存** | 16 組精選雙語包（中/英/日/韓/法/德/西/俄/義/葡等，支援英文樞紐）＋**一鍵全裝**。 |
 | **`M2M100-418M INT8`（CTranslate2 / ONNX）** | 極快（CPU） | 是 | **0 MB 顯存** | 單包涵蓋 15 種主流語言互譯（中/英/日/韓/法/德/西/俄/義/葡/荷/波/阿/越/印）。 |
-| **`MarianMT`（ONNX / Bergamot）** | 極快（CPU） | 是 | **0 MB 顯存** | 桌面／iOS 內建 6 組、Android 內建 28 組精選語言對（支援**一鍵全裝**）。 |
+| **`MarianMT`（ONNX / Bergamot）** | 極快（CPU） | 是 | **0 MB 顯存** | 桌面／iOS 內建 7 組、Android 內建 28 組精選語言對（支援**一鍵全裝**）。 |
 | **`NLLB-200`（ONNX）** | 快（CPU） | 是 | **0 MB 顯存** | 涵蓋約 200 種語言，適合較冷門語言對互譯。 |
 | **`Hy-MT3 1.8B`（內建 GGUF）** | 極快（GPU） | 是 | 低～中（約 1.3–1.9 GB） | 免裝 Ollama 內建 `llama-server`（Vulkan / Metal），支援 102 語與 OpenCC 台灣繁中。 |
 | **`TranslateGemma 4B`（內建 GGUF）** | 快（GPU） | 是 | 中（約 2.4–3.5 GB） | Google 55 語專精翻譯模型，原生 Gemma 3 提示格式；適合 6–10 GB 以上顯存顯卡。 |
@@ -128,38 +130,38 @@ flowchart LR
 
 ## 四大平台安裝教學
 
-### Windows（`v3.3.0`）
-1. 前往 [Release v3.3.0](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.3.0) 下載 `CohereTranscribe2-3.3.0.msi`（安裝版）或 `CohereTranscribe2-Windows-x64-Portable.zip`（免安裝版）。
+### Windows（`v3.6.0`）
+1. 前往 [Release v3.6.0](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.6.0) 下載 `CohereTranscribe2-3.6.0.msi`（安裝版）或 `CohereTranscribe2-Windows-x64-Portable.zip`（免安裝版）。
 2. 因未購買商業程式碼簽章，若 Windows SmartScreen 跳出「Windows 已保護您的電腦」，請點選**其他資訊** → **仍要執行**。
 3. 系統音訊擷取採用 **WASAPI Loopback**，免裝額外虛擬音效線材。
 4. 可直接點擊**一鍵智慧最佳配置**，或依序進入「模型與設定 → **`1 語音 (Cohere)` → `2 翻譯引擎` → `3 字幕與自動 VAD` → `4 進階`**」：
-   - 預設已選用 **OPUS-MT（CTranslate2）**，點擊**一鍵全裝**即可一次裝齊 16 組精選包。
-   - 也可由下拉選單切換 **MarianMT**、**M2M100**、**NLLB-200**、**Hy-MT3 1.8B** 或 **TranslateGemma 4B**，並展開**效能 Benchmark** 實測延遲。
-   - **Auto-VAD v3** 預設開啟；於步驟 3 可切換 `1 / 2 / 3` 句上下堆疊歷史字幕顯示。
+   - 預設已選用 **OPUS-MT（CTranslate2）**，點擊**一鍵全裝**即可一次裝齊精選包。
+   - 步驟 1 提供獨立 **ASR Benchmark**；步驟 2 可由下拉選單切換 **MarianMT**、**M2M100**、**NLLB-200**、**Hy-MT3 1.8B** 或 **TranslateGemma 4B**，並展開**端到端 Benchmark** 實測延遲。
+   - **Auto-VAD v3.6** 預設開啟；於步驟 3 可切換 `1 / 2 / 3` 句上下堆疊歷史字幕顯示，並於側欄或步驟 4 切換淺色／深色／跟隨系統主題。
 
-### macOS（`v3.3.0`，Apple Silicon `arm64`）
-1. 前往 [Release v3.3.0](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.3.0) 下載 `CohereTranscribe2-macOS-arm64.dmg`，開啟後將 **CohereTranscribe2.app** 拖入「應用程式」（`/Applications`）。
+### macOS（`v3.6.0`，Apple Silicon `arm64`）
+1. 前往 [Release v3.6.0](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.6.0) 下載 `CohereTranscribe2-macOS-arm64.dmg`，開啟後將 **CohereTranscribe2.app** 拖入「應用程式」（`/Applications`）。
 2. Ad-hoc 簽章版本請先於終端機解除 Gatekeeper 隔離屬性：
    ```bash
    xattr -cr /Applications/CohereTranscribe2.app
    ```
 3. 開啟後至「系統設定 → 隱私權與安全性」允許**螢幕與系統音訊錄製**與**麥克風**權限，必要時依提示重開 App。
 
-### Android（`v3.3.0-android`，`arm64-v8a`）
-1. **直接下載 APK 安裝（推薦）**：前往 [Release v3.3.0-android](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.3.0-android) 下載已簽章的 `CohereTranscribe2-v3.3.0-Android-arm64-v8a.apk`（`versionCode 16`，16 KB 頁面大小對齊），於手機／平板直接點開安裝（若系統提示請允許「安裝不明應用程式」）。
+### Android（`v3.6.0-android`，`arm64-v8a`）
+1. **直接下載 APK 安裝（推薦）**：前往 [Release v3.6.0-android](https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/tag/v3.6.0-android) 下載已簽章的 `CohereTranscribe2-v3.6.0-Android-arm64-v8a.apk`（`versionCode 19`，16 KB 頁面大小對齊），於手機／平板直接點開安裝（若系統提示請允許「安裝不明應用程式」）。
 2. 首次開啟請依序授權：
    - **顯示在其他應用程式上層**（無邊框多行動畫懸浮字幕視窗）
    - **螢幕擷取 / MediaProjection**（全系統音訊辨識）
    - **麥克風**與**通知權限**（即時收音與前景服務控制）
    - 建議將電池用量設為**不受限制**，避免背景服務被系統中止。
-3. 可點擊**一鍵智慧最佳配置**，並依序在步驟 1 下載 Cohere、步驟 2 **一鍵全裝 28 組 MarianMT 語言包**、步驟 3 選擇 `1 / 2 / 3` 句字幕與 Auto-VAD v3。
+3. 可點擊**一鍵智慧最佳配置**，並依序在步驟 1 下載 Cohere（附獨立 ASR Benchmark）、步驟 2 **一鍵全裝 28 組 MarianMT 語言包**、步驟 3 選擇 `1 / 2 / 3` 句字幕與 Auto-VAD v3.6。
 4. **進階選項 — 由原始碼自行建置**：
    ```bash
    ./gradlew :app:assembleRelease
    adb install -r app/build/outputs/apk/release/app-release.apk
    ```
 
-### iOS / iPadOS（`v3.3.0-ios`，`build 8`）
+### iOS / iPadOS（`v3.6.0-ios`，`build 11`）
 完整細節請參閱 [ios/README-iOS.md](ios/README-iOS.md)。
 
 - **如何選擇 IPA 版本？**

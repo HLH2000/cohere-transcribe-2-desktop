@@ -145,13 +145,15 @@ public final class LiveSpeechSegmenter {
     private var trailingSilenceFrames = 0
     private var framesSinceLastInterim = 0
 
-    // Adaptive Auto-VAD v3 online state
+    // Adaptive Auto-VAD v3.6 online state
     private var ambientProbEma: Float = 0.05
     private var ambientRmsEma: Float = 0.004
+    private var activeSpeechRmsEma: Float = 0.05
     private var utteranceDurationEmaMs: Float = 2_400
     private var interPauseEmaMs: Float = 550
     private var recentHardSplitRatio: Float = 0
     private var framesSinceLastEmission = 0
+    private var microDipFrames = 0
     private var lastSnrDb: Float = 0
 
     private let cooldownLock = NSLock()
@@ -262,9 +264,9 @@ public final class LiveSpeechSegmenter {
         let soft: Int
         let hard: Int
         switch pace {
-        case .fast: (baseHangover, soft, hard) = (200, 1_450, 2_600)
-        case .deliberate: (baseHangover, soft, hard) = (400, 2_300, 4_100)
-        case .normal: (baseHangover, soft, hard) = (240, 1_750, 3_100)
+        case .fast: (baseHangover, soft, hard) = (200, 1_350, 2_600)
+        case .deliberate: (baseHangover, soft, hard) = (400, 2_200, 4_100)
+        case .normal: (baseHangover, soft, hard) = (240, 1_600, 3_100)
         }
         if acousticAnalyzer.hasRealAcousticStats && regime == .reverbCrowd {
             switch pace {
@@ -352,11 +354,13 @@ public final class LiveSpeechSegmenter {
         framesSinceLastInterim = 0
         ambientProbEma = 0.05
         ambientRmsEma = 0.004
+        activeSpeechRmsEma = 0.05
         utteranceDurationEmaMs = 2_400
         interPauseEmaMs = 550
         recentHardSplitRatio = 0
         lastSnrDb = 0
         framesSinceLastEmission = 0
+        microDipFrames = 0
         lastSpeechProb = 0
         lastEmittedSpeechConfidence = 1.0
         lastEmittedSnrDb = 15.0
@@ -445,7 +449,8 @@ public final class LiveSpeechSegmenter {
                 acousticAnalyzer.updateAmbientStats(metrics: metrics, rawSileroProb: rawProb, isSpeechActive: false)
             }
             let energyGuardPassed = !autoVad || ambientRmsEma <= 0.015 ||
-                rms >= ambientRmsEma * 1.15 || prob >= effectiveStart + 0.12
+                rms >= ambientRmsEma * 1.15 || prob >= effectiveStart + 0.12 ||
+                (metrics.isValidSpectrum && metrics.speechBandRatio >= 0.58 && metrics.spectralFlatness < 0.35 && rawProb >= 0.52)
             let reqStartFrames = (autoVad && metrics.isValidSpectrum && (regime == .bgmMusic || regime == .reverbCrowd))
                 ? max(cfg.minSpeechStartFrames, 3)
                 : max(1, cfg.minSpeechStartFrames)
@@ -477,6 +482,7 @@ public final class LiveSpeechSegmenter {
                     }
                     inSpeech = true
                     trailingSilenceFrames = 0
+                    microDipFrames = 0
                     framesSinceLastInterim = 0
                     clearSpeechBuffers()
                     for pre in preRollFrames {
@@ -511,6 +517,15 @@ public final class LiveSpeechSegmenter {
         speechFrameSpeechBand.append(metrics.speechBandRatio)
         speechFrameValidSpec.append(metrics.isValidSpectrum)
         framesSinceLastInterim += 1
+
+        if autoVad && prob >= effectiveStart {
+            activeSpeechRmsEma = min(0.5, max(0.005, 0.90 * activeSpeechRmsEma + 0.10 * rms))
+        }
+        if prob < effectiveStart * 0.85 && (prob < effectiveEnd || (rms > 1e-6 && rms < activeSpeechRmsEma * 0.42)) {
+            microDipFrames += 1
+        } else {
+            microDipFrames = 0
+        }
 
         if prob >= effectiveEnd {
             trailingSilenceFrames = 0
@@ -550,15 +565,18 @@ public final class LiveSpeechSegmenter {
             }
             inSpeech = false
             trailingSilenceFrames = 0
+            microDipFrames = 0
             framesSinceLastInterim = 0
             framesSinceLastEmission = 0
             clearSpeechBuffers()
             return
         }
 
-        // 2. Soft-split on brief dip after softSplitMs
-        if currentCount >= softSplitFrames && trailingSilenceFrames >= softDipFrames {
-            let dropTail = max(0, trailingSilenceFrames - tailKeepFrames / 2)
+        // 2. Soft-split on brief dip after softSplitMs (catches AGC-compressed breath dips)
+        let softDipTriggered = autoVad ? (trailingSilenceFrames >= 3 || microDipFrames >= 2) : (trailingSilenceFrames >= softDipFrames)
+        if currentCount >= softSplitFrames && softDipTriggered {
+            let activeDip = max(trailingSilenceFrames, microDipFrames)
+            let dropTail = max(0, activeDip - tailKeepFrames / 2)
             let endExclusive = max(minSpeechFrames, currentCount - dropTail)
             let quality = evaluateSegmentQuality(
                 endExclusive: endExclusive,
@@ -574,22 +592,31 @@ public final class LiveSpeechSegmenter {
             }
             keepSuffixAsNextUtterance(from: endExclusive)
             trailingSilenceFrames = 0
+            microDipFrames = 0
             framesSinceLastInterim = 0
             return
         }
 
-        // 3. Hard-split at lowest probability/RMS valley in trailing 1.2s window
+        // 3. Hard-split at segment-normalized lowest probability/RMS valley in trailing 1.2s window
         if currentCount >= hardSplitFrames {
             let searchStart = max(minSpeechFrames, currentCount - hardSearchFrames)
             var bestIdx = currentCount - 1
             if useStrictFilter {
+                var maxSegRms: Float = 0.02
+                for i in searchStart..<currentCount {
+                    let prevIdx = max(0, i - 1)
+                    let nextIdx = min(currentCount - 1, i + 1)
+                    let sr = 0.25 * speechFrameRms[prevIdx] + 0.50 * speechFrameRms[i] + 0.25 * speechFrameRms[nextIdx]
+                    if sr > maxSegRms { maxSegRms = sr }
+                }
                 var bestScore = Float.infinity
                 for i in searchStart..<currentCount {
                     let prevIdx = max(0, i - 1)
                     let nextIdx = min(currentCount - 1, i + 1)
                     let smoothedProb = 0.25 * speechFrameProbs[prevIdx] + 0.50 * speechFrameProbs[i] + 0.25 * speechFrameProbs[nextIdx]
                     let smoothedRms = 0.25 * speechFrameRms[prevIdx] + 0.50 * speechFrameRms[i] + 0.25 * speechFrameRms[nextIdx]
-                    let score = smoothedProb + 0.30 * min(1.0, smoothedRms * 8.0)
+                    let normRms = min(1.0, max(0.0, smoothedRms / maxSegRms))
+                    let score = smoothedProb + 0.30 * normRms
                     if score < bestScore {
                         bestScore = score
                         bestIdx = i
@@ -623,27 +650,40 @@ public final class LiveSpeechSegmenter {
             }
             keepSuffixAsNextUtterance(from: splitExclusive)
             trailingSilenceFrames = 0
+            microDipFrames = 0
             framesSinceLastInterim = 0
             return
         }
 
-        // 4. Periodic interim preview snapshot (dynamically throttled/suppressed under load)
+        // 4. Periodic interim preview snapshot (allows fast ASR <600ms cadence or load throttling)
         let cooldownOverride = dynamicInterimCooldownMs
         if cfg.enableInterim && cooldownOverride >= 0 {
             let effInterimIntervalMs: Int
-            if autoVad {
-                effInterimIntervalMs = max(cfg.interimIntervalMs, cooldownOverride > 0 ? cooldownOverride : 950)
-            } else if cooldownOverride > 0 {
-                effInterimIntervalMs = max(cfg.interimIntervalMs, cooldownOverride)
+            if cooldownOverride > 0 {
+                effInterimIntervalMs = cooldownOverride
+            } else if autoVad {
+                effInterimIntervalMs = max(cfg.interimIntervalMs, 950)
             } else {
                 effInterimIntervalMs = cfg.interimIntervalMs
             }
             let effInterimIntervalFrames = effInterimIntervalMs == cfg.interimIntervalMs
                 ? interimIntervalFrames
                 : max(1, Int(Double(effInterimIntervalMs) / frameMs))
-            if currentCount >= minInterimFrames &&
+            let effMinInterimFrames: Int
+            if cooldownOverride >= 1 && cooldownOverride <= 600 {
+                effMinInterimFrames = min(minInterimFrames, max(1, Int(Double(cooldownOverride) / frameMs)))
+            } else {
+                effMinInterimFrames = minInterimFrames
+            }
+            let effSuppressTailFrames: Int
+            if cooldownOverride >= 1 && cooldownOverride <= 550 {
+                effSuppressTailFrames = max(1, Int(300.0 / frameMs))
+            } else {
+                effSuppressTailFrames = interimSuppressTailFrames
+            }
+            if currentCount >= effMinInterimFrames &&
                 framesSinceLastInterim >= effInterimIntervalFrames &&
-                (hardSplitFrames - currentCount) > interimSuppressTailFrames {
+                (hardSplitFrames - currentCount) > effSuppressTailFrames {
                 let quality = evaluateSegmentQuality(
                     endExclusive: currentCount,
                     effectiveEnd: effectiveEnd,

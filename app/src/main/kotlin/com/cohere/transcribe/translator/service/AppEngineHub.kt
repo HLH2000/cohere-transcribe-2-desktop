@@ -2,7 +2,9 @@ package com.cohere.transcribe.translator.service
 
 import android.content.Context
 import com.cohere.transcribe.core.AppStrings
+import com.cohere.transcribe.core.AppThemeMode
 import com.cohere.transcribe.core.AppUiLanguage
+import com.cohere.transcribe.core.AsrExecutionMode
 import com.cohere.transcribe.core.CohereLanguage
 import com.cohere.transcribe.core.CohereTranscribeEngine
 import com.cohere.transcribe.core.EnergyVadDetector
@@ -10,6 +12,8 @@ import com.cohere.transcribe.core.LiveSpeechSegmenter
 import com.cohere.transcribe.core.ScriptLanguageResolver
 import com.cohere.transcribe.core.SessionConfig
 import com.cohere.transcribe.core.SileroVadEngine
+import com.cohere.transcribe.core.SubtitleExporter
+import com.cohere.transcribe.core.TimedTranscriptSegment
 import com.cohere.transcribe.core.TranscriptMode
 import com.cohere.transcribe.core.TranscriptSanitizer
 import com.cohere.transcribe.core.TranscriptionResult
@@ -127,6 +131,29 @@ data class AndroidBenchmarkReport(
     val runNumber: Int = 1
 )
 
+data class AndroidAsrBenchmarkReport(
+    val timestampMs: Long = System.currentTimeMillis(),
+    val audioLabel: String,
+    val audioDurationSec: Double,
+    val decodeAndVadMs: Long,
+    val entries: List<AndroidAsrBenchmarkEntry>,
+    val recommendedMode: AsrExecutionMode,
+    val recommendationReason: String,
+    val runNumber: Int = 1
+)
+
+data class TimedMediaResult(
+    val segments: List<TimedTranscriptSegment>,
+    val fullTranscript: String,
+    val fullTranslation: String,
+    val audioDurationSec: Double,
+    val asrLatencyMs: Long,
+    val translateLatencyMs: Long,
+    val rtf: Double,
+    val detectedSourceCode: String,
+    val backendLabel: String
+)
+
 data class EngineSessionSnapshot(
     val activeVariant: CohereModelVariant? = null,
     val activeProviderLabel: String = "",
@@ -181,6 +208,7 @@ class AppEngineHub(context: Context) {
     private val senseVoiceMutex = Mutex()
     private val senseVoiceCancelDownload = java.util.concurrent.atomic.AtomicBoolean(false)
     private val benchmarkRunCounter = java.util.concurrent.atomic.AtomicInteger(0)
+    private val asrBenchRunCounter = java.util.concurrent.atomic.AtomicInteger(0)
 
     data class AndroidSenseVoiceState(
         val isDownloaded: Boolean = false,
@@ -207,6 +235,9 @@ class AppEngineHub(context: Context) {
     private val _uiLanguage = MutableStateFlow(prefs.uiLanguage)
     val uiLanguage: StateFlow<AppUiLanguage> = _uiLanguage.asStateFlow()
 
+    private val _themeMode = MutableStateFlow(prefs.themeMode)
+    val themeMode: StateFlow<AppThemeMode> = _themeMode.asStateFlow()
+
     private val _noHistoryMode = MutableStateFlow(prefs.noHistoryMode)
     val noHistoryMode: StateFlow<Boolean> = _noHistoryMode.asStateFlow()
 
@@ -215,6 +246,26 @@ class AppEngineHub(context: Context) {
 
     private val _isBenchmarkRunning = MutableStateFlow(false)
     val isBenchmarkRunning: StateFlow<Boolean> = _isBenchmarkRunning.asStateFlow()
+
+    private val _asrBenchmarkReport = MutableStateFlow<AndroidAsrBenchmarkReport?>(null)
+    val asrBenchmarkReport: StateFlow<AndroidAsrBenchmarkReport?> = _asrBenchmarkReport.asStateFlow()
+
+    private val _isAsrBenchmarkRunning = MutableStateFlow(false)
+    val isAsrBenchmarkRunning: StateFlow<Boolean> = _isAsrBenchmarkRunning.asStateFlow()
+
+    fun setThemeMode(mode: AppThemeMode) {
+        prefs.themeMode = mode
+        _themeMode.value = mode
+    }
+
+    fun isLightThemeNow(): Boolean = when (_themeMode.value) {
+        AppThemeMode.LIGHT -> true
+        AppThemeMode.DARK -> false
+        AppThemeMode.SYSTEM -> {
+            val mask = appContext.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK
+            mask != android.content.res.Configuration.UI_MODE_NIGHT_YES
+        }
+    }
 
     fun setNoHistoryMode(enabled: Boolean) {
         prefs.noHistoryMode = enabled
@@ -955,6 +1006,185 @@ class AppEngineHub(context: Context) {
         return rec
     }
 
+    suspend fun runAsrBenchmark(
+        audioPreset: String = "auto"
+    ): AndroidAsrBenchmarkReport {
+        _isAsrBenchmarkRunning.value = true
+        val runNumber = asrBenchRunCounter.incrementAndGet()
+        val entries = mutableListOf<AndroidAsrBenchmarkEntry>()
+        try {
+            val resolvedPreset = when (audioPreset) {
+                "en", "ja", "zh" -> audioPreset
+                else -> when {
+                    prefs.sourceLanguage == CohereLanguage.JA -> "ja"
+                    prefs.targetLanguage == TargetLanguage.EN -> "zh"
+                    else -> "en"
+                }
+            }
+            val assetName = when (resolvedPreset) {
+                "ja" -> "benchmark/bench_ja.wav"
+                "zh" -> "benchmark/bench_zh.wav"
+                else -> "benchmark/bench_en.wav"
+            }
+            val audioLabel = when (resolvedPreset) {
+                "ja" -> "內建日文語音 (7.2s)"
+                "zh" -> "內建中文語音 (5.6s)"
+                else -> "內建英文語音 (7.2s)"
+            }
+            val sampleSrc = when (resolvedPreset) {
+                "ja" -> CohereLanguage.JA
+                "zh" -> CohereLanguage.ZH
+                else -> CohereLanguage.EN
+            }
+            val decodeStartNs = System.nanoTime()
+            val wav = withContext(Dispatchers.IO) {
+                appContext.assets.open(assetName).use {
+                    com.cohere.transcribe.core.WavBenchmarkReader.readPcm16MonoFloat(it)
+                }
+            }
+            val vad = openSileroVadOrNull()
+            try {
+                if (vad != null) {
+                    val frame = FloatArray(SileroVadEngine.FRAME_SAMPLES)
+                    var pos = 0
+                    while (pos + frame.size <= wav.samples.size) {
+                        System.arraycopy(wav.samples, pos, frame, 0, frame.size)
+                        runCatching { vad.predictSpeechProbability(frame) }
+                        pos += frame.size
+                    }
+                }
+            } finally {
+                runCatching { vad?.close() }
+            }
+            val decodeAndVadMs = max(1L, (System.nanoTime() - decodeStartNs) / 1_000_000L)
+
+            var svMs = 0L
+            var svTranscript = ""
+            val hadSvLoaded = senseVoiceEngine != null
+            if (hadSvLoaded || com.cohere.transcribe.translator.model.SenseVoiceModelPack.SENSEVOICE_SMALL_INT8.isDownloaded(appContext)) {
+                try {
+                    if (!hadSvLoaded) loadSenseVoice((prefs.numThreads / 2).coerceIn(2, 4)).getOrThrow()
+                    val sv = senseVoiceEngine ?: error("SenseVoice unavailable")
+                    val svRes = withContext(Dispatchers.Default) { sv.transcribe(wav.samples, sampleSrc) }
+                    svMs = svRes.inferenceTimeMs
+                    svTranscript = svRes.text.trim()
+                    entries += AndroidAsrBenchmarkEntry(
+                        engineId = "sensevoice_small_int8",
+                        engineName = "SenseVoice-Small INT8",
+                        status = AndroidBenchmarkStatus.MEASURED,
+                        asrMs = svRes.inferenceTimeMs,
+                        ttftMs = svRes.inferenceTimeMs,
+                        rtf = svRes.rtf,
+                        transcript = svTranscript,
+                        note = "${svRes.detectedLanguageCode} • ${svRes.eventTag}"
+                    )
+                } catch (t: Throwable) {
+                    entries += AndroidAsrBenchmarkEntry(
+                        engineId = "sensevoice_small_int8",
+                        engineName = "SenseVoice-Small INT8",
+                        status = AndroidBenchmarkStatus.FAILED,
+                        note = t.message?.take(60).orEmpty()
+                    )
+                } finally {
+                    if (!hadSvLoaded) unloadSenseVoice()
+                }
+            } else {
+                entries += AndroidAsrBenchmarkEntry(
+                    engineId = "sensevoice_small_int8",
+                    engineName = "SenseVoice-Small INT8",
+                    status = AndroidBenchmarkStatus.NOT_INSTALLED,
+                    note = "未下載 (228 MB)"
+                )
+            }
+
+            var cohereMs = 0L
+            var cohereTranscript = ""
+            val curCohere = engine
+            if (curCohere != null) {
+                try {
+                    val cRes = withContext(Dispatchers.Default) {
+                        curCohere.transcribe(
+                            audioSamples = wav.samples,
+                            language = sampleSrc,
+                            mode = prefs.transcriptMode,
+                            enableRepetitionGuard = true
+                        )
+                    }
+                    cohereMs = cRes.inferenceTimeMs
+                    cohereTranscript = cRes.text.trim()
+                    entries += AndroidAsrBenchmarkEntry(
+                        engineId = prefs.selectedModelVariant.id,
+                        engineName = "Cohere Transcribe 2.0",
+                        status = AndroidBenchmarkStatus.MEASURED,
+                        asrMs = cRes.inferenceTimeMs,
+                        ttftMs = cRes.firstTokenLatencyMs,
+                        rtf = cRes.rtf,
+                        transcript = cohereTranscript,
+                        note = cRes.modelInfo.providerLabel
+                    )
+                } catch (t: Throwable) {
+                    entries += AndroidAsrBenchmarkEntry(
+                        engineId = prefs.selectedModelVariant.id,
+                        engineName = "Cohere Transcribe 2.0",
+                        status = AndroidBenchmarkStatus.FAILED,
+                        note = t.message?.take(60).orEmpty()
+                    )
+                }
+            } else {
+                entries += AndroidAsrBenchmarkEntry(
+                    engineId = prefs.selectedModelVariant.id,
+                    engineName = "Cohere Transcribe 2.0",
+                    status = AndroidBenchmarkStatus.NOT_INSTALLED,
+                    note = "請先載入 Cohere 模型"
+                )
+            }
+
+            if (svMs > 0L && cohereMs > 0L) {
+                entries += AndroidAsrBenchmarkEntry(
+                    engineId = "dual_model",
+                    engineName = "雙模型 (SV 首句 + Cohere 精修)",
+                    status = AndroidBenchmarkStatus.MEASURED,
+                    asrMs = svMs,
+                    ttftMs = svMs,
+                    rtf = if (wav.durationSec > 0.0) (svMs / 1000.0) / wav.durationSec else 0.0,
+                    transcript = cohereTranscript.ifBlank { svTranscript },
+                    note = "首句 ${svMs}ms / 精修 ${cohereMs}ms"
+                )
+            }
+
+            val recMode = when {
+                svMs > 0L && cohereMs > 0L -> AsrExecutionMode.DUAL_PREVIEW_COHERE_FINAL
+                svMs > 0L -> AsrExecutionMode.FAST_STREAMING
+                else -> AsrExecutionMode.COHERE_ONLY
+            }
+            val reason = when {
+                svMs > 0L && cohereMs > 0L -> "實測 #$runNumber 推薦：穩準雙模型（SV 首句 ${svMs}ms / Cohere 精修 ${cohereMs}ms）"
+                svMs > 0L -> "實測 #$runNumber 推薦：極速 SenseVoice（${svMs}ms • RTF ${"%.3f".format(if (wav.durationSec > 0) (svMs / 1000.0) / wav.durationSec else 0.0)}）"
+                cohereMs > 0L -> "實測 #$runNumber 推薦：Cohere 精準（${cohereMs}ms • RTF ${"%.3f".format(if (wav.durationSec > 0) (cohereMs / 1000.0) / wav.durationSec else 0.0)}）"
+                else -> "請先下載或載入 SenseVoice / Cohere 模型後再執行實測。"
+            }
+            val report = AndroidAsrBenchmarkReport(
+                audioLabel = audioLabel,
+                audioDurationSec = wav.durationSec,
+                decodeAndVadMs = decodeAndVadMs,
+                entries = entries,
+                recommendedMode = recMode,
+                recommendationReason = reason,
+                runNumber = runNumber
+            )
+            _asrBenchmarkReport.value = report
+            return report
+        } finally {
+            _isAsrBenchmarkRunning.value = false
+        }
+    }
+
+    fun applyAsrBenchmarkRecommendation(): AsrExecutionMode? {
+        val rec = _asrBenchmarkReport.value?.recommendedMode ?: return null
+        prefs.asrExecutionMode = rec
+        return rec
+    }
+
     /**
      * One-click smart auto-configuration for Android: selects optimal CPU thread count,
      * fast Cohere Nano INT8 ASR, offline MarianMT / Bergamot translator, adaptive Auto-VAD,
@@ -1004,7 +1234,7 @@ class AppEngineHub(context: Context) {
             minSpeechMs = 260,
             softSplitMs = softSplit,
             hardSplitMs = hardSplit,
-            preRollMs = 128,
+            preRollMs = 160,
             interimIntervalMs = 950,
             minInterimMs = 650,
             enableInterim = prefs.liveInterimEnabled,
@@ -1621,6 +1851,150 @@ class AppEngineHub(context: Context) {
             detectedConfidence = detectedConf,
             isDownloadingModel = isDownloading,
             statusNotice = statusNotice
+        )
+    }
+
+    suspend fun transcribeMediaSamplesTimed(
+        samples: FloatArray,
+        sourceLanguage: CohereLanguage = prefs.sourceLanguage,
+        translationSourceLanguage: CohereLanguage = sourceLanguage,
+        targetLanguage: TargetLanguage = prefs.targetLanguage,
+        transcriptMode: TranscriptMode = prefs.transcriptMode,
+        autoTranslate: Boolean = prefs.autoTranslate,
+        convertTraditional: Boolean = prefs.convertChineseToTraditional,
+        onSegmentReady: ((TimedTranscriptSegment, List<TimedTranscriptSegment>) -> Unit)? = null,
+        onChunkProgress: ((Int, Int) -> Unit)? = null,
+        isCancelled: (() -> Boolean)? = null
+    ): TimedMediaResult? {
+        val hasCohere = engine != null
+        val hasSv = senseVoiceEngine != null
+        if (!hasCohere && !hasSv) return null
+        val useSvPrimary = hasSv && (
+            !hasCohere ||
+                prefs.asrExecutionMode == AsrExecutionMode.FAST_STREAMING ||
+                (
+                    prefs.asrExecutionMode == AsrExecutionMode.DUAL_PREVIEW_COHERE_FINAL &&
+                        sourceLanguage == CohereLanguage.ZH
+                    )
+            )
+        val vad = openSileroVadOrNull()
+        val slices = try {
+            SubtitleExporter.sliceAudioByVad(
+                samples = samples,
+                sampleRate = 16_000,
+                speechProbProvider = if (vad != null) { frame -> vad.predictSpeechProbability(frame) } else null
+            )
+        } finally {
+            runCatching { vad?.close() }
+        }
+        if (slices.isEmpty()) {
+            return TimedMediaResult(
+                segments = emptyList(),
+                fullTranscript = "",
+                fullTranslation = "",
+                audioDurationSec = samples.size / 16_000.0,
+                asrLatencyMs = 0L,
+                translateLatencyMs = 0L,
+                rtf = 0.0,
+                detectedSourceCode = sourceLanguage.code,
+                backendLabel = ""
+            )
+        }
+
+        val results = mutableListOf<TimedTranscriptSegment>()
+        var totalAsrMs = 0L
+        var totalTxMs = 0L
+        var lastDetected = translationSourceLanguage.code
+        var lastBackend = ""
+        val audioDurSec = samples.size / 16_000.0
+
+        for ((idx, slice) in slices.withIndex()) {
+            if (isCancelled?.invoke() == true) break
+            onChunkProgress?.invoke(idx + 1, slices.size)
+            val sliceStartNs = System.nanoTime()
+            val rawText: String
+            val asrMs: Long
+            if (useSvPrimary && senseVoiceEngine != null) {
+                val svLang = if (com.cohere.transcribe.core.SenseVoiceEngine.isSupportedLanguage(sourceLanguage)) {
+                    sourceLanguage
+                } else {
+                    CohereLanguage.AUTO
+                }
+                val svRes = withContext(Dispatchers.Default) {
+                    senseVoiceEngine?.transcribe(slice.samples, svLang)
+                }
+                if (svRes == null) continue
+                rawText = if (prefs.enableTranscriptSanitizer) TranscriptSanitizer.clean(svRes.text) else svRes.text.trim()
+                asrMs = svRes.inferenceTimeMs
+                if (svRes.detectedLanguageCode.isNotBlank()) lastDetected = svRes.detectedLanguageCode
+                if (lastBackend.isBlank()) lastBackend = "SenseVoice-Small"
+            } else {
+                val asrOnly = transcribeOnly(
+                    samples = slice.samples,
+                    sourceLanguage = sourceLanguage,
+                    transcriptMode = transcriptMode,
+                    convertTraditional = convertTraditional,
+                    forceRepetitionGuard = true,
+                    isCancelled = isCancelled
+                ) ?: break
+                rawText = asrOnly.cleanRawText
+                asrMs = asrOnly.asrResult.inferenceTimeMs
+            }
+            totalAsrMs += asrMs
+            if (rawText.isBlank()) continue
+            val aligned = applyGlossaryToTranscript(rawText)
+            val origDisplay = if (
+                convertTraditional &&
+                ScriptLanguageResolver.isPureChineseCandidate(aligned, sourceLanguage)
+            ) {
+                openCcHelper.toTraditionalChinese(aligned)
+            } else {
+                aligned
+            }
+
+            var translated = ""
+            if (autoTranslate && isCancelled?.invoke() != true) {
+                val txStartNs = System.nanoTime()
+                val txOut = runCatching {
+                    translateText(
+                        text = aligned,
+                        sourceLanguage = translationSourceLanguage,
+                        targetLanguage = targetLanguage,
+                        allowModelDownload = true,
+                        isInterim = false
+                    )
+                }.getOrNull()
+                totalTxMs += max(1L, (System.nanoTime() - txStartNs) / 1_000_000L)
+                if (txOut != null) {
+                    translated = txOut.translatedText
+                    if (txOut.detectedSourceLanguageCode.isNotBlank()) lastDetected = txOut.detectedSourceLanguageCode
+                    if (txOut.usedBackendLabel.isNotBlank()) lastBackend = txOut.usedBackendLabel
+                }
+            }
+            val seg = TimedTranscriptSegment(
+                index = results.size + 1,
+                startMs = slice.startMs,
+                endMs = slice.endMs,
+                originalText = origDisplay,
+                translatedText = translated
+            )
+            results += seg
+            onSegmentReady?.invoke(seg, results.toList())
+        }
+
+        val fullOrig = results.joinToString("\n") { it.originalText }
+        val fullTrans = results.mapNotNull { it.translatedText.takeIf(String::isNotBlank) }.joinToString("\n")
+        val rtf = if (audioDurSec > 0.0) (totalAsrMs / 1000.0) / audioDurSec else 0.0
+        return TimedMediaResult(
+            segments = results,
+            fullTranscript = fullOrig,
+            fullTranslation = fullTrans,
+            audioDurationSec = audioDurSec,
+            asrLatencyMs = totalAsrMs,
+            translateLatencyMs = totalTxMs,
+            rtf = rtf,
+            detectedSourceCode = lastDetected,
+            backendLabel = lastBackend
         )
     }
 

@@ -83,11 +83,11 @@ class DesktopV3FeaturesTest {
                 historyRepo = DesktopHistoryRepository(File(dir, "hist.json"))
             )
             try {
-                // Tuned v3.2.0 VAD defaults
+                // Tuned v3.6.0 VAD defaults
                 val vad = hub.currentVadConfig()
                 assertEquals(950, vad.interimIntervalMs)
                 assertEquals(650, vad.minInterimMs)
-                assertEquals(128, vad.preRollMs)
+                assertEquals(160, vad.preRollMs)
 
                 val micMeasurement = LatencyMeasurement(
                     inputMode = InputMode.MICROPHONE,
@@ -317,8 +317,8 @@ class DesktopV3FeaturesTest {
         assertTrue("Expected showOriginal to increase height", h2 < h2Orig)
         assertTrue("Expected warning banner to increase height", h2Orig < h2OrigWarn)
         assertTrue("Expected larger font size to increase height", h2Orig < h2LargerFont)
-        // Ensure bogus 3-line single-slot inflation is gone (h0 <= 96dp at 20sp)
-        assertTrue("Expected compact 1-line ceiling without 3f inflation, got $h0", h0 <= 96f)
+        // Ensure bogus 3-line single-slot inflation is gone (48dp unclipped pill header + 56dp 2-line slot = 104dp <= 108dp)
+        assertTrue("Expected compact 1-line ceiling without 3f inflation, got $h0", h0 <= 108f)
 
         // Strict determinism (zero drift across calls)
         assertEquals(

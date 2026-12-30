@@ -948,4 +948,143 @@ final class CohereIOSTests: XCTestCase {
             XCTAssertNotNil(pb, "Expected non-nil compact PiP buffer for \(preset.rawValue)")
         }
     }
+
+    func testV36SubtitleExporterAndAutoVadV36() {
+        // 1. All 7 formats x 3 track modes
+        let segs: [TimedTranscriptSegment] = [
+            TimedTranscriptSegment(index: 1, startMs: 0, endMs: 2_300, originalText: "Hello world", translatedText: "你好世界"),
+            TimedTranscriptSegment(index: 2, startMs: 2_600, endMs: 5_100, originalText: "Testing {ass}\nline", translatedText: "測試字幕")
+        ]
+        for format in SubtitleExportFormat.allCases {
+            for track in SubtitleTrackMode.allCases {
+                let out = SubtitleExporter.export(segments: segs, format: format, trackMode: track, title: "Demo")
+                XCTAssertFalse(out.isEmpty, "Empty output for \(format.rawValue)/\(track.rawValue)")
+                if track == .translatedOnly {
+                    XCTAssertTrue(out.contains("你好世界"), "Missing translation for \(format.rawValue)")
+                    XCTAssertFalse(out.contains("Hello world"), "Unexpected original text in translatedOnly for \(format.rawValue)")
+                } else if track == .originalOnly {
+                    XCTAssertTrue(out.contains("Hello world"), "Missing original for \(format.rawValue)")
+                    XCTAssertFalse(out.contains("你好世界"), "Unexpected translation in originalOnly for \(format.rawValue)")
+                } else {
+                    XCTAssertTrue(out.contains("Hello world"), "Missing original in bilingual for \(format.rawValue)")
+                    XCTAssertTrue(out.contains("你好世界"), "Missing translation in bilingual for \(format.rawValue)")
+                }
+            }
+        }
+        let vtt = SubtitleExporter.export(segments: segs, format: .vtt, trackMode: .bilingual)
+        XCTAssertTrue(vtt.hasPrefix("WEBVTT"))
+        let ass = SubtitleExporter.export(segments: segs, format: .ass, trackMode: .bilingual, title: "Demo")
+        XCTAssertTrue(ass.contains("[Script Info]"))
+        XCTAssertTrue(ass.contains("Dialogue:"))
+        XCTAssertTrue(ass.contains("(ass)\\Nline"))
+        let lrc = SubtitleExporter.export(segments: segs, format: .lrc, trackMode: .bilingual)
+        XCTAssertTrue(lrc.contains("[00:00.00]"))
+        let jsonOut = SubtitleExporter.export(segments: segs, format: .json, trackMode: .bilingual)
+        XCTAssertTrue(jsonOut.contains("\"segments\""))
+        let txtTs = SubtitleExporter.export(segments: segs, format: .txtTimestamps, trackMode: .bilingual)
+        XCTAssertTrue(txtTs.contains("[00:00.0 - 00:02.3]"))
+
+        // 2. VAD-guided slicing produces non-overlapping monotonic slices
+        var multiBurst = [Float](repeating: 0, count: 16_000 * 6)
+        for i in (16_000 / 2)..<(16_000 * 2) {
+            multiBurst[i] = 0.25 * sin(2.0 * Float.pi * 220.0 * Float(i) / 16_000.0)
+        }
+        for i in (16_000 * 3)..<(16_000 * 5) {
+            multiBurst[i] = 0.25 * sin(2.0 * Float.pi * 260.0 * Float(i) / 16_000.0)
+        }
+        var frameIdx = 0
+        let slices = SubtitleExporter.sliceAudioByVad(
+            samples: multiBurst,
+            sampleRate: 16_000,
+            speechProbProvider: { _ in
+                let t = Float(frameIdx) * 0.032
+                frameIdx += 1
+                if (t >= 0.5 && t < 2.0) || (t >= 3.0 && t < 5.0) {
+                    return 0.90
+                }
+                return 0.05
+            },
+            maxSegmentMs: 4_000,
+            minSegmentMs: 500,
+            pauseHangoverMs: 320
+        )
+        XCTAssertGreaterThanOrEqual(slices.count, 2)
+        for idx in 0..<slices.count {
+            XCTAssertLessThan(slices[idx].startMs, slices[idx].endMs)
+            if idx > 0 {
+                XCTAssertGreaterThanOrEqual(slices[idx].startMs, slices[idx - 1].endMs)
+            }
+        }
+
+        // 3. Theme mode cycle & fallback
+        XCTAssertEqual(IOSThemeMode.fromId("light"), .light)
+        XCTAssertEqual(IOSThemeMode.fromId("unknown_mode"), .dark)
+        XCTAssertEqual(IOSThemeMode.dark.next(), .light)
+        XCTAssertEqual(IOSThemeMode.light.next(), .system)
+        XCTAssertEqual(IOSThemeMode.system.next(), .dark)
+
+        // 4. Auto-VAD v3.6: fast-lane interim cooldown + silence stability + broadcast normalized RMS valley split
+        let silenceChunk = [Float](repeating: 0, count: 512)
+        let silentSeg = LiveSpeechSegmenter(
+            config: VadConfig(enableInterim: true, enableStrictVadFilter: false, autoVadEnabled: true)
+        ) { _ in 0.02 }
+        silentSeg.dynamicInterimCooldownMs = 400
+        var silentEvents: [SegmenterEvent] = []
+        for _ in 0..<40 {
+            silentEvents.append(contentsOf: silentSeg.processSamples(silenceChunk))
+        }
+        XCTAssertTrue(silentEvents.isEmpty, "Pure silence should not emit events")
+
+        var step = 0
+        let loudSeg = LiveSpeechSegmenter(
+            config: VadConfig(
+                startThreshold: 0.44,
+                endThreshold: 0.28,
+                minSpeechStartFrames: 2,
+                hangoverSilenceMs: 280,
+                minSpeechMs: 260,
+                softSplitMs: 2_000,
+                hardSplitMs: 3_600,
+                preRollMs: 160,
+                interimIntervalMs: 800,
+                minInterimMs: 400,
+                enableInterim: true,
+                enableStrictVadFilter: false,
+                autoVadEnabled: true
+            )
+        ) { _ in
+            step += 1
+            if step >= 70 && step <= 73 {
+                return 0.22
+            }
+            return 0.85
+        }
+        loudSeg.dynamicInterimCooldownMs = 400
+        var loudEvents: [SegmenterEvent] = []
+        for f in 1...150 {
+            let amp: Float = (f >= 70 && f <= 73) ? 0.08 : 0.22
+            let env = 0.6 + 0.4 * sin(2.0 * Double.pi * 4.5 * Double(f) * 0.032)
+            let frame: [Float] = (0..<512).map { i in
+                let t = Double(f * 512 + i) / 16_000.0
+                let wave = 0.35 * sin(2.0 * Double.pi * 180.0 * t)
+                    + 0.30 * sin(2.0 * Double.pi * 420.0 * t)
+                    + 0.22 * sin(2.0 * Double.pi * 760.0 * t)
+                    + 0.18 * sin(2.0 * Double.pi * 1250.0 * t)
+                    + 0.14 * sin(2.0 * Double.pi * 1850.0 * t)
+                    + 0.10 * sin(2.0 * Double.pi * 2400.0 * t)
+                return Float(Double(amp) * env * wave)
+            }
+            loudEvents.append(contentsOf: loudSeg.processSamples(frame))
+        }
+        let hasInterim = loudEvents.contains { ev in
+            if case .interimSnapshot = ev { return true }
+            return false
+        }
+        let hasFinal = loudEvents.contains { ev in
+            if case .finalSegment = ev { return true }
+            return false
+        }
+        XCTAssertTrue(hasInterim, "Expected fast-lane interim snapshot with 400ms cooldown")
+        XCTAssertTrue(hasFinal, "Expected Auto-VAD v3.6 final split on broadcast-loudness micro-dip/hard-split")
+    }
 }

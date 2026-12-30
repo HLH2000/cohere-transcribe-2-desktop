@@ -128,16 +128,16 @@ jobs:
               SHA256SUMS.txt \
               --repo "${{ github.repository }}" \
               --latest=false \
-              --title "Cohere Transcribe 2.0 Android ${RELEASE_TAG} (Unified v3.5.0 / 穩準雙模型 3.20% + Glossary 術語干預 + 零空白懸浮字幕)" \
+              --title "Cohere Transcribe 2.0 Android ${RELEASE_TAG} (Unified v3.6.0 / 淺色模式 + Auto-VAD v3.6 + ASR 實測 + 7 格式字幕匯出)" \
               --notes "Ready-to-install signed **Android arm64-v8a** Release APK (16 KB page aligned, \`minSdk 28\`, \`targetSdk 35\`).
 
           - **Direct install**: Download \`${APK_NAME}\` directly on your Android phone/tablet and install (allow *Install unknown apps* if prompted).
           - **In-place upgrade compatible**: Signed with the project release keystore.
-          - **v3.5.0 Highlights**:
-            - **Empirical 4-Model ASR Benchmark & Steady Dual Default (\`3.20%\` Error)**: Tested SenseVoice-Small INT8, Cohere Transcribe 2.0 Nano INT8, Qwen3-ASR-0.6B INT8, and Fun-ASR-Nano-2512 INT8 on 11 hard clips. Adopted **Steady Dual** (\`DUAL_PREVIEW_COHERE_FINAL\`) as default: SenseVoice leads ZH (\`3.56%\`), Cohere commits JA (\`2.00%\`) / EN (\`4.69%\`) once with zero post-commit rewrite flicker.
-            - **Scheme A Stability Fixes**: Monotonic \`LocalAgreement-2\`, real CTC \`avgLogProb\`/\`avgMargin\`, 6s SenseVoice interim window, strong-only clause boundaries, race-safe \`pendingRefines\`, and real Dual-Guard deletion.
-            - **Glossary / Hotwords Biasing**: Multi-format rule editor with 1-click presets (VTuber/Anime, Gaming, Tech), ASR post-processing alignment, LLM terminology hints, post-translation enforcement, OpenCC target-term preservation, and \`glossaryHash\` cache isolation.
-            - **Zero-Dead-Space Floating Overlay**: Immediately collapses unused space when \`showOriginal\`, \`autoTranslate\`, or history lines are toggled off.
+          - **v3.6.0 Highlights**:
+            - **Light / Dark / System Theme**: Full adaptive Material 3 Light & Dark palettes across app UI and floating subtitle overlay, plus top-bar theme toggle.
+            - **Auto-VAD v3.6 & Lower Latency**: Broadcast-loudness normalized RMS valley hard-split, micro-dip soft-split, 400 ms fast-lane interim cadence on SenseVoice, 160 ms pre-roll, and 120 ms meter updates.
+            - **Simplified UI & Step 1 ASR Benchmark**: Collapsed setup strip, removed duplicate step navigation buttons, condensed duplicate ASR rows in E2E benchmark, and added dedicated Step 1 ASR Benchmark.
+            - **Timed Media Slicing & 7-Format Subtitle Export**: VAD-guided media segmentation and export to \`SRT / VTT / ASS / TXT / TXT+timestamps / LRC / JSON\` × \`Bilingual / Translated / Original\` (SAF save & Share).
           - **Integrity check**: Verify against attached \`SHA256SUMS.txt\`."
           fi
 

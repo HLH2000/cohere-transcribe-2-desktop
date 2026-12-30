@@ -17,6 +17,7 @@ struct LiveTranscribeView: View {
     @State private var showFileImporter = false
     @State private var copiedLiveBanner = false
     @State private var copiedMediaBanner = false
+    @State private var showLatencyDetails = false
 
     private var lang: IOSResolvedLanguage { prefs.resolvedUiLanguage }
     private var strings: IOSAppStrings { prefs.strings }
@@ -25,7 +26,9 @@ struct LiveTranscribeView: View {
     }
 
     private let accent = Color(red: 56/255, green: 189/255, blue: 248/255)
-    private let cardBg = Color(red: 15/255, green: 23/255, blue: 42/255)
+    private var cardBg: Color { Color(uiColor: .secondarySystemGroupedBackground) }
+    private var innerSurfaceBg: Color { Color(uiColor: .tertiarySystemGroupedBackground) }
+    private var anyAsrLoaded: Bool { hub.loadedEngine != nil || hub.senseVoiceEngine != nil }
 
     var body: some View {
         ScrollView {
@@ -34,7 +37,7 @@ struct LiveTranscribeView: View {
                     warningBanner(banner)
                 }
 
-                if !prefs.onboardingDismissed || (hub.loadedEngine == nil && hub.senseVoiceEngine == nil) || needsMarianPack {
+                if !prefs.onboardingDismissed && !anyAsrLoaded {
                     quickStartCard
                 }
 
@@ -60,11 +63,11 @@ struct LiveTranscribeView: View {
                     .frame(maxWidth: .infinity)
                     .frame(height: 42)
                     .cornerRadius(8)
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.white.opacity(0.08)))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.10)))
             }
             .padding()
         }
-        .background(Color(red: 2/255, green: 6/255, blue: 23/255))
+        .background(Color(uiColor: .systemGroupedBackground))
         .fileImporter(
             isPresented: $showFileImporter,
             allowedContentTypes: [.audio, .movie, .mpeg4Movie, .quickTimeMovie, .wav, .mp3],
@@ -106,68 +109,54 @@ struct LiveTranscribeView: View {
     }
 
     private var quickStartCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Label("新手指引（3 步驟快速上手）", systemImage: "sparkles")
-                    .font(.caption.weight(.bold))
-                    .foregroundColor(.orange)
-                Spacer()
-                if hub.loadedEngine != nil {
-                    Button("不再顯示") {
-                        prefs.onboardingDismissed = true
-                    }
+        HStack(spacing: 8) {
+            Image(systemName: "sparkles").foregroundColor(.orange)
+            Text("請先至設定載入語音模型（Cohere / SenseVoice）與 MarianMT 語言包")
+                .font(.caption2)
+                .foregroundColor(.primary)
+            Spacer(minLength: 4)
+            Button(strings.quickStartGoSettings) {
+                onGoToModels()
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.mini)
+            Button {
+                prefs.onboardingDismissed = true
+            } label: {
+                Image(systemName: "xmark")
                     .font(.caption2)
                     .foregroundColor(.secondary)
-                }
-                Button(strings.quickStartGoSettings) {
-                    onGoToModels()
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.mini)
             }
-            Text("① 前往「模型與設定」下載 Cohere 語音模型，並點擊 MarianMT「一鍵全裝」覆蓋 6 組離線語言包。")
-                .font(.caption2)
-                .foregroundColor(.white.opacity(0.9))
-            Text("② 選擇來源與語言，若不想寫入紀錄頁面可開啟「無紀錄翻譯」。")
-                .font(.caption2)
-                .foregroundColor(.white.opacity(0.9))
-            Text("③ 開始後即可看到即時雙語字幕與扁長 PiP 浮動條，可隨時在設定執行效能實測推薦。")
-                .font(.caption2)
-                .foregroundColor(.white.opacity(0.9))
+            .buttonStyle(.plain)
         }
-        .padding(12)
+        .padding(10)
         .background(Color.orange.opacity(0.12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.orange.opacity(0.35)))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.orange.opacity(0.32)))
         .cornerRadius(12)
     }
 
     private var modelStatusCard: some View {
         HStack(spacing: 10) {
             Circle()
-                .fill(hub.loadedEngine != nil ? Color.green : (hub.isModelLoading ? Color.yellow : Color.red.opacity(0.8)))
+                .fill(anyAsrLoaded ? Color.green : (hub.isModelLoading ? Color.yellow : Color.red.opacity(0.8)))
                 .frame(width: 10, height: 10)
             VStack(alignment: .leading, spacing: 2) {
-                Text(hub.loadedEngine != nil ? (hub.loadedModelVariant?.displayName(in: lang) ?? strings.modelReady) : strings.speechModelMissing)
+                Text(
+                    hub.loadedEngine != nil
+                        ? (hub.loadedModelVariant?.displayName(in: lang) ?? strings.modelReady)
+                        : (hub.senseVoiceEngine != nil ? "SenseVoice-Small INT8" : strings.speechModelMissing)
+                )
                     .font(.subheadline.weight(.semibold))
-                    .foregroundColor(.white)
+                    .foregroundColor(.primary)
                 Text(hub.modelStatusMessage)
                     .font(.caption2)
                     .foregroundColor(.secondary)
                     .lineLimit(2)
             }
             Spacer()
-            if prefs.onboardingDismissed && hub.loadedEngine != nil {
-                Button {
-                    prefs.onboardingDismissed = false
-                } label: {
-                    Image(systemName: "questionmark.circle")
-                        .foregroundColor(accent)
-                }
-                .buttonStyle(.plain)
-            }
             if hub.isModelLoading {
                 ProgressView()
-            } else if hub.loadedEngine == nil && hub.senseVoiceEngine == nil {
+            } else if !anyAsrLoaded {
                 Button(prefs.selectedModelVariant.isDownloaded(customPath: prefs.customModelPath) ? strings.load : strings.download) {
                     if prefs.selectedModelVariant.isDownloaded(customPath: prefs.customModelPath) {
                         hub.loadSelectedModel()
@@ -209,7 +198,7 @@ struct LiveTranscribeView: View {
                     .font(.subheadline.weight(.medium))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 8)
-                    .background(Color.white.opacity(0.07))
+                    .background(innerSurfaceBg)
                     .cornerRadius(10)
                 }
 
@@ -220,7 +209,7 @@ struct LiveTranscribeView: View {
                         .foregroundColor(accent)
                         .font(.caption.bold())
                         .padding(8)
-                        .background(Color.white.opacity(0.06))
+                        .background(innerSurfaceBg)
                         .clipShape(Circle())
                 }
                 .accessibilityLabel(strings.swapLanguages)
@@ -238,7 +227,7 @@ struct LiveTranscribeView: View {
                     .font(.subheadline.weight(.medium))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 8)
-                    .background(Color.white.opacity(0.07))
+                    .background(innerSurfaceBg)
                     .cornerRadius(10)
                 }
             }
@@ -313,7 +302,7 @@ struct LiveTranscribeView: View {
             HStack {
                 Label(strings.crossAppTitle, systemImage: "rectangle.inset.filled.and.person.filled")
                     .font(.subheadline.weight(.semibold))
-                    .foregroundColor(.white)
+                    .foregroundColor(.primary)
                 Spacer()
                 Circle()
                     .fill(hub.liveState.isBroadcastConnected ? Color.green : Color.gray)
@@ -363,13 +352,13 @@ struct LiveTranscribeView: View {
                 HStack(spacing: 12) {
                     BroadcastPickerRepresentable(preferredExtension: extBundleId)
                         .frame(width: 48, height: 48)
-                        .background(Color.white.opacity(0.08))
+                        .background(innerSurfaceBg)
                         .cornerRadius(12)
 
                     VStack(alignment: .leading, spacing: 3) {
                         Text(strings.step3Title)
                             .font(.caption.weight(.semibold))
-                            .foregroundColor(.white)
+                            .foregroundColor(.primary)
                         Text(strings.step3Body)
                             .font(.caption2)
                             .foregroundColor(.secondary)
@@ -423,6 +412,27 @@ struct LiveTranscribeView: View {
         .cornerRadius(14)
     }
 
+    private var mediaExportURL: URL? {
+        guard !hub.mediaSegments.isEmpty || !hub.mediaResultOriginal.isEmpty || !hub.mediaResultTranslated.isEmpty else {
+            return nil
+        }
+        let stem = hub.mediaSourceFileStem.isEmpty ? "cohere-subtitles" : hub.mediaSourceFileStem
+        let segs: [TimedTranscriptSegment] = !hub.mediaSegments.isEmpty
+            ? hub.mediaSegments
+            : [
+                TimedTranscriptSegment(
+                    index: 1,
+                    startMs: 0,
+                    endMs: 5_000,
+                    originalText: hub.mediaResultOriginal,
+                    translatedText: hub.mediaResultTranslated
+                )
+            ]
+        let content = SubtitleExporter.export(segs, format: hub.mediaExportFormat, trackMode: hub.mediaExportTrack, title: stem)
+        guard !content.isEmpty else { return nil }
+        return IOSHistoryRepository.writeTempExportFile(content: content, filename: "\(stem).\(hub.mediaExportFormat.fileExtension)")
+    }
+
     private var mediaImportCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
@@ -457,6 +467,86 @@ struct LiveTranscribeView: View {
                 Text(hub.mediaStatusText).font(.caption).foregroundColor(.secondary)
             }
 
+            if !hub.mediaSegments.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("匯出時間軸字幕（\(hub.mediaSegments.count) 段）")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.primary)
+                    HStack(spacing: 8) {
+                        Menu {
+                            ForEach(SubtitleExportFormat.allCases) { fmt in
+                                Button {
+                                    hub.mediaExportFormat = fmt
+                                } label: {
+                                    if fmt == hub.mediaExportFormat {
+                                        Label(fmt.displayNameZh, systemImage: "checkmark")
+                                    } else {
+                                        Text(fmt.displayNameZh)
+                                    }
+                                }
+                            }
+                        } label: {
+                            Text(".\(hub.mediaExportFormat.fileExtension.uppercased()) ▾")
+                                .font(.caption.bold())
+                        }
+                        .buttonStyle(.bordered)
+
+                        Menu {
+                            ForEach(SubtitleTrackMode.allCases) { tr in
+                                Button {
+                                    hub.mediaExportTrack = tr
+                                } label: {
+                                    if tr == hub.mediaExportTrack {
+                                        Label(tr.displayNameZh, systemImage: "checkmark")
+                                    } else {
+                                        Text(tr.displayNameZh)
+                                    }
+                                }
+                            }
+                        } label: {
+                            Text("\(hub.mediaExportTrack.displayNameZh) ▾")
+                                .font(.caption.bold())
+                        }
+                        .buttonStyle(.bordered)
+
+                        Spacer()
+
+                        if let url = mediaExportURL {
+                            ShareLink(item: url) {
+                                Label("匯出", systemImage: "square.and.arrow.up")
+                                    .font(.caption.bold())
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
+                    }
+
+                    Divider()
+                    ForEach(hub.mediaSegments.prefix(15)) { seg in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("[\(SubtitleExporter.formatVttTime(seg.startMs)) → \(SubtitleExporter.formatVttTime(seg.endMs))]")
+                                .font(.caption2)
+                                .foregroundColor(accent)
+                            if !seg.translatedText.isEmpty {
+                                Text(seg.translatedText)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundColor(.primary)
+                            }
+                            Text(seg.originalText)
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    if hub.mediaSegments.count > 15 {
+                        Text("… +\(hub.mediaSegments.count - 15)")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
+                }
+                .padding(12)
+                .background(innerSurfaceBg)
+                .cornerRadius(10)
+            }
+
             if !hub.mediaResultOriginal.isEmpty || !hub.mediaResultTranslated.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
@@ -481,9 +571,9 @@ struct LiveTranscribeView: View {
                     }
                     Text(hub.mediaResultOriginal)
                         .font(.subheadline)
-                        .foregroundColor(.white.opacity(0.88))
+                        .foregroundColor(.primary)
                     if !hub.mediaResultTranslated.isEmpty {
-                        Divider().background(Color.white.opacity(0.12))
+                        Divider()
                         Text(hub.mediaResultTranslated)
                             .font(.body.weight(.semibold))
                             .foregroundColor(accent)
@@ -491,7 +581,7 @@ struct LiveTranscribeView: View {
                 }
                 .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.black.opacity(0.35))
+                .background(innerSurfaceBg)
                 .cornerRadius(10)
             }
         }
@@ -535,7 +625,7 @@ struct LiveTranscribeView: View {
             if hub.liveState.isRunning && !hub.liveState.autoVadStatus.isEmpty {
                 Text(hub.liveState.autoVadStatus)
                     .font(.caption2)
-                    .foregroundColor(Color(red: 186/255, green: 230/255, blue: 253/255))
+                    .foregroundColor(.primary)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
                     .background(accent.opacity(0.18))
@@ -558,7 +648,7 @@ struct LiveTranscribeView: View {
                     let prevText = prev.translatedText.isEmpty ? prev.originalText : prev.translatedText
                     Text(prevText)
                         .font(.caption2)
-                        .foregroundColor(Color(red: 203/255, green: 213/255, blue: 225/255).opacity(0.68))
+                        .foregroundColor(.secondary)
                         .lineLimit(1)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
@@ -567,7 +657,7 @@ struct LiveTranscribeView: View {
                 let showTrans = !hub.liveState.interimTranslated.isEmpty ? hub.liveState.interimTranslated : hub.liveState.latestTranslated
                 Text(showOrig.isEmpty ? strings.waitingForSpeech : showOrig)
                     .font(.caption)
-                    .foregroundColor(showOrig.isEmpty ? .secondary : .white.opacity(0.85))
+                    .foregroundColor(showOrig.isEmpty ? .secondary : .primary.opacity(0.85))
                     .lineLimit(2)
                 if !showTrans.isEmpty {
                     Text(showTrans)
@@ -581,11 +671,11 @@ struct LiveTranscribeView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
-            .background(Color.black.opacity(0.4))
+            .background(innerSurfaceBg)
             .cornerRadius(10)
 
             if !hub.liveState.recentLines.isEmpty {
-                Divider().background(Color.white.opacity(0.1))
+                Divider()
                 HStack {
                     Spacer()
                     Button(copiedLiveBanner ? "✓ \(strings.copiedShort)" : strings.copyBilingual) {
@@ -611,11 +701,11 @@ struct LiveTranscribeView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(line.originalText)
                             .font(.caption)
-                            .foregroundColor(.white.opacity(0.75))
+                            .foregroundColor(.secondary)
                         if !line.translatedText.isEmpty {
                             Text(line.translatedText)
                                 .font(.subheadline.weight(.medium))
-                                .foregroundColor(.white)
+                                .foregroundColor(.primary)
                         }
                         Text("\(LatencyFormatter.formatMs(line.latencyMs)) • RTF \(LatencyFormatter.formatRtf(line.rtf)) • \(line.reason)")
                             .font(.caption2)
@@ -632,38 +722,48 @@ struct LiveTranscribeView: View {
 
     private var latencyCard: some View {
         let stats = hub.statsByMode[latencyTab] ?? ModeLatencyStats(mode: latencyTab)
-        return VStack(alignment: .leading, spacing: 10) {
+        return DisclosureGroup(isExpanded: $showLatencyDetails) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Picker(strings.statsModeLabel, selection: $latencyTab) {
+                        ForEach(InputMode.allCases) { mode in
+                            Text(mode.shortLabel(in: lang)).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    Button(strings.reset) { hub.resetStats(for: latencyTab) }
+                        .font(.caption2)
+                        .foregroundColor(accent)
+                }
+
+                if let latest = stats.latest {
+                    HStack(spacing: 8) {
+                        metricPill(strings.metricTotal, LatencyFormatter.formatMs(latest.totalLatencyMs), avg: LatencyFormatter.formatMs(stats.avgTotalLatencyMs))
+                        metricPill("TTFT", LatencyFormatter.formatMs(latest.firstTokenLatencyMs), avg: LatencyFormatter.formatMs(stats.avgFirstTokenLatencyMs))
+                        metricPill("ASR", LatencyFormatter.formatMs(latest.asrLatencyMs), avg: LatencyFormatter.formatMs(stats.avgAsrLatencyMs))
+                        metricPill(strings.metricTranslate, LatencyFormatter.formatMs(latest.translateLatencyMs), avg: LatencyFormatter.formatMs(stats.avgTranslateLatencyMs))
+                    }
+                    Text(strings.latencySummary(count: stats.sampleCount, latestRtf: LatencyFormatter.formatRtf(latest.rtf), avgRtf: LatencyFormatter.formatRtf(stats.avgRtf)))
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                } else {
+                    Text(strings.noLatencySamples(latencyTab.displayName(in: lang)))
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
+            .padding(.top, 8)
+        } label: {
             HStack {
                 Label(strings.latencyTitle, systemImage: "speedometer")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundColor(.white)
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.primary)
                 Spacer()
-                Button(strings.reset) { hub.resetStats(for: latencyTab) }
-                    .font(.caption2)
-                    .foregroundColor(accent)
-            }
-
-            Picker(strings.statsModeLabel, selection: $latencyTab) {
-                ForEach(InputMode.allCases) { mode in
-                    Text(mode.shortLabel(in: lang)).tag(mode)
+                if let latest = stats.latest {
+                    Text("\(LatencyFormatter.formatMs(latest.totalLatencyMs)) • RTF \(LatencyFormatter.formatRtf(latest.rtf))")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
                 }
-            }
-            .pickerStyle(.segmented)
-
-            if let latest = stats.latest {
-                HStack(spacing: 8) {
-                    metricPill(strings.metricTotal, LatencyFormatter.formatMs(latest.totalLatencyMs), avg: LatencyFormatter.formatMs(stats.avgTotalLatencyMs))
-                    metricPill("TTFT", LatencyFormatter.formatMs(latest.firstTokenLatencyMs), avg: LatencyFormatter.formatMs(stats.avgFirstTokenLatencyMs))
-                    metricPill("ASR", LatencyFormatter.formatMs(latest.asrLatencyMs), avg: LatencyFormatter.formatMs(stats.avgAsrLatencyMs))
-                    metricPill(strings.metricTranslate, LatencyFormatter.formatMs(latest.translateLatencyMs), avg: LatencyFormatter.formatMs(stats.avgTranslateLatencyMs))
-                }
-                Text(strings.latencySummary(count: stats.sampleCount, latestRtf: LatencyFormatter.formatRtf(latest.rtf), avgRtf: LatencyFormatter.formatRtf(stats.avgRtf)))
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
-            } else {
-                Text(strings.noLatencySamples(latencyTab.displayName(in: lang)))
-                    .font(.caption)
-                    .foregroundColor(.secondary)
             }
         }
         .padding(14)
@@ -674,12 +774,12 @@ struct LiveTranscribeView: View {
     private func metricPill(_ title: String, _ latest: String, avg: String) -> some View {
         VStack(spacing: 2) {
             Text(title).font(.caption2).foregroundColor(.secondary)
-            Text(latest).font(.caption.weight(.bold)).foregroundColor(.white)
+            Text(latest).font(.caption.weight(.bold)).foregroundColor(.primary)
             Text("\(strings.metricAvgPrefix)\(avg)").font(.system(size: 10)).foregroundColor(accent)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 8)
-        .background(Color.white.opacity(0.05))
+        .background(innerSurfaceBg)
         .cornerRadius(8)
     }
 

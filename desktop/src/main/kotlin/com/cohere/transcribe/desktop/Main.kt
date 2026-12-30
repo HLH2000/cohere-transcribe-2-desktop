@@ -51,12 +51,14 @@ fun main() = application {
 
     val liveState by hub.liveOverlayState.collectAsState()
     val autoTranslate by hub.autoTranslateFlow.collectAsState()
+    val themeMode by hub.themeMode.collectAsState()
+    val isDark = com.cohere.transcribe.desktop.ui.resolveDesktopIsDark(themeMode)
 
     CompositionLocalProvider(
         LocalUiLanguage provides resolvedLang,
         LocalStrings provides strings
     ) {
-        CohereDesktopTheme {
+        CohereDesktopTheme(themeMode = themeMode) {
             Window(
                 onCloseRequest = {
                     liveController.close()
@@ -104,7 +106,6 @@ fun main() = application {
                 DesktopFloatingOverlayWindow(
                     state = liveState,
                     showOriginal = overlayShowOriginal,
-                    autoTranslate = autoTranslate,
                     fontSizeSp = overlayFontSizeSp,
                     clickThrough = overlayClickThrough,
                     widthPreset = overlayWidthPreset,
@@ -148,7 +149,9 @@ fun main() = application {
                         val next = !overlayClickThrough
                         overlayClickThrough = next
                         hub.prefs.overlayClickThrough = next
-                    }
+                    },
+                    autoTranslate = autoTranslate,
+                    isLightTheme = !isDark
                 )
             }
         }

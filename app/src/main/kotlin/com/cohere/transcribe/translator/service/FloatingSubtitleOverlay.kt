@@ -37,6 +37,7 @@ class FloatingSubtitleOverlay(
     initialFontSizeSp: Float,
     initialHistoryLines: Int = 1,
     initialAutoTranslate: Boolean = true,
+    initialLightTheme: Boolean = false,
     private val onTogglePause: () -> Unit,
     private val onClose: () -> Unit,
     private val onShowOriginalChanged: (Boolean) -> Unit,
@@ -61,6 +62,7 @@ class FloatingSubtitleOverlay(
     private var historyLinesButton: TextView? = null
     private var fontSizeButton: TextView? = null
     private var pauseButton: TextView? = null
+    private var closeButton: TextView? = null
     private var origToggleButton: TextView? = null
     private var prev2TextView: TextView? = null
     private var prev1TextView: TextView? = null
@@ -70,6 +72,7 @@ class FloatingSubtitleOverlay(
 
     private var showOriginal = initialShowOriginal
     private var autoTranslate = initialAutoTranslate
+    private var isLightTheme = initialLightTheme
     private var fontSizeSp = initialFontSizeSp.coerceIn(15f, 21f)
     private var historyLines = initialHistoryLines.coerceIn(0, 2)
     private var lastAnimatedLineId: String? = null
@@ -78,7 +81,7 @@ class FloatingSubtitleOverlay(
     private var lastWidthPx = 0
 
     private val dimHeaderRunnable = Runnable {
-        headerView?.animate()?.alpha(0.50f)?.setDuration(280L)?.start()
+        headerView?.animate()?.alpha(0.55f)?.setDuration(280L)?.start()
     }
 
     fun show() {
@@ -107,6 +110,7 @@ class FloatingSubtitleOverlay(
             }
 
             val root = buildOverlayView(lp)
+            applyThemeColors()
             runCatching {
                 windowManager.addView(root, lp)
                 rootView = root
@@ -123,6 +127,64 @@ class FloatingSubtitleOverlay(
         if (!attached) return
         root.requestLayout()
         runCatching { windowManager.updateViewLayout(root, lp) }
+    }
+
+    fun setLightTheme(light: Boolean) {
+        runOnMain {
+            if (isLightTheme == light) return@runOnMain
+            isLightTheme = light
+            applyThemeColors()
+            lastState?.let { update(it) }
+        }
+    }
+
+    private fun applyThemeColors() {
+        val light = isLightTheme
+        (rootView?.background as? GradientDrawable)?.apply {
+            setColor(Color.parseColor(if (light) "#EBFFFFFF" else "#E80B1120"))
+            setStroke(dp(1), Color.parseColor(if (light) "#330F172A" else "#38FFFFFF"))
+        }
+        statusView?.setTextColor(Color.parseColor(if (light) "#334155" else "#CBD5E1"))
+        langTagView?.apply {
+            setTextColor(Color.parseColor(if (light) "#1D4ED8" else "#93C5FD"))
+            (background as? GradientDrawable)?.setColor(Color.parseColor(if (light) "#202563EB" else "#2A3B82F6"))
+        }
+        noHistoryTagView?.apply {
+            setTextColor(Color.parseColor(if (light) "#B45309" else "#FDE68A"))
+            (background as? GradientDrawable)?.setColor(Color.parseColor(if (light) "#26D97706" else "#33F59E0B"))
+        }
+        sourceTagView?.apply {
+            setTextColor(Color.parseColor(if (light) "#0F172A" else "#E2E8F0"))
+            (background as? GradientDrawable)?.setColor(Color.parseColor(if (light) "#180F172A" else "#26FFFFFF"))
+        }
+        historyLinesButton?.setTextColor(Color.parseColor(if (light) "#0369A1" else "#7DD3FC"))
+        fontSizeButton?.setTextColor(Color.parseColor(if (light) "#334155" else "#E2E8F0"))
+        pauseButton?.setTextColor(Color.parseColor(if (light) "#334155" else "#E2E8F0"))
+        closeButton?.setTextColor(Color.parseColor(if (light) "#B91C1C" else "#FCA5A5"))
+        val effectiveOrig = showOriginal && autoTranslate
+        origToggleButton?.setTextColor(
+            when {
+                effectiveOrig && light -> Color.parseColor("#1D4ED8")
+                effectiveOrig -> Color.parseColor("#93C5FD")
+                light -> Color.parseColor("#64748B")
+                else -> Color.parseColor("#94A3B8")
+            }
+        )
+        prev2TextView?.apply {
+            setTextColor(Color.parseColor(if (light) "#64748B" else "#94A3B8"))
+            if (light) setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT) else setShadowLayer(2f, 0f, 1f, Color.BLACK)
+        }
+        prev1TextView?.apply {
+            setTextColor(Color.parseColor(if (light) "#334155" else "#CBD5E1"))
+            if (light) setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT) else setShadowLayer(2f, 0f, 1f, Color.BLACK)
+        }
+        originalTextView?.apply {
+            setTextColor(Color.parseColor(if (light) "#475569" else "#B8CCE4"))
+            if (light) setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT) else setShadowLayer(2.5f, 0f, 1f, Color.BLACK)
+        }
+        translatedTextView?.apply {
+            if (light) setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT) else setShadowLayer(4f, 0f, 1.5f, Color.BLACK)
+        }
     }
 
     fun setHistoryLines(count: Int) {
@@ -157,7 +219,12 @@ class FloatingSubtitleOverlay(
             val effective = showOriginal && autoTranslate
             origToggleButton?.text = if (effective) cur.overlayOrigOn else cur.overlayOrig
             origToggleButton?.setTextColor(
-                if (effective) Color.parseColor("#93C5FD") else Color.parseColor("#94A3B8")
+                when {
+                    effective && isLightTheme -> Color.parseColor("#1D4ED8")
+                    effective -> Color.parseColor("#93C5FD")
+                    isLightTheme -> Color.parseColor("#64748B")
+                    else -> Color.parseColor("#94A3B8")
+                }
             )
             if (!effective) {
                 originalTextView?.let {
@@ -178,7 +245,12 @@ class FloatingSubtitleOverlay(
             val effective = showOriginal && autoTranslate
             origToggleButton?.text = if (effective) cur.overlayOrigOn else cur.overlayOrig
             origToggleButton?.setTextColor(
-                if (effective) Color.parseColor("#93C5FD") else Color.parseColor("#94A3B8")
+                when {
+                    effective && isLightTheme -> Color.parseColor("#1D4ED8")
+                    effective -> Color.parseColor("#93C5FD")
+                    isLightTheme -> Color.parseColor("#64748B")
+                    else -> Color.parseColor("#94A3B8")
+                }
             )
             if (!effective) {
                 originalTextView?.let {
@@ -253,7 +325,12 @@ class FloatingSubtitleOverlay(
             historyLinesButton?.text = "${historyLines + 1}句"
             origToggleButton?.text = if (effectiveShowOriginal) strings.overlayOrigOn else strings.overlayOrig
             origToggleButton?.setTextColor(
-                if (effectiveShowOriginal) Color.parseColor("#93C5FD") else Color.parseColor("#94A3B8")
+                when {
+                    effectiveShowOriginal && isLightTheme -> Color.parseColor("#1D4ED8")
+                    effectiveShowOriginal -> Color.parseColor("#93C5FD")
+                    isLightTheme -> Color.parseColor("#64748B")
+                    else -> Color.parseColor("#94A3B8")
+                }
             )
             fontSizeButton?.text = strings.overlayFontSize
             pauseButton?.text = if (state.isPaused) "▸" else "❚❚"
@@ -360,9 +437,11 @@ class FloatingSubtitleOverlay(
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, fontSizeSp)
                 setTextColor(
                     when {
-                        state.errorMessage != null && state.latestTranslated.isBlank() -> Color.parseColor("#FCA5A5")
-                        hasInterim && state.interimTranslated.isNotBlank() -> Color.parseColor("#E2E8F0")
-                        else -> Color.WHITE
+                        state.errorMessage != null && state.latestTranslated.isBlank() ->
+                            Color.parseColor(if (isLightTheme) "#B91C1C" else "#FCA5A5")
+                        hasInterim && state.interimTranslated.isNotBlank() ->
+                            Color.parseColor(if (isLightTheme) "#334155" else "#E2E8F0")
+                        else -> if (isLightTheme) Color.parseColor("#0F172A") else Color.WHITE
                     }
                 )
                 if (isNewFinalizedLine && !hasInterim) {
@@ -383,7 +462,7 @@ class FloatingSubtitleOverlay(
                     state.errorMessage != null -> {
                         if (visibility != View.VISIBLE) visibilityChanged = true
                         text = "⚠ ${state.errorMessage}"
-                        setTextColor(Color.parseColor("#FCA5A5"))
+                        setTextColor(Color.parseColor(if (isLightTheme) "#B91C1C" else "#FCA5A5"))
                         isClickable = false
                         setOnClickListener(null)
                         visibility = View.VISIBLE
@@ -391,7 +470,7 @@ class FloatingSubtitleOverlay(
                     state.drmSilenceWarning -> {
                         if (visibility != View.VISIBLE) visibilityChanged = true
                         text = strings.drmOverlayWarningAndroid
-                        setTextColor(Color.parseColor("#FDE68A"))
+                        setTextColor(Color.parseColor(if (isLightTheme) "#92400E" else "#FDE68A"))
                         isClickable = true
                         setOnClickListener {
                             wakeHeader()
@@ -426,6 +505,7 @@ class FloatingSubtitleOverlay(
             headerView = null
             layoutParams = null
             historyLinesButton = null
+            closeButton = null
             prev1TextView = null
             prev2TextView = null
             lastAnimatedLineId = null
@@ -491,7 +571,9 @@ class FloatingSubtitleOverlay(
             setTextColor(Color.parseColor("#93C5FD"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
             setTypeface(null, Typeface.BOLD)
-            setPadding(dp(5), dp(1), dp(5), dp(1))
+            includeFontPadding = false
+            maxLines = 1
+            setPadding(dp(6), dp(3), dp(6), dp(3))
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#2A3B82F6"))
                 cornerRadius = dp(5).toFloat()
@@ -511,7 +593,9 @@ class FloatingSubtitleOverlay(
             setTextColor(Color.parseColor("#FDE68A"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
             setTypeface(null, Typeface.BOLD)
-            setPadding(dp(5), dp(1), dp(5), dp(1))
+            includeFontPadding = false
+            maxLines = 1
+            setPadding(dp(6), dp(3), dp(6), dp(3))
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#33F59E0B"))
                 cornerRadius = dp(5).toFloat()
@@ -531,7 +615,9 @@ class FloatingSubtitleOverlay(
             setTextColor(Color.parseColor("#E2E8F0"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
             setTypeface(null, Typeface.BOLD)
-            setPadding(dp(5), dp(1), dp(5), dp(1))
+            includeFontPadding = false
+            maxLines = 1
+            setPadding(dp(6), dp(3), dp(6), dp(3))
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#26FFFFFF"))
                 cornerRadius = dp(5).toFloat()
@@ -570,12 +656,24 @@ class FloatingSubtitleOverlay(
             val cur = stringsProvider()
             origToggleButton?.text = if (showOriginal) cur.overlayOrigOn else cur.overlayOrig
             origToggleButton?.setTextColor(
-                if (showOriginal) Color.parseColor("#93C5FD") else Color.parseColor("#94A3B8")
+                when {
+                    showOriginal && isLightTheme -> Color.parseColor("#1D4ED8")
+                    showOriginal -> Color.parseColor("#93C5FD")
+                    isLightTheme -> Color.parseColor("#64748B")
+                    else -> Color.parseColor("#94A3B8")
+                }
             )
             if (!showOriginal) originalTextView?.visibility = View.GONE
             onShowOriginalChanged(showOriginal)
         }.apply {
-            setTextColor(if (showOriginal) Color.parseColor("#93C5FD") else Color.parseColor("#94A3B8"))
+            setTextColor(
+                when {
+                    showOriginal && isLightTheme -> Color.parseColor("#1D4ED8")
+                    showOriginal -> Color.parseColor("#93C5FD")
+                    isLightTheme -> Color.parseColor("#64748B")
+                    else -> Color.parseColor("#94A3B8")
+                }
+            )
         }
         origToggleButton = origBtn
         header.addView(origBtn)
@@ -602,8 +700,9 @@ class FloatingSubtitleOverlay(
         header.addView(pauseBtn)
 
         val closeBtn = makeControlButton("✕") { onClose() }.apply {
-            setTextColor(Color.parseColor("#FCA5A5"))
+            setTextColor(Color.parseColor(if (isLightTheme) "#B91C1C" else "#FCA5A5"))
         }
+        closeButton = closeBtn
         header.addView(closeBtn)
 
         container.addView(header, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
@@ -655,13 +754,13 @@ class FloatingSubtitleOverlay(
         // Main translated subtitle line
         val transTv = TextView(context).apply {
             text = strings.statusListeningDots
-            setTextColor(Color.WHITE)
+            setTextColor(if (isLightTheme) Color.parseColor("#0F172A") else Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, fontSizeSp)
             setTypeface(null, Typeface.BOLD)
             setLineSpacing(0f, 1.15f)
             maxLines = 3
             ellipsize = TextUtils.TruncateAt.START
-            setShadowLayer(4f, 0f, 1.5f, Color.BLACK)
+            if (isLightTheme) setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT) else setShadowLayer(4f, 0f, 1.5f, Color.BLACK)
         }
         translatedTextView = transTv
         container.addView(transTv, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
@@ -669,7 +768,7 @@ class FloatingSubtitleOverlay(
         // Compact DRM / silent capture warning
         val drmTv = TextView(context).apply {
             text = strings.drmOverlayWarningAndroid
-            setTextColor(Color.parseColor("#FDE68A"))
+            setTextColor(Color.parseColor(if (isLightTheme) "#92400E" else "#FDE68A"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             visibility = View.GONE
             setPadding(0, dp(4), 0, 0)
@@ -730,7 +829,9 @@ class FloatingSubtitleOverlay(
             setTextColor(Color.parseColor("#E2E8F0"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             setTypeface(null, Typeface.BOLD)
-            setPadding(dp(8), dp(2), dp(8), dp(2))
+            includeFontPadding = false
+            maxLines = 1
+            setPadding(dp(8), dp(4), dp(8), dp(4))
             setOnClickListener { onClick() }
         }
     }

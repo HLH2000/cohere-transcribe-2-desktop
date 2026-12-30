@@ -16,6 +16,15 @@
       "tintColor": "#38BDF8",
       "versions": [
         {
+          "version": "3.6.0",
+          "buildVersion": "11",
+          "date": "2026-12-30",
+          "localizedDescription": "全平台同步 v3.6.0：新增深色／淺色／跟隨系統外觀主題、Auto-VAD v3.6（微停頓切句＋廣播壓縮響度正規化谷值尋點＋400ms 快軌預覽）、步驟 1 獨立 ASR Benchmark、精簡重複步驟按鈕、影片／音檔 VAD 時間軸切分與 7 種字幕格式（SRT/VTT/ASS/TXT/TXT含時間/LRC/JSON）× 3 軌道模式匯出，並將即時音量更新加速至 120ms。",
+          "downloadURL": "https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/download/v3.6.0-ios/CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa",
+          "size": 16850000,
+          "minOSVersion": "18.0"
+        },
+        {
           "version": "3.5.0",
           "buildVersion": "10",
           "date": "2026-12-30",
@@ -115,6 +124,15 @@
       "iconURL": "https://raw.githubusercontent.com/HLH2000/cohere-transcribe-2-desktop/main/ios/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
       "tintColor": "#10B981",
       "versions": [
+        {
+          "version": "3.6.0",
+          "buildVersion": "11",
+          "date": "2026-12-30",
+          "localizedDescription": "全平台同步 v3.6.0：新增深色／淺色／跟隨系統外觀主題、Auto-VAD v3.6（微停頓切句＋廣播壓縮響度正規化谷值尋點＋400ms 快軌預覽）、步驟 1 獨立 ASR Benchmark、精簡重複步驟按鈕、影片／音檔 VAD 時間軸切分與 7 種字幕格式（SRT/VTT/ASS/TXT/TXT含時間/LRC/JSON）× 3 軌道模式匯出，並將即時音量更新加速至 120ms。",
+          "downloadURL": "https://github.com/HLH2000/cohere-transcribe-2-desktop/releases/download/v3.6.0-ios/CohereTranscribe2-iOS-iPadOS-SingleApp-NoExt-unsigned.ipa",
+          "size": 16450000,
+          "minOSVersion": "18.0"
+        },
         {
           "version": "3.5.0",
           "buildVersion": "10",

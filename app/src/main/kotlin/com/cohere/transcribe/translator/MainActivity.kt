@@ -16,9 +16,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import android.widget.Toast
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.cohere.transcribe.translator.model.LiveCaptureSource
@@ -33,6 +35,25 @@ class MainActivity : ComponentActivity() {
     private var hasOverlayPermission by mutableStateOf(false)
     private var hasRecordPermission by mutableStateOf(false)
     private var pendingLiveStartAfterPermission = false
+    private var pendingExportContent: String? = null
+
+    private val exportDocumentLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("*/*")
+    ) { uri: Uri? ->
+        val content = pendingExportContent
+        pendingExportContent = null
+        if (uri != null && content != null) {
+            runCatching {
+                contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(content.toByteArray(Charsets.UTF_8))
+                } ?: error("無法開啟寫入串流")
+            }.onSuccess {
+                Toast.makeText(this, "✓ 已儲存匯出檔案", Toast.LENGTH_SHORT).show()
+            }.onFailure { err ->
+                Toast.makeText(this, "匯出失敗：${err.message}", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
 
     private val recordPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -107,7 +128,8 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         refreshPermissionFlags()
         setContent {
-            CohereTranslateTheme {
+            val uiState by viewModel.uiState.collectAsState()
+            CohereTranslateTheme(themeMode = uiState.themeMode) {
                 MainScreen(
                     viewModel = viewModel,
                     onRequestRecordPermissionAndToggle = ::handleRecordButton,
@@ -122,6 +144,10 @@ class MainActivity : ComponentActivity() {
                     },
                     onPickLocalQwenGguf = {
                         ggufFilePickerLauncher.launch(arrayOf("*/*"))
+                    },
+                    onSaveExportFile = { filename, content ->
+                        pendingExportContent = content
+                        exportDocumentLauncher.launch(filename)
                     },
                     permissionPermanentlyDenied = permissionPermanentlyDenied,
                     hasOverlayPermission = hasOverlayPermission,

@@ -1,17 +1,20 @@
 package com.cohere.transcribe.translator.ui
 
-import android.os.Build
+import android.app.Activity
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
+import com.cohere.transcribe.core.AppThemeMode
 
 private val LightColors = lightColorScheme(
     primary = Color(0xFF1A56DB),
@@ -77,23 +80,81 @@ private val DarkColors = darkColorScheme(
     onErrorContainer = Color(0xFFFEE2E2)
 )
 
+@Immutable
+data class AndroidSemanticColors(
+    val isDark: Boolean,
+    val successBg: Color,
+    val successFg: Color,
+    val successBorder: Color,
+    val infoBg: Color,
+    val infoFg: Color,
+    val warningBg: Color,
+    val warningFg: Color,
+    val dangerBg: Color,
+    val dangerFg: Color
+)
+
+private val DarkSemanticColors = AndroidSemanticColors(
+    isDark = true,
+    successBg = Color(0x2610B981),
+    successFg = Color(0xFF6EE7B7),
+    successBorder = Color(0x5510B981),
+    infoBg = Color(0x2438BDF8),
+    infoFg = Color(0xFF7DD3FC),
+    warningBg = Color(0x28F59E0B),
+    warningFg = Color(0xFFFCD34D),
+    dangerBg = Color(0x2EEF4444),
+    dangerFg = Color(0xFFFCA5A5)
+)
+
+private val LightSemanticColors = AndroidSemanticColors(
+    isDark = false,
+    successBg = Color(0xFFDCFCE7),
+    successFg = Color(0xFF166534),
+    successBorder = Color(0xFF86EFAC),
+    infoBg = Color(0xFFE0F2FE),
+    infoFg = Color(0xFF075985),
+    warningBg = Color(0xFFFEF3C7),
+    warningFg = Color(0xFF92400E),
+    dangerBg = Color(0xFFFEE2E2),
+    dangerFg = Color(0xFF991B1B)
+)
+
+val LocalAndroidSemanticColors = staticCompositionLocalOf { DarkSemanticColors }
+
+@Composable
+fun resolveAndroidIsDark(themeMode: AppThemeMode): Boolean {
+    return when (themeMode) {
+        AppThemeMode.DARK -> true
+        AppThemeMode.LIGHT -> false
+        AppThemeMode.SYSTEM -> isSystemInDarkTheme()
+    }
+}
+
 @Composable
 fun CohereTranslateTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
+    themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     content: @Composable () -> Unit
 ) {
-    val context = LocalContext.current
-    val colorScheme = when {
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+    val darkTheme = resolveAndroidIsDark(themeMode)
+    val colorScheme = if (darkTheme) DarkColors else LightColors
+    val semanticColors = if (darkTheme) DarkSemanticColors else LightSemanticColors
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val activity = view.context as? Activity ?: return@SideEffect
+            val controller = WindowCompat.getInsetsController(activity.window, view)
+            controller.isAppearanceLightStatusBars = !darkTheme
+            controller.isAppearanceLightNavigationBars = !darkTheme
         }
-        darkTheme -> DarkColors
-        else -> LightColors
     }
     MaterialTheme(
         colorScheme = colorScheme
     ) {
-        CompositionLocalProvider(LocalContentColor provides colorScheme.onSurface) {
+        CompositionLocalProvider(
+            LocalContentColor provides colorScheme.onSurface,
+            LocalAndroidSemanticColors provides semanticColors
+        ) {
             content()
         }
     }
