@@ -128,16 +128,16 @@ jobs:
               SHA256SUMS.txt \
               --repo "${{ github.repository }}" \
               --latest=false \
-              --title "Cohere Transcribe 2.0 Android ${RELEASE_TAG} (Unified v3.7.0 / 極速雙模預設 + Auto-VAD v4.0 + 一鍵 .TXT 匯出)" \
+              --title "Cohere Transcribe 2.0 Android ${RELEASE_TAG} (Unified v3.9.0 / 混合禮儀自適應 + FireRedVAD + 拉丁與義大利文經文對齊)" \
               --notes "Ready-to-install signed **Android arm64-v8a** Release APK (16 KB page aligned, \`minSdk 28\`, \`targetSdk 35\`).
 
           - **Direct install**: Download \`${APK_NAME}\` directly on your Android phone/tablet and install (allow *Install unknown apps* if prompted).
           - **In-place upgrade compatible**: Signed with the project release keystore.
-          - **v3.7.0 Highlights**:
-            - **Turbo Dual-Model Default**: \`DUAL_MODEL\` is now the Recommended Default across all 4 platforms with low-churn Cohere refinement (no punctuation flicker).
-            - **Auto-VAD v4.0 Adaptive Segmentation**: Multi-sub-algorithm pace profiles (\`AUTO / Deliberate / Normal / Fast\`), syllabic-rate peak tracking, 64 ms plosive-dip immunity, multilingual semantic endpoint guards, and 288 ms hard-split overlap stitching.
-            - **Lower Live Latency**: 280 ms initial SenseVoice fast-lane interim cadence and single-clause interim translation cache warming.
-            - **1-Click UTF-8 BOM \`.TXT\` Export**: Added one-click \`.TXT\` export buttons across Live, Media, and History views with UTF-8 BOM encoding.
+          - **v3.9.0 Highlights (incl. v3.8.0)**:
+            - **Hybrid Liturgy Adaptive Architecture (Plan A+B)**: \`CHANT\` profile dynamically switches between \`Spoken\` (440 ms / 2.8 s / 5.2 s) and \`Chant\` (850 ms / 4.5 s / 8.0 s) sub-modes with Dual-VAD **FireRedVAD** and **120 Hz HPF + 50 ms soft-knee local DRC**.
+            - **Outdoor Applause Suppression & Smart Recovery**: Tightened broadband applause spectral-flatness gating in \`CHANT\` mode, Italian/Latin semantic endpoint guards, and \`StickyLanguageTracker\` recovery after 2 consecutive low-confidence results.
+            - **Latin & Italian Liturgical Aligner v2**: Offline canonical Taiwan Catholic translations for Angelus, Rosary, Loreto Litany, Christmas Day Mass, and Papal dialogues with strict short-Italian anti-false-positive guards.
+            - **Italian \`it-en\` Routing & Vatican Glossary**: Added \`it-en\` MarianMT/CTranslate2 routing, liturgical repetition-loop exemptions, and \`!\` wrong-target glossary correction syntax.
           - **Integrity check**: Verify against attached \`SHA256SUMS.txt\`."
           fi
 

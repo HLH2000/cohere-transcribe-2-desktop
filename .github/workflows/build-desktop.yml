@@ -272,8 +272,8 @@ jobs:
             Write-Error "No MSI produced"
             exit 1
           }
-          Copy-Item $msi.FullName "CohereTranscribe2-3.7.0.msi" -Force
-          Get-Item "CohereTranscribe2-Windows-x64-Portable.zip", "CohereTranscribe2-3.7.0.msi" | Format-Table Name, Length
+          Copy-Item $msi.FullName "CohereTranscribe2-3.9.0.msi" -Force
+          Get-Item "CohereTranscribe2-Windows-x64-Portable.zip", "CohereTranscribe2-3.9.0.msi" | Format-Table Name, Length
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
@@ -281,7 +281,7 @@ jobs:
           name: cohere-transcribe-windows-x64
           path: |
             CohereTranscribe2-Windows-x64-Portable.zip
-            CohereTranscribe2-3.7.0.msi
+            CohereTranscribe2-3.9.0.msi
 
   build-macos:
     name: macOS Apple Silicon (DMG)
@@ -490,7 +490,7 @@ jobs:
           path: CohereTranscribe2-macOS-arm64.dmg
 
   publish-release:
-    name: Publish GitHub Release v3.7.0
+    name: Publish GitHub Release v3.9.0
     needs: [ build-windows, build-macos ]
     if: ${{ always() && github.event_name != 'pull_request' && (needs.build-windows.result == 'success' || needs.build-macos.result == 'success') }}
     runs-on: ubuntu-latest
@@ -507,7 +507,7 @@ jobs:
           cd release-assets
           ls -lh
           ASSETS=()
-          for f in CohereTranscribe2-macOS-arm64.dmg CohereTranscribe2-3.7.0.msi CohereTranscribe2-Windows-x64-Portable.zip; do
+          for f in CohereTranscribe2-macOS-arm64.dmg CohereTranscribe2-3.9.0.msi CohereTranscribe2-Windows-x64-Portable.zip; do
             if [ -f "$f" ]; then
               ASSETS+=("$f")
             fi
@@ -519,35 +519,35 @@ jobs:
           sha256sum "${ASSETS[@]}" > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Create or update GitHub Release v3.7.0
+      - name: Create or update GitHub Release v3.9.0
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           cd release-assets
           ASSETS=()
-          for f in CohereTranscribe2-macOS-arm64.dmg CohereTranscribe2-3.7.0.msi CohereTranscribe2-Windows-x64-Portable.zip; do
+          for f in CohereTranscribe2-macOS-arm64.dmg CohereTranscribe2-3.9.0.msi CohereTranscribe2-Windows-x64-Portable.zip; do
             if [ -f "$f" ]; then
               ASSETS+=("$f")
             fi
           done
-          if gh release view v3.7.0 --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload v3.7.0 \
+          if gh release view v3.9.0 --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload v3.9.0 \
               "${ASSETS[@]}" \
               SHA256SUMS.txt \
               --repo "${{ github.repository }}" \
               --clobber
           else
-            gh release create v3.7.0 \
+            gh release create v3.9.0 \
               "${ASSETS[@]}" \
               SHA256SUMS.txt \
               --repo "${{ github.repository }}" \
-              --title "Cohere Transcribe 2.0 Desktop v3.7.0 (No Dark Box + Turbo Dual Default + Auto-VAD v4.0 + .TXT Export)" \
-              --notes "Desktop v3.7.0 synchronizes all 4 platforms with the Windows overlay backing fix, Turbo Dual-Model default, Auto-VAD v4.0 adaptive segmentation, lower live latency, and 1-click UTF-8 BOM \`.TXT\` export:
+              --title "Cohere Transcribe 2.0 Desktop v3.9.0 (Hybrid Liturgy Adaptive + Dual-VAD FireRedVAD + Latin/Italian Aligner)" \
+              --notes "Desktop v3.9.0 synchronizes all 4 platforms with the Hybrid Liturgy Adaptive Architecture (Plan A+B) and includes all v3.8.0 chant & Latin/Italian upgrades:
 
-          - **Windows Overlay Backing Fix**: Removed \`DWMNCRP_DISABLED\` and applied DPI-aware Win32 \`SetWindowRgn\` rounded clipping matching the inner card bounds so the dark-grey rectangular backing box is eliminated.
-          - **Turbo Dual-Model Default**: \`DUAL_MODEL\` is now the Recommended Default with low-churn Cohere refinement (no punctuation flicker) and two-tone streaming text.
-          - **Auto-VAD v4.0 Adaptive Segmentation**: Multi-sub-algorithm pace profiles (\`AUTO / Deliberate / Normal / Fast\`), syllabic-rate peak tracking, 64 ms plosive-dip immunity, multilingual semantic endpoint guards, and 288 ms hard-split overlap stitching.
-          - **Lower Live Latency & 1-Click \`.TXT\` Export**: 280 ms SenseVoice interim cadence, single-clause interim cache warming, and UTF-8 BOM \`.TXT\` export across Live, Media, and History views.
-          - **Assets**: \`CohereTranscribe2-3.7.0.msi\`, \`CohereTranscribe2-Windows-x64-Portable.zip\`, \`CohereTranscribe2-macOS-arm64.dmg\`, \`SHA256SUMS.txt\` (partial assets uploaded if a hosted runner pool experiences an outage)."
+          - **Dual-VAD FireRedVAD & Dynamic \`Spoken / Chant\` Sub-Mode**: \`CHANT\` profile dynamically switches between \`Spoken\` (440 ms / 2.8 s / 5.2 s) and \`Chant\` (850 ms / 4.5 s / 8.0 s) sub-modes with **120 Hz HPF + 50 ms soft-knee local DRC**.
+          - **Outdoor Applause Suppression & Smart Recovery**: Tightened broadband applause spectral-flatness gating in \`CHANT\` mode, Italian/Latin semantic endpoint guards, and \`StickyLanguageTracker\` recovery after 2 consecutive low-confidence results.
+          - **Latin & Italian Liturgical Aligner v2**: Offline canonical Taiwan Catholic translations for Angelus, Rosary, Loreto Litany, Christmas Day Mass, and Papal dialogues with strict short-Italian anti-false-positive guards.
+          - **Italian \`it-en\` Routing & Vatican Glossary**: Added \`it-en\` CTranslate2/MarianMT routing, liturgical repetition-loop exemptions, and \`!\` wrong-target glossary correction syntax.
+          - **Assets**: \`CohereTranscribe2-3.9.0.msi\`, \`CohereTranscribe2-Windows-x64-Portable.zip\`, \`CohereTranscribe2-macOS-arm64.dmg\`, \`SHA256SUMS.txt\` (partial assets uploaded if a hosted runner pool experiences an outage)."
           fi

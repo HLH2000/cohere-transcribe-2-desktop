@@ -159,7 +159,7 @@ jobs:
           plutil -p "$EXT/Info.plist"
           plutil -extract NSExtension.NSExtensionPointIdentifier raw "$EXT/Info.plist"
           echo "=== Bundled VAD & OpenCC ==="
-          ls -lh "$APP/silero_vad.onnx" "$APP/STCharacters.txt" "$APP/STPhrases.txt" "$APP/TWVariants.txt" "$APP/TWPhrases.txt"
+          ls -lh "$APP/silero_vad.onnx" "$APP/firered_vad.onnx" "$APP/STCharacters.txt" "$APP/STPhrases.txt" "$APP/TWVariants.txt" "$APP/TWPhrases.txt"
 
       - name: Package unsigned arm64 IPAs (Full + SingleApp-NoExt) and clean Xcode source archive
         run: |
@@ -208,7 +208,7 @@ jobs:
             CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip
 
   publish-ios-release:
-    name: Publish GitHub Release v3.7.0-ios
+    name: Publish GitHub Release v3.9.0-ios
     needs: [ build-and-test-ios ]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
@@ -229,13 +229,13 @@ jobs:
             CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Create or update GitHub Release v3.7.0-ios
+      - name: Create or update GitHub Release v3.9.0-ios
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd release-assets
-          if gh release view v3.7.0-ios --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload v3.7.0-ios \
+          if gh release view v3.9.0-ios --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload v3.9.0-ios \
               CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa \
               CohereTranscribe2-iOS-iPadOS-SingleApp-NoExt-unsigned.ipa \
               CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip \
@@ -243,20 +243,20 @@ jobs:
               --repo "${{ github.repository }}" \
               --clobber
           else
-            gh release create v3.7.0-ios \
+            gh release create v3.9.0-ios \
               CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa \
               CohereTranscribe2-iOS-iPadOS-SingleApp-NoExt-unsigned.ipa \
               CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip \
               SHA256SUMS.txt \
               --repo "${{ github.repository }}" \
-              --title "Cohere Transcribe 2.0 iOS / iPadOS v3.7.0-ios (Unified v3.7.0 / 極速雙模預設 + Auto-VAD v4.0 + 一鍵 .TXT 匯出)" \
-              --notes "雲端虛擬 macOS (macos-15-intel, Xcode 16.4) 實機編譯並通過 iOS 模擬器單元測試（含 v3.7.0 Auto-VAD v4.0 多子演算法、抗爆破音誤切、語義尾音守護、288ms 重疊縫合、極速雙模預設與 UTF-8 BOM \`.TXT\` 匯出測試）。
+              --title "Cohere Transcribe 2.0 iOS / iPadOS v3.9.0-ios (Unified v3.9.0 / 混合禮儀自適應 + FireRedVAD + 拉丁與義大利文經文對齊)" \
+              --notes "雲端虛擬 macOS (macos-15-intel, Xcode 16.4) 實機編譯並通過 iOS 模擬器單元測試（同步 v3.8.0 Dual-VAD FireRedVAD 與 v3.9.0 混合禮儀自適應架構）。
 
-          **v3.7.0-ios 重點更新**：
-          - **極速雙模型（推薦預設）**：預設採用 \`DUAL_MODEL\`，背景 Cohere 精修僅在實質內容修正時更新不閃爍。
-          - **Auto-VAD v4.0 自適應分段**：提供 \`自動偵測 / 長輩慢速 / 標準對話 / 快速直播\` 設定檔、音節率追蹤、64ms 爆破音抗誤切、多語語義尾音守護與 288ms 硬切重疊縫合。
-          - **更低即時延遲**：SenseVoice 快軌首句預覽加速至 280ms 並預熱單句翻譯快取。
-          - **一鍵 \`.TXT\` 匯出**：即時轉錄、影音檔案與紀錄頁面新增一鍵匯出 \`.TXT\`（UTF-8 BOM，避免 Windows 記事本亂碼）。
+          **v3.9.0-ios 重點更新（含 v3.8.0）**：
+          - **混合禮儀自適應架構（方案 A + B）**：\`CHANT\` 模式結合 **FireRedVAD** 雙 VAD 與 **120 Hz HPF + 50 ms Soft-Knee Local DRC**，並依聲學特徵在「講道速切（440 ms / 2.8 s / 5.2 s）」與「聖歌長句（850 ms / 4.5 s / 8.0 s）」雙子態間自動切換。
+          - **戶外掌聲抑制與黏著語言自動恢復**：收緊 \`CHANT\` 寬頻掌聲頻譜平坦度閘門，補強義／拉丁未完句與縮寫判斷，並支援連續 2 筆低信心自動解鎖與非 \`CHANT\` 精準定稿防護。
+          - **拉丁與義大利文經文對齊 v2**：擴充三鐘經、玫瑰經、洛雷托聖母禱文、聖誕彌撒與教宗對答離線繁中譯本，加入短義大利文防誤配門檻與禱文重複豁免。
+          - **義大利文 \`it-en\` 路由與教廷術語詞庫**：同步 MarianMT \`it-en\` 樞紐路由、\`IOSOfflineLanguageDetector\` 禮儀停用詞與 \`!\` 誤譯修正語法。
           - **CohereTranscribe2-iOS-iPadOS-arm64-unsigned.ipa**：完整版（含 ReplayKit Broadcast Extension）。
           - **CohereTranscribe2-iOS-iPadOS-SingleApp-NoExt-unsigned.ipa**：單包相容版（不含 Extension）。
           - **CohereTranscribe2-iOS-iPadOS-Xcode-Source.zip**：完整 XcodeGen 原始碼專案包。"

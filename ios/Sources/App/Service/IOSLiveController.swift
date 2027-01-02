@@ -1685,19 +1685,10 @@ public final class IOSLiveController {
                     if let rc = refinedDetectedCode, !rc.isEmpty {
                         detCode = rc
                         detConf = refinedDetectedConf
-                    } else if let byScript = ScriptLanguageResolver.detectByScript(outcome.finalText) {
-                        detCode = byScript.code
-                        detConf = byScript.confidence
-                    } else if ScriptLanguageResolver.isPureChineseCandidate(outcome.finalText, sourceHint: .auto) {
-                        detCode = "zh"
-                        detConf = 0.85
-                    } else if ScriptLanguageResolver.looksLikeLatin(outcome.finalText) {
-                        detCode = "la"
-                        detConf = 0.80
                     } else {
-                        let resolved = ScriptLanguageResolver.resolve(text: outcome.finalText, hint: .auto, candidates: [])
-                        detCode = resolved.code
-                        detConf = resolved.confidence
+                        let det = IOSOfflineLanguageDetector.detectBaseCode(outcome.finalText, configuredSource: .auto)
+                        detCode = det.code
+                        detConf = det.confidence
                     }
                     self.stateLock.lock()
                     let lockedCode = self.stickyTracker.observe(

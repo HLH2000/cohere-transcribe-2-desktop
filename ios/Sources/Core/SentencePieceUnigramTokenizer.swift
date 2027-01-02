@@ -275,7 +275,7 @@ public enum IOSOfflineLanguageDetector {
         "fr": ["je", "tu", "il", "elle", "nous", "vous", "ils", "les", "des", "une", "est", "pas", "pour", "dans", "avec", "mais", "sur", "sont", "cette", "tout", "bien", "bonjour", "merci", "très", "comme"],
         "de": ["ich", "du", "er", "sie", "wir", "ihr", "und", "das", "ist", "nicht", "mit", "auf", "für", "aber", "haben", "sind", "ein", "eine", "wie", "kann", "guten", "morgen", "danke", "bitte", "auch"],
         "es": ["el", "la", "los", "las", "del", "una", "por", "para", "con", "pero", "como", "está", "muy", "hola", "gracias", "qué", "este", "esta", "son", "todo", "nos", "más", "hay", "tiene", "donde"],
-        "it": ["il", "lo", "gli", "che", "non", "per", "con", "una", "sono", "della", "delle", "degli", "siamo", "questo", "questa", "anche", "come", "più", "molto", "grazie", "ciao", "hanno", "casa", "dove", "quando", "tutti", "chiesa", "città", "vaticano", "italia", "italiano", "italiana"],
+        "it": ["il", "lo", "gli", "che", "non", "per", "con", "una", "sono", "della", "delle", "degli", "siamo", "questo", "questa", "anche", "come", "più", "molto", "grazie", "ciao", "hanno", "casa", "dove", "quando", "tutti", "essere", "abbiamo", "buongiorno", "chiesa", "città", "vaticano", "italia", "italiano", "italiana", "dio", "signore", "gesù", "gesu", "cristo", "padre", "figlio", "spirito", "santo", "santa", "madre", "pace", "prega", "noi", "voi", "del", "dello", "nel", "nello", "nella", "nei", "negli", "nelle", "al", "allo", "alla", "ai", "agli", "alle", "dal", "dalla", "sul", "sulla", "fratelli", "sorelle", "grazia", "piena", "vergine", "preghiera", "benedetta", "benedetto", "frutto", "tuo", "tua", "tuoi", "nostro", "nostra", "nostri", "nostre", "cieli", "peccatori", "adesso", "morte", "oggi", "così", "cosi", "sempre", "mondo", "vita", "amore", "cuore", "popolo", "popoli", "anno", "festa", "messa", "vangelo", "parola", "lode", "rendiamo", "chiediamo", "siete", "è", "sei", "mia", "mio", "tutto", "tutta", "tutte", "questi", "queste", "quella", "quello"],
         "pt": ["não", "uma", "para", "com", "mais", "como", "mas", "são", "está", "muito", "você", "isso", "este", "esta", "pelo", "pela", "nosso", "obrigado", "obrigada", "bom", "dia", "tudo", "bem"],
         "nl": ["het", "een", "niet", "van", "dat", "zijn", "voor", "met", "maar", "ook", "naar", "deze", "hebben", "wat", "wij", "jij", "hoe", "waar", "goed", "dank", "wel", "nog", "kan", "worden"],
         "pl": ["nie", "się", "jest", "jak", "czy", "ale", "dla", "tak", "tylko", "bardzo", "tego", "ten", "mam", "mamy", "gdzie", "kiedy", "dobry", "dzień", "dziękuję", "proszę", "może", "już"],
@@ -314,6 +314,10 @@ public enum IOSOfflineLanguageDetector {
         }
         if lower.contains("c'est") || lower.contains("j'ai") || lower.contains("n'est") || lower.contains("qu'") {
             scores["fr", default: 0] += 3.0
+        }
+        if (lower.contains("ì") || lower.contains("ò") || lower.contains("à")) &&
+            (scores["fr"] ?? 0) == 0 && (scores["es"] ?? 0) == 0 && (scores["pt"] ?? 0) == 0 {
+            scores["it", default: 0] += 1.2
         }
 
         let words = lower.components(separatedBy: CharacterSet.letters.inverted).filter { !$0.isEmpty }
