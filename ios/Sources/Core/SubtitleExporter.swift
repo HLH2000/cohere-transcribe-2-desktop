@@ -267,7 +267,8 @@ public enum SubtitleExporter {
         speechProbProvider: (([Float]) -> Float)? = nil,
         maxSegmentMs: Int64 = 10_000,
         minSegmentMs: Int64 = 900,
-        pauseHangoverMs: Int64 = 420
+        pauseHangoverMs: Int64 = 420,
+        chantMode: Bool = false
     ) -> [TimedAudioSlice] {
         guard !samples.isEmpty, sampleRate > 0 else { return [] }
         let frameSize = 512
@@ -294,12 +295,14 @@ public enum SubtitleExporter {
         }
 
         let frameMs = Double(frameSize * 1000) / Double(sampleRate)
-        let startThresh: Float = 0.44
-        let endThresh: Float = 0.28
+        let startThresh: Float = chantMode ? 0.42 : 0.44
+        let endThresh: Float = chantMode ? 0.25 : 0.28
+        let effectiveHangoverMs = chantMode ? max(pauseHangoverMs, 850) : pauseHangoverMs
+        let effectiveMaxMs = chantMode ? min(maxSegmentMs, 8_000) : maxSegmentMs
         let preRollFrames = max(1, Int(160.0 / frameMs))
-        let hangoverFrames = max(2, Int(Double(pauseHangoverMs) / frameMs))
+        let hangoverFrames = max(2, Int(Double(effectiveHangoverMs) / frameMs))
         let minFrames = max(4, Int(Double(minSegmentMs) / frameMs))
-        let maxFrames = max(minFrames + 4, Int(Double(maxSegmentMs) / frameMs))
+        let maxFrames = max(minFrames + 4, Int(Double(effectiveMaxMs) / frameMs))
         let searchTailFrames = max(4, Int(1_500.0 / frameMs))
 
         var slices: [TimedAudioSlice] = []

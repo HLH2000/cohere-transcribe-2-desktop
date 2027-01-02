@@ -56,7 +56,7 @@ class AppUnitTest {
         assertEquals(TranslatorBackend.LOCAL_QWEN, TranslatorBackend.fromId("local_qwen"))
         assertEquals(TranslatorBackend.CUSTOM_API, TranslatorBackend.fromId("custom_api"))
         assertEquals(
-            setOf("zh-TW", "zh-CN", "en", "ja", "ko", "fr", "de", "es", "it", "pt", "nl", "pl", "el", "vi", "ar"),
+            setOf("zh-TW", "zh-CN", "en", "ja", "ko", "fr", "de", "es", "it", "la", "pt", "nl", "pl", "el", "vi", "ar"),
             TargetLanguage.entries.map { it.code }.toSet()
         )
     }

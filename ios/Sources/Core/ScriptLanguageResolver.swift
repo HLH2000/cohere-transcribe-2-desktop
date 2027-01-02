@@ -373,6 +373,87 @@ public enum ScriptLanguageResolver {
         isCjk(s) || isKana(s) || isHangul(s)
     }
 
+    private static let latinStopwords: Set<String> = [
+        "et", "in", "ad", "non", "est", "sunt", "qui", "quae", "quod", "cum",
+        "per", "pro", "sed", "ut", "ex", "ab", "deus", "dei", "deo", "deum",
+        "dominus", "domini", "domine", "dominum", "spiritus", "sanctus", "sancti",
+        "sancta", "maria", "iesus", "jesus", "christus", "christe", "kyrie",
+        "eleison", "amen", "alleluia", "miserere", "gloria", "pax", "pater",
+        "filius", "caeli", "terra", "nobis", "meis", "tuam", "meam", "saecula",
+        "saeculorum", "requiem", "dies", "irae", "agnus", "mundi", "peccata",
+        "mater", "ora", "regina", "salve", "ave", "magnificat", "laudate",
+        "benedicimus", "adoramus", "omnis", "ergo", "sum", "erat", "verbum",
+        "principio", "semper", "tibi", "mihi", "eius", "suis", "hoc", "haec", "illa"
+    ]
+    private static let italianStopwords: Set<String> = [
+        "il", "lo", "gli", "che", "non", "per", "con", "una", "sono", "della",
+        "delle", "degli", "siamo", "questo", "questa", "anche", "come", "più",
+        "molto", "grazie", "ciao", "hanno", "casa", "dove", "quando", "tutti",
+        "essere", "abbiamo", "buongiorno", "chiesa", "città", "vaticano",
+        "italia", "italiano", "italiana"
+    ]
+    private static let englishStopwords: Set<String> = [
+        "the", "and", "you", "that", "this", "have", "for", "not", "with", "are",
+        "from", "what", "about", "would", "there", "their", "your", "will", "can",
+        "they", "how", "today", "where", "when", "we", "is", "it", "was", "been"
+    ]
+    private static let frenchStopwords: Set<String> = [
+        "je", "tu", "il", "elle", "nous", "vous", "ils", "les", "des", "une",
+        "est", "pas", "pour", "dans", "avec", "mais", "sur", "sont", "cette",
+        "tout", "bien", "bonjour", "merci", "être", "avoir", "très", "comme"
+    ]
+    private static let germanStopwords: Set<String> = [
+        "ich", "du", "er", "sie", "wir", "ihr", "und", "das", "ist", "nicht",
+        "mit", "auf", "für", "aber", "haben", "sind", "ein", "eine", "wie",
+        "kann", "guten", "morgen", "danke", "bitte", "auch", "noch", "werden"
+    ]
+    private static let spanishStopwords: Set<String> = [
+        "el", "la", "los", "las", "del", "una", "por", "para", "con", "pero",
+        "como", "está", "muy", "hola", "gracias", "qué", "este", "esta", "son",
+        "todo", "nos", "más", "hay", "tiene", "buenos", "días", "donde"
+    ]
+    private static let latinSuffixes = ["orum", "arum", "ibus", "ntur", "avit", "ebit", "saeclum", "tur", "mur"]
+
+    public static func looksLikeLatin(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 4 else { return false }
+        if containsCjk(trimmed) || containsKana(trimmed) || containsHangul(trimmed) || containsArabic(trimmed) || containsGreek(trimmed) {
+            return false
+        }
+        let lower = trimmed.lowercased()
+        if lower.unicodeScalars.contains(where: { vietnameseChars.contains($0) || polishChars.contains($0) || spanishChars.contains($0) || portugueseChars.contains($0) || frenchChars.contains($0) }) {
+            return false
+        }
+        let hasGermanUmlaut = lower.unicodeScalars.contains(where: { germanChars.contains($0) })
+        if hasGermanUmlaut { return false }
+
+        var laScore: Float = 0
+        var itScore: Float = 0
+        var enScore: Float = 0.25
+        var frScore: Float = 0
+        var deScore: Float = 0
+        var esScore: Float = 0
+
+        let words = lower.split(whereSeparator: { !$0.isLetter }).map(String.init)
+        guard !words.isEmpty else { return false }
+        for w in words {
+            if latinStopwords.contains(w) { laScore += 1.5 }
+            if italianStopwords.contains(w) { itScore += 1.5 }
+            if englishStopwords.contains(w) { enScore += 1.5 }
+            if frenchStopwords.contains(w) { frScore += 1.5 }
+            if germanStopwords.contains(w) { deScore += 1.5 }
+            if spanishStopwords.contains(w) { esScore += 1.5 }
+            if w.count >= 6 && latinSuffixes.contains(where: { w.hasSuffix($0) }) {
+                laScore += 1.4
+            }
+            if (w.contains("ae") || w.contains("oe")) && w.count >= 4 && !w.hasPrefix("ae") && w != "does" && w != "goes" && w != "shoes" && w != "people" {
+                laScore += 0.8
+            }
+        }
+        let bestOther = max(itScore, enScore, frScore, deScore, esScore)
+        return laScore >= 1.5 && laScore > bestOther
+    }
+
     private static func detectEuropeanDiacritics(_ text: String) -> ResolvedLanguage? {
         if text.unicodeScalars.contains(where: { germanChars.contains($0) }) { return ResolvedLanguage(code: "de", confidence: 0.70) }
         if text.unicodeScalars.contains(where: { spanishChars.contains($0) }) { return ResolvedLanguage(code: "es", confidence: 0.70) }

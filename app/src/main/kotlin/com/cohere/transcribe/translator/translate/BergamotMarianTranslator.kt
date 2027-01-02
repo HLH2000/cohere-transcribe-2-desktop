@@ -106,6 +106,7 @@ object BergamotLanguageRouter {
         TargetLanguage.DE -> "de"
         TargetLanguage.ES -> "es"
         TargetLanguage.IT -> "it"
+        TargetLanguage.LA -> "la"
         TargetLanguage.PT -> "pt"
         TargetLanguage.NL -> "nl"
         TargetLanguage.PL -> "pl"
@@ -455,6 +456,9 @@ class BergamotMarianTranslator(private val context: Context) : Closeable {
         val cleanText = text.trim()
         if (cleanText.isEmpty()) {
             return@withContext TranslationOutput("", detectedCode, "MarianMT / Bergamot", 0f)
+        }
+        if (detectedCode.startsWith("la", ignoreCase = true) || sourceHint == CohereLanguage.LA || targetLanguage == TargetLanguage.LA) {
+            throw UnsupportedOperationException("Bergamot 不支援拉丁文")
         }
 
         val installedNow = _installedPairs.value

@@ -290,7 +290,7 @@ public final class SenseVoiceFbankExtractor {
         1127.0 * log(1.0 + hz / 700.0)
     }
 
-    private static func buildKaldiMelBank(
+    static func buildKaldiMelBank(
         numBins: Int,
         nFft: Int,
         sampleRate: Int,

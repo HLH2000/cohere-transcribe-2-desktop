@@ -16,7 +16,85 @@ public final class IOSLiveController {
     private let clauseTranslator = IncrementalClauseTranslator()
     private var utteranceSeq: UInt64 = 0
 
-    private var activeVad: SileroVadEngine?
+    private final class DualVadBox {
+        private let lock = NSLock()
+        private var silero: SileroVadEngine?
+        private var fireRed: FireRedVadEngine?
+        private let fireRedLoader: () -> FireRedVadEngine?
+        private var fireRedAttempted = false
+        private var fireRedFailed = false
+        private var closed = false
+        private var activeChant = false
+
+        init(silero: SileroVadEngine?, initialChant: Bool, fireRedLoader: @escaping () -> FireRedVadEngine?) {
+            self.silero = silero
+            self.activeChant = initialChant
+            self.fireRedLoader = fireRedLoader
+        }
+
+        func setChantMode(_ isChant: Bool) {
+            lock.lock()
+            activeChant = isChant
+            lock.unlock()
+        }
+
+        func activeLabel(isChant: Bool) -> String {
+            lock.lock()
+            defer { lock.unlock() }
+            if isChant && !fireRedFailed {
+                return "FireRedVAD (聖歌/合唱)"
+            }
+            if silero != nil {
+                return "Silero VAD v5 (ONNX)"
+            }
+            return "Energy VAD"
+        }
+
+        func predict(frame: [Float], fallback: EnergyVadDetector) -> Float {
+            lock.lock()
+            if closed {
+                lock.unlock()
+                return fallback.adaptiveSpeechProbability(frame: frame)
+            }
+            let wantChant = activeChant
+            if wantChant {
+                if !fireRedAttempted {
+                    fireRedAttempted = true
+                    let loaded = fireRedLoader()
+                    fireRed = loaded
+                    fireRedFailed = (loaded == nil)
+                }
+                if let fr = fireRed {
+                    lock.unlock()
+                    return (try? fr.predictSpeechProbability(frame512: frame)) ?? fallback.adaptiveSpeechProbability(frame: frame)
+                }
+            }
+            let sil = silero
+            lock.unlock()
+            if let sil {
+                return (try? sil.predictSpeechProbability(frame512: frame)) ?? fallback.adaptiveSpeechProbability(frame: frame)
+            }
+            return fallback.adaptiveSpeechProbability(frame: frame)
+        }
+
+        func close() {
+            lock.lock()
+            if closed {
+                lock.unlock()
+                return
+            }
+            closed = true
+            let s = silero
+            let f = fireRed
+            silero = nil
+            fireRed = nil
+            lock.unlock()
+            f?.close()
+            s?.close()
+        }
+    }
+
+    private var activeDualVad: DualVadBox?
     private var activeSegmenter: LiveSpeechSegmenter?
     private var energyFallback: EnergyVadDetector?
     private var isPaused = false
@@ -26,6 +104,7 @@ public final class IOSLiveController {
     private var lastUiPushNs: UInt64 = 0
     private var lastConfigSyncNs: UInt64 = 0
     private var lastPushedAutoStatus: String = ""
+    private var lastVadLabel: String = ""
     private var asrRtfEma: Double = 0.25
     private var lastInterimFastLane: Bool = false
     private var interimTxTask: Task<Void, Never>?
@@ -94,23 +173,20 @@ public final class IOSLiveController {
         lastConfiguredSource = hub.prefs.sourceLanguage
         stateLock.unlock()
 
-        let vad = hub.openSileroVadOrNil()
-        activeVad = vad
         let vadConfig = hub.prefs.currentVadConfig()
+        let initialChant = vadConfig.autoVadProfile == .chant
+        let vad = hub.openSileroVadOrNil()
+        let hubRef = hub
+        let dualVad = DualVadBox(silero: vad, initialChant: initialChant) {
+            hubRef.openFireRedVadOrNil()
+        }
+        activeDualVad = dualVad
         let fallback = EnergyVadDetector()
         energyFallback = fallback
-        let vadName: String
-        let segmenter: LiveSpeechSegmenter
-        if let vad {
-            vadName = "Silero VAD v5 (ONNX)"
-            segmenter = LiveSpeechSegmenter(config: vadConfig) { frame in
-                (try? vad.predictSpeechProbability(frame512: frame)) ?? fallback.adaptiveSpeechProbability(frame: frame)
-            }
-        } else {
-            vadName = "Energy VAD"
-            segmenter = LiveSpeechSegmenter(config: vadConfig) { frame in
-                fallback.adaptiveSpeechProbability(frame: frame)
-            }
+        let vadName = dualVad.activeLabel(isChant: initialChant)
+        lastVadLabel = vadName
+        let segmenter = LiveSpeechSegmenter(config: vadConfig) { frame in
+            dualVad.predict(frame: frame, fallback: fallback)
         }
         activeSegmenter = segmenter
 
@@ -217,8 +293,8 @@ public final class IOSLiveController {
 
         micCapture.stop()
         broadcastRx.stop()
-        activeVad?.close()
-        activeVad = nil
+        activeDualVad?.close()
+        activeDualVad = nil
         activeSegmenter = nil
         energyFallback = nil
 
@@ -244,7 +320,19 @@ public final class IOSLiveController {
         let nowNs = DispatchTime.now().uptimeNanoseconds
         if lastConfigSyncNs == 0 || nowNs - lastConfigSyncNs >= 500_000_000 {
             lastConfigSyncNs = nowNs
-            seg.config = hub.prefs.currentVadConfig()
+            let cfg = hub.prefs.currentVadConfig()
+            seg.config = cfg
+            let isChant = cfg.autoVadProfile == .chant
+            if let dual = activeDualVad {
+                dual.setChantMode(isChant)
+                let newLabel = dual.activeLabel(isChant: isChant)
+                if newLabel != lastVadLabel {
+                    lastVadLabel = newLabel
+                    Task { @MainActor [weak self] in
+                        self?.hub.liveState.vadBackendName = newLabel
+                    }
+                }
+            }
             stateLock.lock()
             let rtf = asrRtfEma
             let fastLane = lastInterimFastLane
@@ -320,14 +408,25 @@ public final class IOSLiveController {
                     }
                     let thText = String(format: "%.2f", tel.effectiveStartThreshold)
                     let rateText = String(format: "%.1fHz", tel.syllabicRateHz)
-                    autoStatus = iosPickText(
-                        lang,
-                        zhTW: "Auto-VAD v4.0 • \(regimeLabel) • \(paceLabel) \(rateText) • 閾值 \(thText) • \(tel.effectiveHangoverMs)ms",
-                        en: "Auto-VAD v4.0 • \(regimeLabel) • \(paceLabel) \(rateText) • th \(thText) • \(tel.effectiveHangoverMs)ms",
-                        ja: "Auto-VAD v4.0 • \(regimeLabel) • \(paceLabel) \(rateText) • 閾値 \(thText) • \(tel.effectiveHangoverMs)ms",
-                        ko: "Auto-VAD v4.0 • \(regimeLabel) • \(paceLabel) \(rateText) • 임계 \(thText) • \(tel.effectiveHangoverMs)ms",
-                        zhCN: "Auto-VAD v4.0 • \(regimeLabel) • \(paceLabel) \(rateText) • 阈值 \(thText) • \(tel.effectiveHangoverMs)ms"
-                    )
+                    if tel.activeProfile == .chant {
+                        autoStatus = iosPickText(
+                            lang,
+                            zhTW: "聖歌／合唱模式 • FireRedVAD • 閾值 \(thText) • \(tel.effectiveHangoverMs)ms",
+                            en: "Chant / Choir • FireRedVAD • th \(thText) • \(tel.effectiveHangoverMs)ms",
+                            ja: "聖歌・合唱モード • FireRedVAD • 閾値 \(thText) • \(tel.effectiveHangoverMs)ms",
+                            ko: "성가/합창 모드 • FireRedVAD • 임계 \(thText) • \(tel.effectiveHangoverMs)ms",
+                            zhCN: "圣歌／合唱模式 • FireRedVAD • 阈值 \(thText) • \(tel.effectiveHangoverMs)ms"
+                        )
+                    } else {
+                        autoStatus = iosPickText(
+                            lang,
+                            zhTW: "Auto-VAD v4.0 • \(regimeLabel) • \(paceLabel) \(rateText) • 閾值 \(thText) • \(tel.effectiveHangoverMs)ms",
+                            en: "Auto-VAD v4.0 • \(regimeLabel) • \(paceLabel) \(rateText) • th \(thText) • \(tel.effectiveHangoverMs)ms",
+                            ja: "Auto-VAD v4.0 • \(regimeLabel) • \(paceLabel) \(rateText) • 閾値 \(thText) • \(tel.effectiveHangoverMs)ms",
+                            ko: "Auto-VAD v4.0 • \(regimeLabel) • \(paceLabel) \(rateText) • 임계 \(thText) • \(tel.effectiveHangoverMs)ms",
+                            zhCN: "Auto-VAD v4.0 • \(regimeLabel) • \(paceLabel) \(rateText) • 阈值 \(thText) • \(tel.effectiveHangoverMs)ms"
+                        )
+                    }
                 } else {
                     autoStatus = ""
                 }
@@ -409,6 +508,16 @@ public final class IOSLiveController {
 
     private func shouldUseSenseVoiceFor(_ configured: CohereLanguage) -> Bool {
         if hub.prefs.asrExecutionMode == .cohereOnly { return false }
+        if hub.loadedEngine != nil {
+            if hub.prefs.autoVadProfile == .chant { return false }
+            if configured == .it || configured == .la { return false }
+            stateLock.lock()
+            let locked = stickyTracker.lockedLanguage
+            stateLock.unlock()
+            if configured == .auto, let locked, !SenseVoiceEngine.isSupportedLanguage(locked) {
+                return false
+            }
+        }
         return hub.senseVoiceEngine != nil && SenseVoiceEngine.isSupportedLanguage(configured)
     }
 
@@ -434,6 +543,7 @@ public final class IOSLiveController {
         let tgtKey = targetLang.code
         let backendTag = backend.rawValue
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isChantMode = hub.prefs.autoVadProfile == .chant
         if bypassClauseCache {
             return try await hub.translationRouter.translate(
                 IOSTranslationRouter.RouteRequest(
@@ -452,6 +562,7 @@ public final class IOSLiveController {
                     bypassCache: false,
                     glossaryEntries: glossaryEntries,
                     glossaryHash: glossaryHash,
+                    chantMode: isChantMode,
                     onPartialTranslation: onPartialTranslation
                 )
             )
@@ -483,6 +594,7 @@ public final class IOSLiveController {
                     qwenUseMetal: qwenUseMetal,
                     glossaryEntries: glossaryEntries,
                     glossaryHash: glossaryHash,
+                    chantMode: isChantMode,
                     onPartialTranslation: onPartialTranslation
                 )
             )
@@ -517,6 +629,7 @@ public final class IOSLiveController {
                         qwenUseMetal: qwenUseMetal,
                         glossaryEntries: glossaryEntries,
                         glossaryHash: glossaryHash,
+                        chantMode: isChantMode,
                         onPartialTranslation: onPartialTranslation
                     )
                 )
@@ -554,6 +667,7 @@ public final class IOSLiveController {
         let convertZhTw = hub.prefs.convertChineseToTraditional
         let convertPartialTw = convertZhTw || targetLang == .zhTW
         let useSv = shouldUseSenseVoiceFor(configured) && hub.senseVoiceEngine != nil
+        let isChantMode = hub.prefs.autoVadProfile == .chant
         let maxCap = useSv ? Self.maxSvInterimSamples : Self.maxInterimSamples
 
         let clippedSamples: [Float]
@@ -587,8 +701,9 @@ public final class IOSLiveController {
             noSpeechProb = svRes.isSpeechEvent ? 0.05 : 0.85
         } else {
             guard let engine = hub.loadedEngine else { return }
+            let cohereSamples = isChantMode ? ChantAudioPreprocessor.preprocessForChant(clippedSamples) : clippedSamples
             guard let res = try? engine.transcribe(
-                audioSamples: clippedSamples,
+                audioSamples: cohereSamples,
                 language: effective,
                 mode: mode,
                 isCancelled: { [weak self] in
@@ -599,7 +714,8 @@ public final class IOSLiveController {
                     return cancel
                 },
                 enableRepetitionGuard: true,
-                maxTokensCap: 24
+                maxTokensCap: 24,
+                chantMode: isChantMode
             ) else { return }
             updateDynamicInterimCadence(res.rtf, fastLane: false)
             let rawInterimDisplay = sanitizer ? TranscriptSanitizer.clean(res.text) : res.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -626,7 +742,8 @@ public final class IOSLiveController {
             speechConfidence: noSpeechProb > 0.3 ? 0.5 : 0.85,
             snrDb: activeSegmenter?.autoVadTelemetry().snrDb ?? 15,
             expectedSource: configured,
-            lockedLanguage: lockedForInterim
+            lockedLanguage: lockedForInterim,
+            chantMode: isChantMode
         )
         guard !display.isEmpty else { return }
         activeSegmenter?.updateSemanticHint(display)
@@ -744,6 +861,7 @@ public final class IOSLiveController {
         let segConf = activeSegmenter?.lastEmittedSpeechConfidence ?? 1.0
         let segSnr = activeSegmenter?.lastEmittedSnrDb ?? 15.0
         let asrMode = hub.prefs.asrExecutionMode
+        let isChantMode = hub.prefs.autoVadProfile == .chant
         let glossaryEntries = hub.currentGlossaryEntries()
         let glossaryHash = hub.currentGlossaryHash()
 
@@ -769,10 +887,11 @@ public final class IOSLiveController {
                     speechConfidence: segConf,
                     snrDb: segSnr,
                     expectedSource: configured,
-                    lockedLanguage: lockedSv
+                    lockedLanguage: lockedSv,
+                    chantMode: isChantMode
                 )
 
-                if asrMode == .dualPreviewCohereFinal {
+                if asrMode == .dualPreviewCohereFinal && !isChantMode {
                     let preferSv = DualModelReconciler.shouldPreferSenseVoiceFinal(
                         svResult: svRes,
                         configuredSource: configured,
@@ -955,9 +1074,10 @@ public final class IOSLiveController {
 
         // Precision / Cohere-only / Steady Dual final pass
         guard let engine = hub.loadedEngine else { return }
+        let finalSamples = isChantMode ? ChantAudioPreprocessor.preprocessForChant(samples) : samples
         var lastPartialNs: UInt64 = 0
-        guard let asrRes = try? engine.transcribe(
-            audioSamples: samples,
+        guard var asrRes = try? engine.transcribe(
+            audioSamples: finalSamples,
             language: effective,
             mode: transcriptMode,
             onPartialText: { [weak self] partial in
@@ -987,7 +1107,8 @@ public final class IOSLiveController {
                     self?.hub.liveState.latestTtftMs = ttft
                 }
             },
-            enableRepetitionGuard: true
+            enableRepetitionGuard: true,
+            chantMode: isChantMode
         ) else {
             if let draft = svDraftForSteady, !draft.text.isEmpty && draft.isSpeech {
                 let (stitchedDraft, _) = stitchAndRecordOverlap(text: draft.text, reason: reason, hadOverlap: hadOverlap)
@@ -1045,14 +1166,41 @@ public final class IOSLiveController {
             return
         }
 
+        // Single pitch-preserving 1.35x WSOLA retry when Cohere returns blank on slow sustained chants
+        var rawFinal = sanitizer ? TranscriptSanitizer.clean(asrRes.text) : asrRes.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if isChantMode && rawFinal.isEmpty && finalSamples.count >= 16_000 {
+            let compressed = ChantAudioPreprocessor.timeCompressWsola(finalSamples, rate: 1.35)
+            if let retryRes = try? engine.transcribe(
+                audioSamples: compressed,
+                language: effective,
+                mode: transcriptMode,
+                isCancelled: { [weak self] in
+                    guard let self else { return true }
+                    self.stateLock.lock()
+                    let cancel = self.stopFlag
+                    self.stateLock.unlock()
+                    return cancel
+                },
+                enableRepetitionGuard: true,
+                chantMode: true
+            ) {
+                let retryClean = sanitizer ? TranscriptSanitizer.clean(retryRes.text) : retryRes.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !retryClean.isEmpty {
+                    asrRes = retryRes
+                    rawFinal = retryClean
+                }
+            }
+        }
+
         updateDynamicInterimCadence(asrRes.rtf, fastLane: false)
         stateLock.lock()
         let lockedLang = stickyTracker.lockedLanguage
         stateLock.unlock()
 
-        let rawFinal = sanitizer ? TranscriptSanitizer.clean(asrRes.text) : asrRes.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let alignedFinal = GlossaryBiasing.applyAsrAlignment(text: rawFinal, entries: glossaryEntries)
-        let localizedFinal = (convertPartialTw && ScriptLanguageResolver.isPureChineseCandidate(alignedFinal, sourceHint: configured))
+        let alignedLit = LiturgicalChantAligner.align(rawFinal, chantMode: isChantMode || configured == .la)
+        let alignedFinal = alignedLit?.canonicalLatin ?? GlossaryBiasing.applyAsrAlignment(text: rawFinal, entries: glossaryEntries)
+        let effectiveConfiguredForTx: CohereLanguage = alignedLit != nil ? .la : configured
+        let localizedFinal = (convertPartialTw && ScriptLanguageResolver.isPureChineseCandidate(alignedFinal, sourceHint: effectiveConfiguredForTx))
             ? OpenCcBundleLoader.shared.toTraditional(alignedFinal)
             : alignedFinal
         let coDisplay = TranscriptSanitizer.filterLiveTranscript(
@@ -1061,8 +1209,9 @@ public final class IOSLiveController {
             noSpeechProb: asrRes.noSpeechProb,
             speechConfidence: segConf,
             snrDb: segSnr,
-            expectedSource: configured,
-            lockedLanguage: lockedLang
+            expectedSource: effectiveConfiguredForTx,
+            lockedLanguage: lockedLang,
+            chantMode: isChantMode
         )
 
         let rawFinalDisplay: String
@@ -1114,7 +1263,7 @@ public final class IOSLiveController {
             reason: finalReason,
             readyNs: readyNs,
             queueWaitMs: queueWaitMs,
-            configured: configured,
+            configured: effectiveConfiguredForTx,
             stickyEnabled: stickyEnabled,
             autoTranslate: autoTranslate,
             targetLang: targetLang,

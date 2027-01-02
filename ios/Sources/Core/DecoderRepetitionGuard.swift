@@ -145,7 +145,8 @@ public enum TranscriptSanitizer {
         speechConfidence: Float = 1,
         snrDb: Float = 15,
         expectedSource: CohereLanguage = .auto,
-        lockedLanguage: CohereLanguage? = nil
+        lockedLanguage: CohereLanguage? = nil,
+        chantMode: Bool = false
     ) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
@@ -183,7 +184,8 @@ public enum TranscriptSanitizer {
         let words = lower.split(separator: " ").filter { part in
             part.unicodeScalars.contains(where: { CharacterSet.alphanumerics.contains($0) })
         }
-        if words.count >= 4 {
+        let minWordLoopCount = chantMode ? 5 : 4
+        if words.count >= minWordLoopCount {
             var freq: [Substring: Int] = [:]
             var topFreq = 0
             for w in words {
@@ -191,7 +193,7 @@ public enum TranscriptSanitizer {
                 freq[w] = c
                 if c > topFreq { topFreq = c }
             }
-            if topFreq >= 4 && Float(topFreq) / Float(words.count) >= 0.75 {
+            if topFreq >= minWordLoopCount && Float(topFreq) / Float(words.count) >= 0.75 {
                 return ""
             }
         }
@@ -200,18 +202,23 @@ public enum TranscriptSanitizer {
             return ""
         }
 
-        let isUncertain = snrDb < 8.5 || avgLogProb < -0.50 || noSpeechProb >= 0.12 || speechConfidence < 0.75
+        let isUncertain: Bool
+        if chantMode {
+            isUncertain = avgLogProb < -1.40 || noSpeechProb >= 0.55 || speechConfidence < 0.45
+        } else {
+            isUncertain = snrDb < 8.5 || avgLogProb < -0.50 || noSpeechProb >= 0.12 || speechConfidence < 0.75
+        }
         if isUncertain && (uncertainGhostExactPhrases.contains(normalizedPhrase) || uncertainGhostExactPhrases.contains(stripped)) {
             return ""
         }
 
-        if stripped.count <= 2 && (avgLogProb < -0.75 || snrDb < 6.0 || noSpeechProb >= 0.20) {
+        if stripped.count <= 2 && (avgLogProb < -0.75 || (!chantMode && snrDb < 6.0) || noSpeechProb >= 0.20) {
             return ""
         }
 
         let refLang: CohereLanguage? = expectedSource != .auto ? expectedSource : lockedLanguage
         if let refLang, stripped.count <= 6 {
-            let isCrossScriptUncertain = avgLogProb < -0.55 || snrDb < 8.0 || speechConfidence < 0.80
+            let isCrossScriptUncertain = avgLogProb < -0.55 || (!chantMode && snrDb < 8.0) || speechConfidence < 0.80
             if isCrossScriptUncertain {
                 let unexpectedArabic = refLang != .ar && ScriptLanguageResolver.containsArabic(cleaned)
                 let unexpectedGreek = refLang != .el && ScriptLanguageResolver.containsGreek(cleaned)

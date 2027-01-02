@@ -1193,14 +1193,21 @@ public final class IOSEngineHub: ObservableObject {
                     self.mediaProgress = 0.38
                 }
 
-                let vad = self.openSileroVadOrNil()
+                let isChantMedia = await MainActor.run { self.prefs.autoVadProfile == .chant }
+                let useSvFinal = useSvPrimary && !(hasCohere && (isChantMedia || sourceLang == .it || sourceLang == .la))
+                let fireRedVad = isChantMedia ? self.openFireRedVadOrNil() : nil
+                let vad = (fireRedVad == nil) ? self.openSileroVadOrNil() : nil
                 let slices = SubtitleExporter.sliceAudioByVad(
                     samples: samples,
                     sampleRate: 16_000,
-                    speechProbProvider: vad != nil ? { frame in
+                    speechProbProvider: fireRedVad != nil ? { frame in
+                        return (try? fireRedVad?.predictSpeechProbability(frame512: frame)) ?? 0
+                    } : (vad != nil ? { frame in
                         return (try? vad?.predictSpeechProbability(frame512: frame)) ?? 0
-                    } : nil
+                    } : nil),
+                    chantMode: isChantMedia
                 )
+                fireRedVad?.close()
                 vad?.close()
 
                 var results: [TimedTranscriptSegment] = []
@@ -1213,7 +1220,7 @@ public final class IOSEngineHub: ObservableObject {
                     if Task.isCancelled { throw CancellationError() }
                     let rawText: String
                     let asrMs: Int64
-                    if useSvPrimary, let sv = svRef {
+                    if useSvFinal, let sv = svRef {
                         let svLang: CohereLanguage = SenseVoiceEngine.isSupportedLanguage(sourceLang) ? sourceLang : .auto
                         let svRes = try await Task.detached(priority: .userInitiated) {
                             try sv.transcribe(audioSamples: slice.samples, language: svLang)
@@ -1223,23 +1230,46 @@ public final class IOSEngineHub: ObservableObject {
                         if !svRes.detectedLanguageCode.isEmpty { detectedCode = svRes.detectedLanguageCode }
                         if backendLabel.isEmpty { backendLabel = "SenseVoice-Small" }
                     } else if let eng = cohereRef {
-                        let asrRes = try await Task.detached(priority: .userInitiated) {
+                        let sliceSamples = isChantMedia ? ChantAudioPreprocessor.preprocessForChant(slice.samples) : slice.samples
+                        var asrRes = try await Task.detached(priority: .userInitiated) {
                             try eng.transcribe(
-                                audioSamples: slice.samples,
+                                audioSamples: sliceSamples,
                                 language: sourceLang,
                                 mode: transcriptMode,
                                 isCancelled: { Task.isCancelled },
-                                enableRepetitionGuard: repGuard
+                                enableRepetitionGuard: repGuard,
+                                chantMode: isChantMedia
                             )
                         }.value
-                        rawText = sanitizer ? TranscriptSanitizer.clean(asrRes.text) : asrRes.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        var cleanedText = sanitizer ? TranscriptSanitizer.clean(asrRes.text) : asrRes.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if isChantMedia && cleanedText.isEmpty && sliceSamples.count >= 16_000 {
+                            let compressed = ChantAudioPreprocessor.timeCompressWsola(sliceSamples, rate: 1.35)
+                            let retryRes = try await Task.detached(priority: .userInitiated) {
+                                try eng.transcribe(
+                                    audioSamples: compressed,
+                                    language: sourceLang,
+                                    mode: transcriptMode,
+                                    isCancelled: { Task.isCancelled },
+                                    enableRepetitionGuard: repGuard,
+                                    chantMode: true
+                                )
+                            }.value
+                            let retryClean = sanitizer ? TranscriptSanitizer.clean(retryRes.text) : retryRes.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !retryClean.isEmpty {
+                                asrRes = retryRes
+                                cleanedText = retryClean
+                            }
+                        }
+                        rawText = cleanedText
                         asrMs = asrRes.inferenceTimeMs
                     } else {
                         break
                     }
                     totalAsrMs += asrMs
                     if rawText.isEmpty { continue }
-                    let aligned = GlossaryBiasing.applyAsrAlignment(text: rawText, entries: glossaryEntries)
+                    let alignedLit = LiturgicalChantAligner.align(rawText, chantMode: isChantMedia || sourceLang == .la)
+                    let aligned = alignedLit?.canonicalLatin ?? GlossaryBiasing.applyAsrAlignment(text: rawText, entries: glossaryEntries)
+                    if alignedLit != nil { detectedCode = "la" }
                     let origDisplay = ((convertZhTw || targetLang == .zhTW) && ScriptLanguageResolver.isPureChineseCandidate(aligned, sourceHint: sourceLang))
                         ? OpenCcBundleLoader.shared.toTraditional(aligned)
                         : aligned
@@ -1250,7 +1280,7 @@ public final class IOSEngineHub: ObservableObject {
                         if let out = try? await self.translationRouter.translate(
                             IOSTranslationRouter.RouteRequest(
                                 text: aligned,
-                                sourceLanguage: sourceLang,
+                                sourceLanguage: alignedLit != nil ? .la : sourceLang,
                                 targetLanguage: targetLang,
                                 backend: backend,
                                 convertChineseToTraditional: convertZhTw,
@@ -1261,7 +1291,8 @@ public final class IOSEngineHub: ObservableObject {
                                 qwenVariant: qwenVariant,
                                 qwenUseMetal: qwenUseMetal,
                                 glossaryEntries: glossaryEntries,
-                                glossaryHash: glossaryHash
+                                glossaryHash: glossaryHash,
+                                chantMode: isChantMedia
                             )
                         ) {
                             translated = out.translatedText
@@ -1355,8 +1386,13 @@ public final class IOSEngineHub: ObservableObject {
         mediaStatusText = "已取消"
     }
 
-    public func openSileroVadOrNil() -> SileroVadEngine? {
+    nonisolated public func openSileroVadOrNil() -> SileroVadEngine? {
         guard let url = SileroVadEngine.bundledModelURL() else { return nil }
         return try? SileroVadEngine(modelURL: url)
+    }
+
+    nonisolated public func openFireRedVadOrNil() -> FireRedVadEngine? {
+        guard let url = FireRedVadEngine.bundledModelURL() else { return nil }
+        return try? FireRedVadEngine(modelURL: url)
     }
 }

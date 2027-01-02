@@ -342,8 +342,17 @@ class AcousticSpeechAnalyzer(
     fun fuseSpeechProbability(
         sileroProb: Float,
         metrics: FrameAcousticMetrics,
-        autoVadEnabled: Boolean
+        autoVadEnabled: Boolean,
+        chantMode: Boolean = false
     ): Float {
+        if (chantMode) {
+            // Only activate static bell / pure-tone suppression once the modulation ring has warmed up,
+            // so opening chant frames (where syllabicModStd == 0f) are never falsely attenuated.
+            if (modCount >= 8 && metrics.isValidSpectrum && metrics.syllabicModStd < 0.12f && metrics.tonalPeakRatio > 0.55f) {
+                return (sileroProb * 0.18f).coerceIn(0f, 1f)
+            }
+            return sileroProb.coerceIn(0f, 1f)
+        }
         if (!autoVadEnabled || !metrics.isValidSpectrum) return sileroProb.coerceIn(0f, 1f)
         val p = sileroProb.coerceIn(0.001f, 0.999f)
         val l0 = ln(p / (1f - p))
@@ -468,9 +477,16 @@ class AcousticSpeechAnalyzer(
             maxSnrDb: Float,
             peakFusedProb: Float,
             meanActiveFusedProb: Float,
-            meanSpeechBand: Float = 1f
+            meanSpeechBand: Float = 1f,
+            chantMode: Boolean = false
         ): Boolean {
             if (validSpecFrames < 3) return true
+            if (chantMode) {
+                if (meanSpeechBand < 0.14f) return false
+                if (meanFlatness > 0.68f && peakFusedProb < 0.80f) return false
+                if (meanTonal > 0.85f && peakFusedProb < 0.40f) return false
+                return true
+            }
             if (meanSpeechBand < 0.20f) return false
             if (meanFlatness > 0.55f && peakFusedProb < 0.84f) return false
             if (meanTonal > 0.66f && peakFusedProb < 0.92f) return false

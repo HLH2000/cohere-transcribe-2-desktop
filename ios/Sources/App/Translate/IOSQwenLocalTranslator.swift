@@ -144,6 +144,7 @@ public enum IOSQwenPromptHelper {
         case .de: return "German"
         case .es: return "Spanish"
         case .it: return "Italian"
+        case .la: return "Latin"
         case .pt: return "Portuguese"
         case .nl: return "Dutch"
         case .pl: return "Polish"

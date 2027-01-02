@@ -1489,6 +1489,10 @@ private fun DesktopSettingsTabHost(
         onAutoVadProfileChanged = {
             onAutoVadProfileChanged(it)
             hub.prefs.autoVadProfile = it
+            if (it == com.cohere.transcribe.core.AutoVadProfile.CHANT && !autoVadEnabled) {
+                onAutoVadEnabledChanged(true)
+                hub.prefs.autoVadEnabled = true
+            }
             hub.invalidateVadConfigCache()
         },
         vadThreshold = vadThreshold,
@@ -3967,6 +3971,13 @@ private fun ModelsAndSettingsPane(
                                 }) {
                                     Text(pickText(lang, "+ 技術 / 專有名詞", "+ Tech/Terms", "+ 技術用語", "+ 기술/전문어", "+ 技术/专有名词"), fontSize = 11.sp)
                                 }
+                                OutlinedButton(onClick = {
+                                    val next = listOf(userGlossaryText.trim(), com.cohere.transcribe.core.GlossaryBiasing.PRESET_LITURGICAL_CHANT)
+                                        .filter { it.isNotEmpty() }.joinToString("\n\n")
+                                    onUserGlossaryTextChanged(next)
+                                }) {
+                                    Text(pickText(lang, "+ 天主教聖歌禮儀詞表", "+ Sacred Chant", "+ 聖歌・典礼用語", "+ 성가/전례 용어", "+ 天主教圣歌礼仪词表"), fontSize = 11.sp)
+                                }
                                 if (userGlossaryText.isNotBlank()) {
                                     TextButton(onClick = { onUserGlossaryTextChanged("") }) {
                                         Text(pickText(lang, "清空詞表", "Clear", "消去", "비우기", "清空词表"), fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
@@ -4650,6 +4661,7 @@ private fun ModelsAndSettingsPane(
                                                     com.cohere.transcribe.core.AutoVadProfile.DELIBERATE -> pickText(lang, "長輩慢速演講", "Deliberate / Elder", "ゆっくり・講演", "느린 말/연설", "长辈慢速演讲")
                                                     com.cohere.transcribe.core.AutoVadProfile.NORMAL -> pickText(lang, "標準對話", "Normal Conversation", "標準会話", "표준 대화", "标准对话")
                                                     com.cohere.transcribe.core.AutoVadProfile.FAST -> pickText(lang, "快速直播", "Fast / Stream", "早口・配信", "빠른 말/방송", "快速直播")
+                                                    com.cohere.transcribe.core.AutoVadProfile.CHANT -> pickText(lang, "聖歌／合唱模式", "Chant / Choir", "聖歌・合唱", "성가/합창", "圣歌／合唱模式")
                                                 },
                                                 fontSize = 11.5.sp
                                             )

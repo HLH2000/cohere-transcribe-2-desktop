@@ -41,7 +41,12 @@ public final class CohereTokenizer {
     /// Builds the 6-token Cohere Transcribe 2.0 prompt:
     /// `▁`, `<|startofcontext|>`, `<|startoftranscript|>`, `<|pnc|>`, `<|{mode}|>`, `<|{lang}|>`
     public func buildV2PromptIds(language: CohereLanguage, mode: TranscriptMode = .clean) throws -> [Int64] {
-        let langTag = (language == .auto) ? "unklang" : language.code
+        let langTag: String
+        switch language {
+        case .auto: langTag = "unklang"
+        case .la: langTag = "it"
+        default: langTag = language.code
+        }
         let tokens = [
             "\u{2581}",
             "<|startofcontext|>",

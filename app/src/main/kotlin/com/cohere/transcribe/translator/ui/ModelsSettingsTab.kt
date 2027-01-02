@@ -835,6 +835,11 @@ fun ModelsSettingsTab(
                                     .filter { it.isNotEmpty() }.joinToString("\n\n")
                                 onUserGlossaryTextChanged(next)
                             }) { Text("+ 技術詞彙", fontSize = 11.sp) }
+                            OutlinedButton(onClick = {
+                                val next = listOf(state.userGlossaryText.trim(), com.cohere.transcribe.core.GlossaryBiasing.PRESET_LITURGICAL_CHANT)
+                                    .filter { it.isNotEmpty() }.joinToString("\n\n")
+                                onUserGlossaryTextChanged(next)
+                            }) { Text(pickText(lang, "+ 天主教聖歌禮儀", "+ Sacred Chant", "+ 聖歌・典礼", "+ 성가/전례", "+ 天主教圣歌礼仪"), fontSize = 11.sp) }
                             if (state.userGlossaryText.isNotBlank()) {
                                 TextButton(onClick = { onUserGlossaryTextChanged("") }) {
                                     Text(pickText(lang, "清空", "Clear", "消去", "비우기", "清空"), fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
@@ -1450,6 +1455,7 @@ fun ModelsSettingsTab(
                                                 com.cohere.transcribe.core.AutoVadProfile.DELIBERATE -> pickText(lang, "長輩慢速", "Slow/Elder", "ゆっくり", "느린 말", "长辈慢速")
                                                 com.cohere.transcribe.core.AutoVadProfile.NORMAL -> pickText(lang, "標準對話", "Normal", "標準会話", "표준 대화", "标准对话")
                                                 com.cohere.transcribe.core.AutoVadProfile.FAST -> pickText(lang, "快速直播", "Fast", "早口・配信", "빠른 말", "快速直播")
+                                                com.cohere.transcribe.core.AutoVadProfile.CHANT -> pickText(lang, "聖歌／合唱", "Chant/Choir", "聖歌・合唱", "성가/합창", "圣歌／合唱")
                                             },
                                             fontSize = 11.5.sp
                                         )

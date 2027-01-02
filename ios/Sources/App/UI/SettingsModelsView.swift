@@ -273,6 +273,13 @@ struct SettingsModelsView: View {
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
+                        Button(iosPickText(lang, zhTW: "聖歌禮儀", en: "Liturgical Chant", ja: "聖歌・典礼", ko: "성가/전례", zhCN: "圣歌礼仪")) {
+                            prefs.userGlossaryText = prefs.userGlossaryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                ? GlossaryBiasing.presetLiturgicalChant
+                                : "\(prefs.userGlossaryText)\n\(GlossaryBiasing.presetLiturgicalChant)"
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                         Button("清空", role: .destructive) {
                             prefs.userGlossaryText = ""
                         }
@@ -333,23 +340,27 @@ struct SettingsModelsView: View {
 
         Section(iosPickText(lang, zhTW: "自適應自動 VAD v4.0（免手動調整）", en: "Adaptive Auto-VAD v4.0", ja: "適応型自動 VAD v4.0", ko: "적응형 자동 VAD v4.0", zhCN: "自适应自动 VAD v4.0")) {
             Toggle(iosPickText(lang, zhTW: "啟用自動 VAD v4.0（多子演算法 + 音節率 + 語義尾音守護）", en: "Enable Auto-VAD v4.0 (multi-algo + syllabic rate + semantic guard)", ja: "自動 VAD v4.0 を有効化", ko: "자동 VAD v4.0 사용", zhCN: "启用自动 VAD v4.0"), isOn: $prefs.autoVadEnabled)
-            if prefs.autoVadEnabled {
-                Picker(iosPickText(lang, zhTW: "語速設定檔", en: "Pace Profile", ja: "話速プロファイル", ko: "말속도 프로필", zhCN: "语速配置"), selection: $prefs.autoVadProfile) {
-                    ForEach(AutoVadProfile.allCases) { profile in
-                        Text(profile.displayName(in: lang)).tag(profile)
-                    }
+            Picker(iosPickText(lang, zhTW: "模式設定檔", en: "Mode Profile", ja: "プロファイル", ko: "모드 프로필", zhCN: "模式配置"), selection: $prefs.autoVadProfile) {
+                ForEach(AutoVadProfile.allCases) { profile in
+                    Text(profile.displayName(in: lang)).tag(profile)
                 }
-                .pickerStyle(.segmented)
+            }
+            .onChange(of: prefs.autoVadProfile) { _, newProfile in
+                if newProfile == .chant && !prefs.autoVadEnabled {
+                    prefs.autoVadEnabled = true
+                }
             }
             Text(
                 !hub.liveState.autoVadStatus.isEmpty
                     ? hub.liveState.autoVadStatus
-                    : (prefs.autoVadEnabled
-                        ? iosPickText(lang, zhTW: "Auto-VAD v4.0 待命中：抗爆破音誤切、語義完整提早定稿、288ms 重疊縫合", en: "Auto-VAD v4.0 armed: plosive immunity, semantic endpoint guard, 288ms overlap stitch", ja: "Auto-VAD v4.0 待機中", ko: "Auto-VAD v4.0 대기 중", zhCN: "Auto-VAD v4.0 待命中")
-                        : iosPickText(lang, zhTW: "已切換為手動 VAD 模式", en: "Manual VAD mode active", ja: "手動 VAD モード", ko: "수동 VAD 모드", zhCN: "已切换为手动 VAD"))
+                    : (prefs.autoVadProfile == .chant
+                        ? iosPickText(lang, zhTW: "聖歌／合唱模式：自動啟用 FireRedVAD ONNX（抗混響、長尾音守護）", en: "Chant / Choir mode: uses FireRedVAD ONNX (reverb-resistant, long hangover)", ja: "聖歌・合唱モード：FireRedVAD ONNX 使用", ko: "성가/합창 모드: FireRedVAD ONNX 사용", zhCN: "圣歌／合唱模式：自动启用 FireRedVAD ONNX")
+                        : (prefs.autoVadEnabled
+                            ? iosPickText(lang, zhTW: "Auto-VAD v4.0 待命中：抗爆破音誤切、語義完整提早定稿、288ms 重疊縫合", en: "Auto-VAD v4.0 armed: plosive immunity, semantic endpoint guard, 288ms overlap stitch", ja: "Auto-VAD v4.0 待機中", ko: "Auto-VAD v4.0 대기 중", zhCN: "Auto-VAD v4.0 待命中")
+                            : iosPickText(lang, zhTW: "已切換為手動 VAD 模式", en: "Manual VAD mode active", ja: "手動 VAD モード", ko: "수동 VAD 모드", zhCN: "已切换为手动 VAD")))
             )
             .font(.caption2)
-            .foregroundColor(prefs.autoVadEnabled ? accent : .secondary)
+            .foregroundColor((prefs.autoVadEnabled || prefs.autoVadProfile == .chant) ? accent : .secondary)
 
             Toggle(strings.enableInterim, isOn: $prefs.liveInterimEnabled)
 

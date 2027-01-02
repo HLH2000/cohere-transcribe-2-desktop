@@ -395,7 +395,7 @@ final class CohereIOSTests: XCTestCase {
 
     @MainActor
     func testV3FeaturesAndClearSemantics() {
-        XCTAssertEqual(IOSMarianModelPack.allCases.count, 7)
+        XCTAssertEqual(IOSMarianModelPack.allCases.count, 8)
 
         let suiteName = "com.cohere.transcribe.tests.v3.\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suiteName) else {
@@ -1204,5 +1204,67 @@ final class CohereIOSTests: XCTestCase {
         XCTAssertEqual(Array(txtTsBytes.prefix(3)), [0xEF, 0xBB, 0xBF])
         let srtBytes = [UInt8](SubtitleExporter.encodeForFile(content: "1\n00:00:00,000 --> 00:00:01,000\nHi\n", format: .srt))
         XCTAssertNotEqual(Array(srtBytes.prefix(3)), [0xEF, 0xBB, 0xBF])
+    }
+
+    func testV38ChantLatinAndItalianRouting() {
+        XCTAssertEqual(CohereLanguage.la.code, "la")
+        XCTAssertEqual(TargetLanguage.la.code, "la")
+        XCTAssertEqual(TargetLanguage.la.toCohereLanguage(), .la)
+
+        // AutoVadProfile.chant telemetry
+        let chantSeg = LiveSpeechSegmenter(
+            config: VadConfig(autoVadEnabled: false, autoVadProfile: .chant),
+            speechProbProvider: { _ in 0.05 }
+        )
+        let tel = chantSeg.autoVadTelemetry()
+        XCTAssertTrue(tel.enabled)
+        XCTAssertEqual(tel.activeProfile, .chant)
+        XCTAssertEqual(tel.effectiveStartThreshold, 0.42, accuracy: 0.001)
+        XCTAssertEqual(tel.effectiveEndThreshold, 0.25, accuracy: 0.001)
+        XCTAssertEqual(tel.effectiveHangoverMs, 850)
+        XCTAssertEqual(tel.effectiveSoftSplitMs, 4_500)
+        XCTAssertEqual(tel.effectiveHardSplitMs, 8_000)
+
+        // LiturgicalChantAligner positives and negatives
+        let kyrie = LiturgicalChantAligner.align("Kyrie eleison, Christe eleison", chantMode: true)
+        XCTAssertNotNil(kyrie)
+        XCTAssertEqual(kyrie?.canonicalLatin, "Kyrie eleison, Christe eleison")
+        XCTAssertEqual(LiturgicalChantAligner.translateForTarget(kyrie!, targetCode: "zh-TW"), "上主，求祢垂憐，基督，求祢垂憐")
+        XCTAssertNotNil(LiturgicalChantAligner.align("Diesi e di esila, solvete come in favilla, testi da vit", chantMode: true))
+        XCTAssertNil(LiturgicalChantAligner.align("Buongiorno a tutti, benvenuti alla conferenza di Roma in Vaticano.", chantMode: true))
+        XCTAssertNil(LiturgicalChantAligner.align("Hello everyone, welcome back to our weekly standup meeting.", chantMode: true))
+
+        // ChantAudioPreprocessor HPF + WSOLA 1.35x
+        let n = 16_000
+        let tone = (0..<n).map { i in Float(0.25 * sin(2.0 * Double.pi * 500.0 * Double(i) / Double(n))) }
+        let compressed = ChantAudioPreprocessor.timeCompressWsola(tone, rate: 1.35, sampleRate: 16_000)
+        XCTAssertGreaterThan(compressed.count, Int(Float(n) / 1.35 * 0.85))
+        XCTAssertLessThan(compressed.count, Int(Float(n) / 1.35 * 1.15))
+
+        // ScriptLanguageResolver & IOSOfflineLanguageDetector
+        XCTAssertTrue(ScriptLanguageResolver.looksLikeLatin("Kyrie eleison, miserere nobis, in saecula saeculorum"))
+        XCTAssertFalse(ScriptLanguageResolver.looksLikeLatin("La chiesa in Città del Vaticano è molto bella"))
+        XCTAssertEqual(IOSOfflineLanguageDetector.detectBaseCode("Gloria in excelsis Deo", configuredSource: .auto).code, "la")
+        XCTAssertEqual(IOSOfflineLanguageDetector.detectBaseCode("Buongiorno, siamo arrivati in Italia per il concerto delle voci", configuredSource: .auto).code, "it")
+
+        // IOSMarianOnnxTranslator IT_EN & LA routing
+        let installed: Set<IOSMarianModelPack> = [.itEn, .mulEn, .enZh]
+        XCTAssertEqual(
+            IOSMarianOnnxTranslator.planRoute(sourceBase: "it", targetBase: "zh", targetLanguage: .zhTW, installedPacks: installed),
+            .pivotViaEnglish(firstPack: .itEn, secondPack: .enZh, secondPrefixTag: nil)
+        )
+        XCTAssertEqual(
+            IOSMarianOnnxTranslator.planRoute(sourceBase: "la", targetBase: "zh", targetLanguage: .zhTW, installedPacks: installed),
+            .pivotViaEnglish(firstPack: .mulEn, secondPack: .enZh, secondPrefixTag: nil)
+        )
+        if case .missingPacks(_, let reason) = IOSMarianOnnxTranslator.planRoute(sourceBase: "en", targetBase: "la", targetLanguage: .la, installedPacks: installed) {
+            XCTAssertNotNil(reason)
+        } else {
+            XCTFail("Expected unsupported target reason for ->la")
+        }
+
+        // Liturgical glossary preset
+        let entries = GlossaryBiasing.parse(GlossaryBiasing.presetLiturgicalChant)
+        XCTAssertFalse(entries.isEmpty)
     }
 }

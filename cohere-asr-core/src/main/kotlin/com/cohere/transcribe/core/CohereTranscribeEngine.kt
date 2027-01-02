@@ -269,7 +269,8 @@ class CohereTranscribeEngine(
         onChunkProgress: ((completedChunks: Int, totalChunks: Int) -> Unit)? = null,
         enableRepetitionGuard: Boolean = false,
         maxTokensCap: Int? = null,
-        enableConfidenceGuard: Boolean = true
+        enableConfidenceGuard: Boolean = true,
+        chantMode: Boolean = false
     ): TranscriptionResult = synchronized(lock) {
         check(!closed) { "CohereTranscribeEngine has already been closed" }
         val startNs = System.nanoTime()
@@ -341,7 +342,8 @@ class CohereTranscribeEngine(
                 isCancelled = isCancelled,
                 enableRepetitionGuard = enableRepetitionGuard,
                 maxTokensCap = maxTokensCap,
-                enableConfidenceGuard = enableConfidenceGuard
+                enableConfidenceGuard = enableConfidenceGuard,
+                chantMode = chantMode
             )
 
             encoderTimeNs += chunkMetrics.encoderTimeNs
@@ -353,7 +355,8 @@ class CohereTranscribeEngine(
             val rejectedByConfidence = enableConfidenceGuard && shouldRejectChunk(
                 tokenCount = tokenCountChunk,
                 avgLogProb = chunkMetrics.avgLogProb,
-                noSpeechProb = chunkMetrics.noSpeechProb
+                noSpeechProb = chunkMetrics.noSpeechProb,
+                chantMode = chantMode
             )
             if (!rejectedByConfidence && tokenCountChunk > 0) {
                 totalTokens += tokenCountChunk
@@ -418,7 +421,8 @@ class CohereTranscribeEngine(
         isCancelled: (() -> Boolean)?,
         enableRepetitionGuard: Boolean,
         maxTokensCap: Int? = null,
-        enableConfidenceGuard: Boolean = true
+        enableConfidenceGuard: Boolean = true,
+        chantMode: Boolean = false
     ): ChunkDecodeResult {
         val melShape = longArrayOf(1L, mel.numMels.toLong(), mel.numFrames.toLong())
         var encResult: OrtSession.Result? = null
@@ -496,7 +500,8 @@ class CohereTranscribeEngine(
             val prefillNoSpeechProb = stepStats.noSpeechProb
 
             // Abort immediately when the decoder predicts <|nospeech|> at step 0
-            if (noSpeechId != null && (stepStats.bestId == noSpeechId || (enableConfidenceGuard && prefillNoSpeechProb >= 0.60f))) {
+            val prefillNoSpeechLimit = if (chantMode) 0.78f else 0.60f
+            if (noSpeechId != null && (stepStats.bestId == noSpeechId || (enableConfidenceGuard && prefillNoSpeechProb >= prefillNoSpeechLimit))) {
                 decoderTimeNs = System.nanoTime() - decStartNs
                 return ChunkDecodeResult(
                     tokenIds = emptyList(),
@@ -530,7 +535,10 @@ class CohereTranscribeEngine(
                 sumLogProb += stepStats.bestLogProb.toDouble()
 
                 if (enableRepetitionGuard) {
-                    val trimLen = DecoderRepetitionGuard.detectLoopTrimLength(outputIds)
+                    val trimLen = DecoderRepetitionGuard.detectLoopTrimLength(
+                        tokenIds = outputIds,
+                        minNGramRepeats = if (chantMode) 4 else 3
+                    )
                     if (trimLen != null) {
                         while (outputIds.size > trimLen) {
                             outputIds.removeAt(outputIds.lastIndex)
@@ -688,9 +696,15 @@ class CohereTranscribeEngine(
         internal fun shouldRejectChunk(
             tokenCount: Int,
             avgLogProb: Float,
-            noSpeechProb: Float
+            noSpeechProb: Float,
+            chantMode: Boolean = false
         ): Boolean {
             if (tokenCount <= 0) return true
+            if (chantMode) {
+                if (noSpeechProb >= 0.78f) return true
+                if (avgLogProb < -1.80f) return true
+                return false
+            }
             if (noSpeechProb >= 0.60f) return true
             if (noSpeechProb >= 0.35f && avgLogProb < -0.95f) return true
             if (avgLogProb < -1.35f) return true

@@ -270,7 +270,8 @@ object SubtitleExporter {
         speechProbProvider: ((FloatArray) -> Float)? = null,
         maxSegmentMs: Long = 10_000L,
         minSegmentMs: Long = 900L,
-        pauseHangoverMs: Long = 420L
+        pauseHangoverMs: Long = 420L,
+        chantMode: Boolean = false
     ): List<TimedAudioSlice> {
         if (samples.isEmpty() || sampleRate <= 0) return emptyList()
         val frameSize = 512
@@ -293,12 +294,14 @@ object SubtitleExporter {
         }
 
         val frameMs = (frameSize * 1000.0) / sampleRate
-        val startThresh = 0.44f
-        val endThresh = 0.28f
+        val startThresh = if (chantMode) 0.42f else 0.44f
+        val endThresh = if (chantMode) 0.25f else 0.28f
+        val effectiveHangoverMs = if (chantMode) max(pauseHangoverMs, 850L) else pauseHangoverMs
+        val effectiveMaxMs = if (chantMode) min(maxSegmentMs, 8_000L) else maxSegmentMs
         val preRollFrames = max(1, (160.0 / frameMs).toInt())
-        val hangoverFrames = max(2, (pauseHangoverMs / frameMs).toInt())
+        val hangoverFrames = max(2, (effectiveHangoverMs / frameMs).toInt())
         val minFrames = max(4, (minSegmentMs / frameMs).toInt())
-        val maxFrames = max(minFrames + 4, (maxSegmentMs / frameMs).toInt())
+        val maxFrames = max(minFrames + 4, (effectiveMaxMs / frameMs).toInt())
         val searchTailFrames = max(4, (1_500.0 / frameMs).toInt())
 
         val slices = ArrayList<TimedAudioSlice>()

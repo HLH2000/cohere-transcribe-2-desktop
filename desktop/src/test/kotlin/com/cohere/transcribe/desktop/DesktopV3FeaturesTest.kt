@@ -70,7 +70,7 @@ class DesktopV3FeaturesTest {
             }
         }
         assertEquals(17, Ct2ModelPack.opusQuickPacks.size)
-        assertEquals(7, MarianModelPack.entries.size)
+        assertEquals(8, MarianModelPack.entries.size)
     }
 
     @Test
@@ -383,6 +383,70 @@ class DesktopV3FeaturesTest {
             assertEquals(com.cohere.transcribe.core.AutoVadProfile.DELIBERATE, reloaded.autoVadProfile)
         } finally {
             dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun v38ChantItalianAndLatinRouting() = runTest {
+        // MarianMT IT_EN pack exists and is preferred for Italian
+        val installedMarian = setOf(MarianModelPack.IT_EN, MarianModelPack.MUL_EN, MarianModelPack.EN_ZH)
+        val itRoute = com.cohere.transcribe.desktop.translate.DesktopMarianTranslator.planRoute(
+            sourceBase = "it",
+            targetBase = "zh",
+            targetLanguage = com.cohere.transcribe.desktop.translate.TargetLanguage.ZH_TW,
+            installedPacks = installedMarian
+        )
+        assertTrue(itRoute is com.cohere.transcribe.desktop.translate.MarianRoutePlan.PivotViaEnglish)
+        assertEquals(MarianModelPack.IT_EN, (itRoute as com.cohere.transcribe.desktop.translate.MarianRoutePlan.PivotViaEnglish).firstPack)
+        assertEquals(MarianModelPack.EN_ZH, itRoute.secondPack)
+
+        // Latin routes via MUL_EN when translating to zh, and rejects Latin as target
+        val laRoute = com.cohere.transcribe.desktop.translate.DesktopMarianTranslator.planRoute(
+            sourceBase = "la",
+            targetBase = "zh",
+            targetLanguage = com.cohere.transcribe.desktop.translate.TargetLanguage.ZH_TW,
+            installedPacks = installedMarian
+        )
+        assertTrue(laRoute is com.cohere.transcribe.desktop.translate.MarianRoutePlan.PivotViaEnglish)
+        assertEquals(MarianModelPack.MUL_EN, (laRoute as com.cohere.transcribe.desktop.translate.MarianRoutePlan.PivotViaEnglish).firstPack)
+
+        val toLatin = com.cohere.transcribe.desktop.translate.DesktopMarianTranslator.planRoute(
+            sourceBase = "en",
+            targetBase = "la",
+            targetLanguage = com.cohere.transcribe.desktop.translate.TargetLanguage.LA,
+            installedPacks = installedMarian
+        )
+        assertTrue(toLatin is com.cohere.transcribe.desktop.translate.MarianRoutePlan.MissingPacks)
+        assertNotNull((toLatin as com.cohere.transcribe.desktop.translate.MarianRoutePlan.MissingPacks).unsupportedReason)
+
+        // CTranslate2 rejects Latin and prioritizes OPUS_TC_BIG_IT_EN -> OPUS_EN_ZH over M2M100_418M under auto
+        val installedCt2 = setOf(Ct2ModelPack.OPUS_TC_BIG_IT_EN, Ct2ModelPack.OPUS_EN_ZH, Ct2ModelPack.M2M100_418M)
+        val ct2La = DesktopCTranslate2Translator.planRoute("la", "zh", installedCt2, preferredMode = "auto")
+        assertTrue(ct2La is com.cohere.transcribe.desktop.translate.Ct2RoutePlan.MissingPacks)
+        assertTrue((ct2La as com.cohere.transcribe.desktop.translate.Ct2RoutePlan.MissingPacks).recommendedPacks.isEmpty())
+
+        val ct2It = DesktopCTranslate2Translator.planRoute("it", "zh", installedCt2, preferredMode = "auto")
+        assertTrue(ct2It is com.cohere.transcribe.desktop.translate.Ct2RoutePlan.PivotViaEnglish)
+        assertEquals(Ct2ModelPack.OPUS_TC_BIG_IT_EN, (ct2It as com.cohere.transcribe.desktop.translate.Ct2RoutePlan.PivotViaEnglish).firstPack)
+        assertEquals(Ct2ModelPack.OPUS_EN_ZH, ct2It.secondPack)
+
+        // Tier-1 LiturgicalChantAligner short-circuits offline before external MT dispatch
+        val router = com.cohere.transcribe.desktop.translate.DesktopTranslationRouter()
+        try {
+            val out = router.translate(
+                com.cohere.transcribe.desktop.translate.DesktopTranslationRouter.RouteRequest(
+                    text = "Kyrie eleison",
+                    sourceLanguage = com.cohere.transcribe.core.CohereLanguage.LA,
+                    targetLanguage = com.cohere.transcribe.desktop.translate.TargetLanguage.ZH_TW,
+                    backend = DesktopTranslatorBackend.CTRANSLATE2,
+                    convertChineseToTraditional = true,
+                    chantMode = true
+                )
+            )
+            assertEquals("上主，求祢垂憐", out.translatedText)
+            assertEquals("la", out.detectedSourceLanguageCode)
+        } finally {
+            router.close()
         }
     }
 }

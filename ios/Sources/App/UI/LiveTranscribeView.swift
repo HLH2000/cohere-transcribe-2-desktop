@@ -284,6 +284,7 @@ struct LiveTranscribeView: View {
             case .de: newTarget = .de
             case .es: newTarget = .es
             case .it: newTarget = .it
+            case .la: newTarget = .la
             case .pt: newTarget = .pt
             case .nl: newTarget = .nl
             case .pl: newTarget = .pl

@@ -40,6 +40,7 @@ enum class TargetLanguage(
     DE("de", "德文", Locale.GERMANY),
     ES("es", "西班牙文", Locale.forLanguageTag("es-ES")),
     IT("it", "義大利文", Locale.ITALY),
+    LA("la", "拉丁文", Locale.forLanguageTag("la")),
     PT("pt", "葡萄牙文", Locale.forLanguageTag("pt-BR")),
     NL("nl", "荷蘭文", Locale.forLanguageTag("nl-NL")),
     PL("pl", "波蘭文", Locale.forLanguageTag("pl-PL")),
@@ -56,6 +57,7 @@ enum class TargetLanguage(
         DE -> CohereLanguage.DE
         ES -> CohereLanguage.ES
         IT -> CohereLanguage.IT
+        LA -> CohereLanguage.LA
         PT -> CohereLanguage.PT
         NL -> CohereLanguage.NL
         PL -> CohereLanguage.PL

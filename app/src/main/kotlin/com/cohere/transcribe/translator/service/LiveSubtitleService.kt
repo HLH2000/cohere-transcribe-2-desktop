@@ -130,7 +130,7 @@ class LiveSubtitleService : Service() {
     @Volatile private var lastHardSplitCommittedText: String = ""
     @Volatile private var nextSegmentHasOverlap: Boolean = false
     private var lastPushedLightTheme: Boolean = false
-    private var sileroVad: SileroVadEngine? = null
+    private var activeDualVad: AppEngineHub.DualVadHandle? = null
 
     private val isPaused = AtomicBoolean(false)
     private val stopFlag = AtomicBoolean(false)
@@ -424,9 +424,12 @@ class LiveSubtitleService : Service() {
         }
 
         readerJob = serviceScope.launch(Dispatchers.IO) {
-            val vad = hub.openSileroVadOrNull()
-            sileroVad = vad
-            val (segmenter, vadName) = hub.createSegmenter(vad)
+            val initChant = hub.prefs.autoVadProfile == com.cohere.transcribe.core.AutoVadProfile.CHANT
+            val silero = hub.openSileroVadOrNull()
+            val fireRed = if (initChant) hub.openFireRedVadOrNull() else null
+            val dualVad = AppEngineHub.DualVadHandle(hub, silero, fireRed)
+            activeDualVad = dualVad
+            val (segmenter, vadName) = hub.createDualSegmenter(dualVad)
             activeSegmenter = segmenter
             val initFastLane = shouldUseSenseVoiceFor(hub.prefs.sourceLanguage)
             lastInterimFastLane = initFastLane
@@ -514,9 +517,17 @@ class LiveSubtitleService : Service() {
                     val nowNs = System.nanoTime()
                     if (lastConfigSyncNs == 0L || nowNs - lastConfigSyncNs >= 500_000_000L) {
                         lastConfigSyncNs = nowNs
-                        segmenter.config = hub.currentVadConfig()
+                        val nextCfg = hub.currentVadConfig()
+                        val prevChant = segmenter.config.autoVadProfile == com.cohere.transcribe.core.AutoVadProfile.CHANT
+                        val nextChant = nextCfg.autoVadProfile == com.cohere.transcribe.core.AutoVadProfile.CHANT
+                        segmenter.config = nextCfg
+                        if (prevChant != nextChant) {
+                            val updatedName = dualVad.activeLabel(nextChant)
+                            hub.updateLiveOverlayState { it.copy(vadBackendName = updatedName) }
+                            overlay?.update(hub.liveOverlayState.value)
+                        }
                         val rtf = asrRtfEma
-                        val isFast = lastInterimFastLane || shouldUseSenseVoiceFor(hub.prefs.sourceLanguage)
+                        val isFast = !nextChant && (lastInterimFastLane || shouldUseSenseVoiceFor(hub.prefs.sourceLanguage))
                         segmenter.dynamicInterimCooldownMs = if (isFast) {
                             when {
                                 rtf > 0.75 -> -1
@@ -554,7 +565,16 @@ class LiveSubtitleService : Service() {
                         lastUiPushNs = nowNs
                         val tel = segmenter.autoVadTelemetry()
                         val lang = hub.uiLanguage.value.resolve()
-                        val autoStatus = if (tel.enabled) {
+                        val autoStatus = if (tel.activeProfile == com.cohere.transcribe.core.AutoVadProfile.CHANT) {
+                            pickText(
+                                lang,
+                                "FireRedVAD 聖歌／合唱 • 閾值 0.42 • ${tel.effectiveHangoverMs}ms • HPF 120Hz",
+                                "FireRedVAD Chant/Choir • th 0.42 • ${tel.effectiveHangoverMs}ms • HPF 120Hz",
+                                "FireRedVAD 聖歌・合唱 • 閾値 0.42 • ${tel.effectiveHangoverMs}ms",
+                                "FireRedVAD 성가/합창 • 임계 0.42 • ${tel.effectiveHangoverMs}ms",
+                                "FireRedVAD 圣歌／合唱 • 阈值 0.42 • ${tel.effectiveHangoverMs}ms • HPF 120Hz"
+                            )
+                        } else if (tel.enabled) {
                             val regimeLabel = when (tel.regime) {
                                 com.cohere.transcribe.core.AutoVadRegime.STUDIO_CLEAN -> pickText(lang, "棚內清晰", "Studio", "スタジオ", "스튜디오", "棚内清晰")
                                 com.cohere.transcribe.core.AutoVadRegime.BGM_MUSIC -> pickText(lang, "BGM音樂", "BGM", "BGM", "BGM", "BGM音乐")
@@ -633,8 +653,8 @@ class LiveSubtitleService : Service() {
                 runCatching { recorder.stop() }
                 runCatching { recorder.release() }
                 if (audioRecord === recorder) audioRecord = null
-                runCatching { vad?.close() }
-                if (sileroVad === vad) sileroVad = null
+                runCatching { dualVad.close() }
+                if (activeDualVad === dualVad) activeDualVad = null
             }
         }
     }
@@ -785,6 +805,14 @@ class LiveSubtitleService : Service() {
     private fun shouldUseSenseVoiceFor(configuredSource: CohereLanguage): Boolean {
         val mode = hub.prefs.asrExecutionMode
         if (mode == com.cohere.transcribe.core.AsrExecutionMode.COHERE_ONLY) return false
+        if (hub.prefs.autoVadProfile == com.cohere.transcribe.core.AutoVadProfile.CHANT) return false
+        if (configuredSource == CohereLanguage.IT || configuredSource == CohereLanguage.LA) return false
+        if (configuredSource == CohereLanguage.AUTO) {
+            val locked = synchronized(stickyLock) { stickyTracker.lockedLanguage }
+            if (locked != null && !com.cohere.transcribe.core.SenseVoiceEngine.isSupportedLanguage(locked)) {
+                return false
+            }
+        }
         return hub.senseVoiceEngine != null &&
             com.cohere.transcribe.core.SenseVoiceEngine.isSupportedLanguage(configuredSource)
     }
@@ -969,8 +997,9 @@ class LiveSubtitleService : Service() {
         var fallbackSvResult: com.cohere.transcribe.core.SenseVoiceResult? = null
         var fallbackSvText = ""
 
+        val isChantMode = hub.prefs.autoVadProfile == com.cohere.transcribe.core.AutoVadProfile.CHANT
         if (mode == com.cohere.transcribe.core.AsrExecutionMode.DUAL_PREVIEW_COHERE_FINAL) {
-            val mayPreferSv = sv != null && com.cohere.transcribe.core.SenseVoiceEngine.isSupportedLanguage(configuredSource) &&
+            val mayPreferSv = !isChantMode && sv != null && com.cohere.transcribe.core.SenseVoiceEngine.isSupportedLanguage(configuredSource) &&
                 (configuredSource == CohereLanguage.AUTO || configuredSource == CohereLanguage.ZH || effectiveSource == CohereLanguage.ZH)
             if (mayPreferSv && sv != null) {
                 val svRes = runCatching { sv.transcribe(segment.samples, svLang) }.getOrNull()
@@ -1128,7 +1157,9 @@ class LiveSubtitleService : Service() {
             onFirstToken = { ttft ->
                 hub.updateLiveOverlayState { it.copy(latestTtftMs = ttft) }
             },
-            isCancelled = { stopFlag.get() }
+            isCancelled = { stopFlag.get() },
+            chantMode = isChantMode,
+            allowBlankWsolaRetry = (isChantMode && segment.speechConfidence >= 0.70f)
         )
 
         if (asrOnly == null) {
@@ -1164,7 +1195,8 @@ class LiveSubtitleService : Service() {
             speechConfidence = segment.speechConfidence,
             snrDb = segment.snrDb,
             expectedSource = configuredSource,
-            lockedLanguage = lockedLang
+            lockedLanguage = lockedLang,
+            chantMode = isChantMode
         )
         if (filteredFinal.isBlank()) {
             if (fallbackSvResult != null && fallbackSvText.isNotBlank()) {
@@ -1678,8 +1710,8 @@ class LiveSubtitleService : Service() {
             runCatching { rec.release() }
         }
 
-        val vad = sileroVad
-        sileroVad = null
+        val vad = activeDualVad
+        activeDualVad = null
         if (vad != null) {
             runCatching { vad.close() }
         }

@@ -55,8 +55,22 @@ object OfflineLanguageDetector {
         ),
         "it" to setOf(
             "il", "lo", "gli", "che", "non", "per", "con", "una", "sono", "della",
-            "questo", "questa", "anche", "come", "più", "molto", "grazie", "ciao",
-            "hanno", "casa", "dove", "quando", "tutti", "essere", "abbiamo", "buongiorno"
+            "delle", "degli", "siamo", "questo", "questa", "anche", "come", "più",
+            "molto", "grazie", "ciao", "hanno", "casa", "dove", "quando", "tutti",
+            "essere", "abbiamo", "buongiorno", "chiesa", "città", "vaticano",
+            "italia", "italiano", "italiana"
+        ),
+        "la" to setOf(
+            "et", "in", "ad", "non", "est", "sunt", "qui", "quae", "quod", "cum",
+            "per", "pro", "sed", "ut", "ex", "ab", "deus", "dei", "deo", "deum",
+            "dominus", "domini", "domine", "dominum", "spiritus", "sanctus", "sancti",
+            "sancta", "maria", "iesus", "jesus", "christus", "christe", "kyrie",
+            "eleison", "amen", "alleluia", "miserere", "gloria", "pax", "pater",
+            "filius", "caeli", "terra", "nobis", "meis", "tuam", "meam", "saecula",
+            "saeculorum", "requiem", "dies", "irae", "agnus", "mundi", "peccata",
+            "mater", "ora", "regina", "salve", "ave", "magnificat", "laudate",
+            "benedicimus", "adoramus", "omnis", "ergo", "sum", "erat", "verbum",
+            "principio", "semper", "tibi", "mihi", "eius", "suis", "hoc", "haec", "illa"
         ),
         "pt" to setOf(
             "não", "uma", "para", "com", "mais", "como", "mas", "são", "está",
@@ -80,6 +94,8 @@ object OfflineLanguageDetector {
         )
     )
 
+    private val LATIN_SUFFIXES = arrayOf("orum", "arum", "ibus", "ntur", "avit", "ebit", "saeclum")
+    private val LATIN_SHORT_VERBAL_SUFFIXES = arrayOf("tur", "mur")
     private val WORD_SPLIT_REGEX = Regex("[^\\p{L}]+")
 
     fun detect(
@@ -126,21 +142,25 @@ object OfflineLanguageDetector {
             )
         }
 
-        // 4. Score across the 9 supported Latin languages
+        // 4. Score across the 10 supported Latin-script languages (including Latin `la`)
         return detectLatinLanguage(clean)
     }
 
     fun detectLatinLanguage(text: String): Detection {
         val lower = text.lowercase(Locale.ROOT)
-        val scores = HashMap<String, Float>(12)
+        val scores = HashMap<String, Float>(14)
         for (lang in LATIN_STOPWORDS.keys) {
             scores[lang] = 0f
         }
 
+        var hasGermanUmlaut = false
         for (ch in lower) {
             if (ch in VIETNAMESE_CHARS) scores["vi"] = (scores["vi"] ?: 0f) + 3.5f
             if (ch in POLISH_CHARS) scores["pl"] = (scores["pl"] ?: 0f) + 3.5f
-            if (ch in GERMAN_CHARS) scores["de"] = (scores["de"] ?: 0f) + 2.5f
+            if (ch in GERMAN_CHARS) {
+                scores["de"] = (scores["de"] ?: 0f) + 2.5f
+                hasGermanUmlaut = true
+            }
             if (ch in SPANISH_CHARS) scores["es"] = (scores["es"] ?: 0f) + 3.0f
             if (ch in PORTUGUESE_CHARS) scores["pt"] = (scores["pt"] ?: 0f) + 3.0f
             if (ch in FRENCH_CHARS) scores["fr"] = (scores["fr"] ?: 0f) + 2.2f
@@ -159,6 +179,14 @@ object OfflineLanguageDetector {
                 if (w in stopSet) {
                     scores[lang] = (scores[lang] ?: 0f) + 1.5f
                 }
+            }
+            if (w.length >= 6 && LATIN_SUFFIXES.any { w.endsWith(it) }) {
+                scores["la"] = (scores["la"] ?: 0f) + 1.4f
+            } else if (w.length >= 6 && LATIN_SHORT_VERBAL_SUFFIXES.any { w.endsWith(it) }) {
+                scores["la"] = (scores["la"] ?: 0f) + 1.4f
+            }
+            if (!hasGermanUmlaut && (w.contains("ae") || w.contains("oe")) && w.length >= 4 && !w.startsWith("ae") && w != "does" && w != "goes" && w != "shoes" && w != "people") {
+                scores["la"] = (scores["la"] ?: 0f) + 0.8f
             }
         }
 

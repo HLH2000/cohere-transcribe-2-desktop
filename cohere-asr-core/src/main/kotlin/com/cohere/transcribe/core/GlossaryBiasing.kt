@@ -59,6 +59,26 @@ object GlossaryBiasing {
         オンデバイス -> 裝置端
     """.trimIndent()
 
+    val PRESET_LITURGICAL_CHANT: String = """
+        # 天主教聖歌 / 禮儀詞表
+        Kyrie eleison -> 上主，求祢垂憐
+        Christe eleison -> 基督，求祢垂憐
+        Agnus Dei -> 天主的羔羊
+        Sanctus -> 聖、聖、聖
+        Hosanna -> 賀三納
+        Alleluia -> 阿肋路亞
+        Miserere -> 求主垂憐
+        Requiem -> 安息彌撒
+        Dies irae -> 震怒之日
+        Ave Maria -> 萬福瑪利亞
+        Salve Regina -> 又聖母經
+        Magnificat -> 謝主曲
+        Vaticano -> 梵蒂岡
+        Cappella Sistina -> 西斯汀聖堂
+        Gregorian -> 額我略聖歌
+        Sistine Chapel -> 西斯汀聖堂
+    """.trimIndent()
+
     fun parse(raw: String): List<GlossaryEntry> {
         if (raw.isBlank()) return emptyList()
         val entries = ArrayList<GlossaryEntry>()

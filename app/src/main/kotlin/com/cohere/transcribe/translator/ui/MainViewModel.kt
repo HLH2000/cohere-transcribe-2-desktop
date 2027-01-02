@@ -38,6 +38,7 @@ import com.cohere.transcribe.translator.model.QwenLlmModelVariant
 import com.cohere.transcribe.translator.model.QwenModelDownloadManager
 import com.cohere.transcribe.translator.service.AndroidAsrBenchmarkReport
 import com.cohere.transcribe.translator.service.AndroidBenchmarkReport
+import com.cohere.transcribe.translator.service.AppEngineHub
 import com.cohere.transcribe.translator.service.LiveOverlayState
 import com.cohere.transcribe.translator.translate.BergamotBatchDownloadState
 import com.cohere.transcribe.translator.translate.TargetLanguage
@@ -191,7 +192,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var inferenceJob: Job? = null
     private var vadConsumerJob: Job? = null
     private var latencyTickerJob: Job? = null
-    private var inAppSileroVad: SileroVadEngine? = null
+    private var inAppDualVad: AppEngineHub.DualVadHandle? = null
     private var vadFinalChannel: Channel<Pair<SegmenterEvent.FinalSegment, Long>>? = null
     private var vadSignal: Channel<Unit>? = null
     private val pendingMicInterim = AtomicReference<SegmenterEvent.InterimSnapshot?>(null)
@@ -502,7 +503,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setAutoVadProfile(profile: com.cohere.transcribe.core.AutoVadProfile) {
         prefs.autoVadProfile = profile
-        _uiState.update { it.copy(autoVadProfile = profile) }
+        val enableAuto = if (profile == com.cohere.transcribe.core.AutoVadProfile.CHANT) true else prefs.autoVadEnabled
+        if (enableAuto != prefs.autoVadEnabled) {
+            prefs.autoVadEnabled = enableAuto
+        }
+        _uiState.update { it.copy(autoVadProfile = profile, autoVadEnabled = enableAuto) }
     }
 
     fun setOverlayHistoryLines(lines: Int) {
@@ -1199,9 +1204,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         recordJob = viewModelScope.launch {
+            val initChant = hub.prefs.autoVadProfile == com.cohere.transcribe.core.AutoVadProfile.CHANT
             val silero = hub.openSileroVadOrNull()
-            inAppSileroVad = silero
-            val (segmenter, vadName) = hub.createSegmenter(silero)
+            val fireRed = if (initChant) hub.openFireRedVadOrNull() else null
+            val dualVad = AppEngineHub.DualVadHandle(hub, silero, fireRed)
+            inAppDualVad = dualVad
+            val (segmenter, vadName) = hub.createDualSegmenter(dualVad)
             _uiState.update {
                 it.copy(
                     inAppVadBackendName = vadName,
@@ -1273,8 +1281,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } finally {
                 finalChannel.close()
                 signal.close()
-                runCatching { silero?.close() }
-                if (inAppSileroVad === silero) inAppSileroVad = null
+                runCatching { dualVad.close() }
+                if (inAppDualVad === dualVad) inAppDualVad = null
                 micStickyTracker.reset()
                 _uiState.update {
                     it.copy(
@@ -1322,8 +1330,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         vadConsumerJob?.cancel()
         recordJob = null
         vadConsumerJob = null
-        runCatching { inAppSileroVad?.close() }
-        inAppSileroVad = null
+        runCatching { inAppDualVad?.close() }
+        inAppDualVad = null
     }
 
     fun stopRecording() {

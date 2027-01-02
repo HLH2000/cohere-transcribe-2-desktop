@@ -270,7 +270,8 @@ public final class CohereTranscribeEngine {
         onChunkProgress: ((Int, Int) -> Void)? = nil,
         enableRepetitionGuard: Bool = false,
         maxTokensCap: Int? = nil,
-        enableConfidenceGuard: Bool = true
+        enableConfidenceGuard: Bool = true,
+        chantMode: Bool = false
     ) throws -> TranscriptionResult {
         lock.lock()
         defer { lock.unlock() }
@@ -350,7 +351,8 @@ public final class CohereTranscribeEngine {
                 isCancelled: isCancelled,
                 enableRepetitionGuard: enableRepetitionGuard,
                 maxTokensCap: maxTokensCap,
-                enableConfidenceGuard: enableConfidenceGuard
+                enableConfidenceGuard: enableConfidenceGuard,
+                chantMode: chantMode
             )
 
             encoderTimeNs += metrics.encoderNs
@@ -361,7 +363,8 @@ public final class CohereTranscribeEngine {
             let rejected = enableConfidenceGuard && Self.shouldRejectChunk(
                 tokenCount: metrics.tokenIds.count,
                 avgLogProb: metrics.avgLogProb,
-                noSpeechProb: metrics.noSpeechProb
+                noSpeechProb: metrics.noSpeechProb,
+                chantMode: chantMode
             )
             if !rejected && !metrics.tokenIds.isEmpty {
                 totalTokens += metrics.tokenIds.count
@@ -412,7 +415,8 @@ public final class CohereTranscribeEngine {
         isCancelled: (() -> Bool)?,
         enableRepetitionGuard: Bool,
         maxTokensCap: Int?,
-        enableConfidenceGuard: Bool
+        enableConfidenceGuard: Bool,
+        chantMode: Bool = false
     ) throws -> (tokenIds: [Int], encoderNs: UInt64, decoderNs: UInt64, avgLogProb: Float, noSpeechProb: Float) {
         let encStart = DispatchTime.now().uptimeNanoseconds
         let melData = mel.data.withUnsafeBufferPointer { Data(buffer: $0) }
@@ -468,7 +472,8 @@ public final class CohereTranscribeEngine {
         var stats = argmaxWithLogProb(ptr: prefillPtr, position: max(0, seqLen - 1), vocabSize: vocabSize, noSpeechId: noSpeechId)
         let prefillNoSpeechProb = stats.noSpeechProb
 
-        if let noSpeechId, (stats.bestId == noSpeechId || (enableConfidenceGuard && prefillNoSpeechProb >= 0.60)) {
+        let prefillNoSpeechLimit: Float = chantMode ? 0.78 : 0.60
+        if let noSpeechId, (stats.bestId == noSpeechId || (enableConfidenceGuard && prefillNoSpeechProb >= prefillNoSpeechLimit)) {
             let decoderNs = DispatchTime.now().uptimeNanoseconds - decStart
             return ([], encoderNs, decoderNs, -5.0, prefillNoSpeechProb)
         }
@@ -494,7 +499,10 @@ public final class CohereTranscribeEngine {
             outputIds.append(nextId)
             sumLogProb += Double(stats.bestLogProb)
 
-            if enableRepetitionGuard, let trimLen = DecoderRepetitionGuard.detectLoopTrimLength(tokenIds: outputIds) {
+            if enableRepetitionGuard, let trimLen = DecoderRepetitionGuard.detectLoopTrimLength(
+                tokenIds: outputIds,
+                minNGramRepeats: chantMode ? 4 : 3
+            ) {
                 if outputIds.count > trimLen {
                     outputIds.removeSubrange(trimLen..<outputIds.count)
                 }
@@ -573,9 +581,15 @@ public final class CohereTranscribeEngine {
     public static func shouldRejectChunk(
         tokenCount: Int,
         avgLogProb: Float,
-        noSpeechProb: Float
+        noSpeechProb: Float,
+        chantMode: Bool = false
     ) -> Bool {
         if tokenCount <= 0 { return true }
+        if chantMode {
+            if noSpeechProb >= 0.78 { return true }
+            if avgLogProb < -1.80 { return true }
+            return false
+        }
         if noSpeechProb >= 0.60 { return true }
         if noSpeechProb >= 0.35 && avgLogProb < -0.95 { return true }
         if avgLogProb < -1.35 { return true }

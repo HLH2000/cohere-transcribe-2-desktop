@@ -129,4 +129,35 @@ class AndroidV3FeaturesTest {
         )
         assertTrue(prompt.contains("クライアント -> 客戶端"))
     }
+
+    @Test
+    fun v38ChantLatinAndTargetLanguage() {
+        assertEquals("la", com.cohere.transcribe.translator.translate.TargetLanguage.LA.code)
+        val seg = com.cohere.transcribe.core.LiveSpeechSegmenter(
+            config = com.cohere.transcribe.core.VadConfig(
+                autoVadEnabled = false,
+                autoVadProfile = com.cohere.transcribe.core.AutoVadProfile.CHANT
+            ),
+            speechProbProvider = { 0.1f }
+        )
+        val tel = seg.autoVadTelemetry()
+        assertTrue(tel.enabled)
+        assertEquals(850, tel.effectiveHangoverMs)
+        assertEquals(0.42f, tel.effectiveStartThreshold, 1e-4f)
+
+        val aligned = com.cohere.transcribe.core.LiturgicalChantAligner.align("Kyrie eleison", chantMode = true)
+        assertTrue(aligned != null && aligned.zhTw == "上主，求祢垂憐")
+
+        val latinPrompt = com.cohere.transcribe.translator.translate.QwenPromptHelper.buildNonThinkingTranslationPrompt(
+            text = "Hello world",
+            sourceHint = com.cohere.transcribe.core.CohereLanguage.EN,
+            targetLanguage = com.cohere.transcribe.translator.translate.TargetLanguage.LA
+        )
+        assertTrue(latinPrompt.contains("Latin"))
+
+        val preset = com.cohere.transcribe.core.GlossaryBiasing.parse(
+            com.cohere.transcribe.core.GlossaryBiasing.PRESET_LITURGICAL_CHANT
+        )
+        assertTrue(preset.isNotEmpty())
+    }
 }

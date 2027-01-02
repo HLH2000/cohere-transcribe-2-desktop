@@ -32,7 +32,11 @@ class CohereTokenizer(
         language: CohereLanguage,
         mode: TranscriptMode = TranscriptMode.CLEAN
     ): LongArray {
-        val langTag = if (language == CohereLanguage.AUTO) "unklang" else language.code
+        val langTag = when (language) {
+            CohereLanguage.AUTO -> "unklang"
+            CohereLanguage.LA -> "it"
+            else -> language.code
+        }
         val tokens = listOf(
             "▁",
             "<|startofcontext|>",

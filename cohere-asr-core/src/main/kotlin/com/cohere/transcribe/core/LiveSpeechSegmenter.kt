@@ -29,7 +29,8 @@ enum class AutoVadProfile(val id: String) {
     AUTO("auto"),
     DELIBERATE("deliberate"),
     NORMAL("normal"),
-    FAST("fast");
+    FAST("fast"),
+    CHANT("chant");
 
     companion object {
         fun fromId(raw: String?): AutoVadProfile {
@@ -335,9 +336,11 @@ class LiveSpeechSegmenter(
             ambientProbEma < 0.18f -> AutoVadNoiseLevel.MODERATE
             else -> AutoVadNoiseLevel.BGM_NOISY
         }
+        val isChant = cfg.autoVadProfile == AutoVadProfile.CHANT
+        val effAutoVad = cfg.autoVadEnabled || isChant
         val pace = resolveSpeechPace()
         val regime = acousticAnalyzer.classifyRegime(ambientProbEma, ambientRmsEma)
-        if (!cfg.autoVadEnabled) {
+        if (!effAutoVad) {
             return AutoVadTelemetry(
                 enabled = false,
                 effectiveStartThreshold = cfg.startThreshold,
@@ -355,15 +358,15 @@ class LiveSpeechSegmenter(
                 activeProfile = cfg.autoVadProfile
             )
         }
-        val effStart = resolveAutoStartThreshold(regime)
-        val effEnd = resolveAutoEndThreshold(effStart)
+        val effStart = if (isChant) CHANT_START_THRESHOLD else resolveAutoStartThreshold(regime)
+        val effEnd = if (isChant) CHANT_END_THRESHOLD else resolveAutoEndThreshold(effStart)
         return AutoVadTelemetry(
             enabled = true,
             effectiveStartThreshold = effStart,
             effectiveEndThreshold = effEnd,
-            effectiveHangoverMs = resolveAutoHangoverMs(pace, regime),
-            effectiveSoftSplitMs = resolveAutoSoftSplitMs(pace),
-            effectiveHardSplitMs = resolveAutoHardSplitMs(pace),
+            effectiveHangoverMs = if (isChant) CHANT_HANGOVER_MS else resolveAutoHangoverMs(pace, regime),
+            effectiveSoftSplitMs = if (isChant) CHANT_SOFT_SPLIT_MS else resolveAutoSoftSplitMs(pace),
+            effectiveHardSplitMs = if (isChant) CHANT_HARD_SPLIT_MS else resolveAutoHardSplitMs(pace),
             ambientProbEma = ambientProbEma,
             ambientRmsEma = ambientRmsEma,
             noiseLevel = noise,
@@ -393,7 +396,7 @@ class LiveSpeechSegmenter(
 
     private fun resolveSpeechPace(): AutoVadPace {
         return when (config.autoVadProfile) {
-            AutoVadProfile.DELIBERATE -> AutoVadPace.DELIBERATE
+            AutoVadProfile.DELIBERATE, AutoVadProfile.CHANT -> AutoVadPace.DELIBERATE
             AutoVadProfile.NORMAL -> AutoVadPace.NORMAL
             AutoVadProfile.FAST -> AutoVadPace.FAST
             AutoVadProfile.AUTO -> when {
@@ -456,7 +459,8 @@ class LiveSpeechSegmenter(
         endExclusive: Int,
         effectiveEnd: Float,
         minSpeechFrames: Int,
-        useStrictFilter: Boolean
+        useStrictFilter: Boolean,
+        chantMode: Boolean = false
     ): SegmentQuality {
         if (endExclusive < minSpeechFrames) {
             return SegmentQuality(accepted = false, confidence = 0f, snrDb = -40f)
@@ -507,7 +511,8 @@ class LiveSpeechSegmenter(
             maxSnrDb = effSnr,
             peakFusedProb = peakFusedProb,
             meanActiveFusedProb = meanActiveProb,
-            meanSpeechBand = meanSpeechBand
+            meanSpeechBand = meanSpeechBand,
+            chantMode = chantMode
         )
         return SegmentQuality(accepted = gatePassed, confidence = meanActiveProb, snrDb = effSnr)
     }
@@ -592,10 +597,11 @@ class LiveSpeechSegmenter(
         val rms = EnergyVadDetector.computeRms(frame, frameSamples)
         lastFrameRms = rms
 
-        val autoVad = cfg.autoVadEnabled
+        val isChant = cfg.autoVadProfile == AutoVadProfile.CHANT
+        val autoVad = cfg.autoVadEnabled || isChant
         val metrics = acousticAnalyzer.analyzeFrame(frame, frameSamples, rms)
         lastSnrDb = metrics.snrDb
-        val prob = acousticAnalyzer.fuseSpeechProbability(rawProb, metrics, autoVad)
+        val prob = acousticAnalyzer.fuseSpeechProbability(rawProb, metrics, autoVad, chantMode = isChant)
         lastSpeechProb = prob
 
         val regime = acousticAnalyzer.classifyRegime(ambientProbEma, ambientRmsEma)
@@ -606,8 +612,14 @@ class LiveSpeechSegmenter(
         val softSplitFrames: Int
         val hardSplitFrames: Int
         val activePace = if (autoVad) resolveSpeechPace() else AutoVadPace.NORMAL
-        val sem = if (autoVad && inSpeech) semanticState else SemanticBoundaryState.NEUTRAL
-        if (autoVad) {
+        val sem = if (autoVad && !isChant && inSpeech) semanticState else SemanticBoundaryState.NEUTRAL
+        if (isChant) {
+            effectiveStart = CHANT_START_THRESHOLD
+            effectiveEnd = CHANT_END_THRESHOLD
+            hangoverFrames = max(1, (CHANT_HANGOVER_MS / frameMs).toInt())
+            softSplitFrames = max(minSpeechFrames + 1, (CHANT_SOFT_SPLIT_MS / frameMs).toInt())
+            hardSplitFrames = max(softSplitFrames + 1, (CHANT_HARD_SPLIT_MS / frameMs).toInt())
+        } else if (autoVad) {
             effectiveStart = resolveAutoStartThreshold(regime)
             effectiveEnd = resolveAutoEndThreshold(effectiveStart)
             var effHangoverMs = resolveAutoHangoverMs(activePace, regime)
@@ -649,10 +661,12 @@ class LiveSpeechSegmenter(
                 acousticAnalyzer.updateAmbientStats(metrics, rawProb, isSpeechActive = false)
             }
 
-            val energyGuardPassed = !autoVad || ambientRmsEma <= 0.015f ||
+            val energyGuardPassed = isChant || !autoVad || ambientRmsEma <= 0.015f ||
                 rms >= ambientRmsEma * 1.15f || prob >= effectiveStart + 0.12f ||
                 (metrics.isValidSpectrum && metrics.speechBandRatio >= 0.58f && metrics.spectralFlatness < 0.35f && rawProb >= 0.52f)
-            val reqStartFrames = if (
+            val reqStartFrames = if (isChant) {
+                2
+            } else if (
                 autoVad &&
                 metrics.isValidSpectrum &&
                 (regime == AutoVadRegime.BGM_MUSIC || regime == AutoVadRegime.REVERB_CROWD)
@@ -759,7 +773,7 @@ class LiveSpeechSegmenter(
         if (trailingSilenceFrames >= hangoverFrames) {
             val dropTail = (trailingSilenceFrames - tailKeepFrames).coerceAtLeast(0)
             val endExclusive = (currentCount - dropTail).coerceAtLeast(0)
-            val quality = evaluateSegmentQuality(endExclusive, effectiveEnd, minSpeechFrames, useStrictFilter)
+            val quality = evaluateSegmentQuality(endExclusive, effectiveEnd, minSpeechFrames, useStrictFilter, chantMode = isChant)
             if (quality.accepted) {
                 if (autoVad) recordEmittedSegment(endExclusive)
                 events.add(
@@ -771,7 +785,7 @@ class LiveSpeechSegmenter(
                         hasOverlapCarryover = false
                     )
                 )
-            } else if (autoVad && endExclusive >= minSpeechFrames) {
+            } else if (autoVad && !isChant && endExclusive >= minSpeechFrames) {
                 // False-alarm BGM/applause/bell burst rejected by quality gate: nudge ambient floor up immediately
                 ambientProbEma = min(0.35f, ambientProbEma + 0.04f)
             }
@@ -789,6 +803,7 @@ class LiveSpeechSegmenter(
 
         // 2. Prosodic soft-split (rejects 64ms plosive dips; deferred on dangling continuation words)
         val requiredAutoDipFrames = when {
+            isChant -> 6
             sem == SemanticBoundaryState.COMPLETE_CLAUSE -> 3
             activePace == AutoVadPace.DELIBERATE -> 5
             else -> 4
@@ -803,7 +818,7 @@ class LiveSpeechSegmenter(
             val activeDip = max(trailingSilenceFrames, prosodicDipFrames)
             val dropTail = (activeDip - tailKeepFrames / 2).coerceAtLeast(0)
             val endExclusive = (currentCount - dropTail).coerceAtLeast(minSpeechFrames)
-            val quality = evaluateSegmentQuality(endExclusive, effectiveEnd, minSpeechFrames, useStrictFilter)
+            val quality = evaluateSegmentQuality(endExclusive, effectiveEnd, minSpeechFrames, useStrictFilter, chantMode = isChant)
             if (quality.accepted) {
                 if (autoVad) recordEmittedSegment(endExclusive)
                 events.add(
@@ -870,7 +885,7 @@ class LiveSpeechSegmenter(
             }
             val splitExclusive = (bestIdx + 1).coerceIn(minSpeechFrames, currentCount)
             val overlapFrames = if (autoVad) min(9, (splitExclusive - minSpeechFrames).coerceAtLeast(0)) else 0
-            val quality = evaluateSegmentQuality(splitExclusive, effectiveEnd, minSpeechFrames, useStrictFilter)
+            val quality = evaluateSegmentQuality(splitExclusive, effectiveEnd, minSpeechFrames, useStrictFilter, chantMode = isChant)
             if (quality.accepted) {
                 if (autoVad) recordEmittedSegment(splitExclusive)
                 events.add(
@@ -919,7 +934,7 @@ class LiveSpeechSegmenter(
                 framesSinceLastInterim >= interimIntervalFrames &&
                 (hardSplitFrames - currentCount) > suppressTailFrames
             ) {
-                val quality = evaluateSegmentQuality(currentCount, effectiveEnd, minSpeechFrames, useStrictFilter)
+                val quality = evaluateSegmentQuality(currentCount, effectiveEnd, minSpeechFrames, useStrictFilter, chantMode = isChant)
                 framesSinceLastInterim = 0
                 if (quality.accepted) {
                     events.add(SegmenterEvent.InterimSnapshot(flattenFrames(0, currentCount), prob))
@@ -930,15 +945,17 @@ class LiveSpeechSegmenter(
 
     fun flush(): SegmenterEvent.FinalSegment? {
         val cfg = config
+        val isChant = cfg.autoVadProfile == AutoVadProfile.CHANT
+        val effAutoVad = cfg.autoVadEnabled || isChant
         val minSpeechFrames = max(1, (cfg.minSpeechMs / frameMs).toInt())
-        val useStrictFilter = cfg.enableStrictVadFilter || cfg.autoVadEnabled
+        val useStrictFilter = cfg.enableStrictVadFilter || effAutoVad
         val result = if (inSpeech && speechFrames.size >= minSpeechFrames) {
-            val effEnd = if (cfg.autoVadEnabled) {
-                resolveAutoEndThreshold(resolveAutoStartThreshold(acousticAnalyzer.classifyRegime(ambientProbEma, ambientRmsEma)))
-            } else {
-                cfg.endThreshold
+            val effEnd = when {
+                isChant -> CHANT_END_THRESHOLD
+                effAutoVad -> resolveAutoEndThreshold(resolveAutoStartThreshold(acousticAnalyzer.classifyRegime(ambientProbEma, ambientRmsEma)))
+                else -> cfg.endThreshold
             }
-            val quality = evaluateSegmentQuality(speechFrames.size, effEnd, minSpeechFrames, useStrictFilter)
+            val quality = evaluateSegmentQuality(speechFrames.size, effEnd, minSpeechFrames, useStrictFilter, chantMode = isChant)
             if (quality.accepted) {
                 SegmenterEvent.FinalSegment(
                     samples = flattenFrames(0, speechFrames.size),
@@ -1004,5 +1021,13 @@ class LiveSpeechSegmenter(
         speechFrameSnr.clear()
         speechFrameSpeechBand.clear()
         speechFrameValidSpec.clear()
+    }
+
+    companion object {
+        const val CHANT_START_THRESHOLD = 0.42f
+        const val CHANT_END_THRESHOLD = 0.25f
+        const val CHANT_HANGOVER_MS = 850
+        const val CHANT_SOFT_SPLIT_MS = 4_500
+        const val CHANT_HARD_SPLIT_MS = 8_000
     }
 }

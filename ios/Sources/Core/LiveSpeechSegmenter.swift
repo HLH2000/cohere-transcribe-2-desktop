@@ -66,6 +66,7 @@ public enum AutoVadProfile: String, CaseIterable, Identifiable, Equatable, Senda
     case deliberate = "deliberate"
     case normal = "normal"
     case fast = "fast"
+    case chant = "chant"
 
     public var id: String { rawValue }
 
@@ -84,6 +85,8 @@ public enum AutoVadProfile: String, CaseIterable, Identifiable, Equatable, Senda
             return iosPickText(lang, zhTW: "標準對話", en: "Normal", ja: "標準", ko: "보통", zhCN: "标准对话")
         case .fast:
             return iosPickText(lang, zhTW: "快速直播", en: "Fast Stream", ja: "高速配信", ko: "빠른 방송", zhCN: "快速直播")
+        case .chant:
+            return iosPickText(lang, zhTW: "聖歌／合唱", en: "Chant / Choir", ja: "聖歌・合唱", ko: "성가/합창", zhCN: "圣歌／合唱")
         }
     }
 }
@@ -369,9 +372,11 @@ public final class LiveSpeechSegmenter {
         } else {
             noise = .bgmNoisy
         }
+        let isChant = cfg.autoVadProfile == .chant
+        let effAutoVad = cfg.autoVadEnabled || isChant
         let pace = resolveSpeechPace()
         let regime = acousticAnalyzer.classifyRegime(ambientProbEma: ambientProbEma, ambientRmsEma: ambientRmsEma)
-        if !cfg.autoVadEnabled {
+        if !effAutoVad {
             return AutoVadTelemetry(
                 enabled: false,
                 effectiveStartThreshold: cfg.startThreshold,
@@ -389,9 +394,11 @@ public final class LiveSpeechSegmenter {
                 activeProfile: cfg.autoVadProfile
             )
         }
-        let effStart = resolveAutoStartThreshold(regime)
-        let effEnd = resolveAutoEndThreshold(effStart)
-        let timings = resolveAutoTimings(pace, regime: regime)
+        let effStart = isChant ? Self.chantStartThreshold : resolveAutoStartThreshold(regime)
+        let effEnd = isChant ? Self.chantEndThreshold : resolveAutoEndThreshold(effStart)
+        let timings = isChant
+            ? (Self.chantHangoverMs, Self.chantSoftSplitMs, Self.chantHardSplitMs)
+            : resolveAutoTimings(pace, regime: regime)
         return AutoVadTelemetry(
             enabled: true,
             effectiveStartThreshold: effStart,
@@ -421,7 +428,7 @@ public final class LiveSpeechSegmenter {
 
     private func resolveSpeechPace() -> AutoVadPace {
         switch config.autoVadProfile {
-        case .deliberate: return .deliberate
+        case .deliberate, .chant: return .deliberate
         case .normal: return .normal
         case .fast: return .fast
         case .auto:
@@ -474,7 +481,8 @@ public final class LiveSpeechSegmenter {
         endExclusive: Int,
         effectiveEnd: Float,
         minSpeechFrames: Int,
-        useStrictFilter: Bool
+        useStrictFilter: Bool,
+        chantMode: Bool = false
     ) -> (accepted: Bool, confidence: Float, snrDb: Float) {
         if endExclusive < minSpeechFrames { return (false, 0, -40) }
         var active = 0
@@ -520,7 +528,8 @@ public final class LiveSpeechSegmenter {
             maxSnrDb: effSnr,
             peakFusedProb: peakFusedProb,
             meanActiveFusedProb: meanActiveProb,
-            meanSpeechBand: meanSpeechBand
+            meanSpeechBand: meanSpeechBand,
+            chantMode: chantMode
         )
         return (gatePassed, meanActiveProb, effSnr)
     }
@@ -585,22 +594,29 @@ public final class LiveSpeechSegmenter {
         let rawProb = min(1.0, max(0.0, speechProbProvider(frame)))
         let rms = EnergyVadDetector.computeRms(frame, length: frameSamples)
 
-        let autoVad = cfg.autoVadEnabled
+        let isChant = cfg.autoVadProfile == .chant
+        let autoVad = cfg.autoVadEnabled || isChant
         let metrics = acousticAnalyzer.analyzeFrame(frame, length: frameSamples, rms: rms)
         lastSnrDb = metrics.snrDb
-        let prob = acousticAnalyzer.fuseSpeechProbability(sileroProb: rawProb, metrics: metrics, autoVadEnabled: autoVad)
+        let prob = acousticAnalyzer.fuseSpeechProbability(sileroProb: rawProb, metrics: metrics, autoVadEnabled: autoVad, chantMode: isChant)
         lastSpeechProb = prob
 
         let regime = acousticAnalyzer.classifyRegime(ambientProbEma: ambientProbEma, ambientRmsEma: ambientRmsEma)
         let minSpeechFrames = max(1, Int(Double(cfg.minSpeechMs) / frameMs))
         let activePace: AutoVadPace = autoVad ? resolveSpeechPace() : .normal
-        let sem: SemanticBoundaryState = (autoVad && inSpeech) ? currentSemanticState() : .neutral
+        let sem: SemanticBoundaryState = (autoVad && !isChant && inSpeech) ? currentSemanticState() : .neutral
         let effectiveStart: Float
         let effectiveEnd: Float
         var effectiveHangoverMs: Int
         let effectiveSoftSplitMs: Int
         var effectiveHardSplitMs: Int
-        if autoVad {
+        if isChant {
+            effectiveStart = Self.chantStartThreshold
+            effectiveEnd = Self.chantEndThreshold
+            effectiveHangoverMs = Self.chantHangoverMs
+            effectiveSoftSplitMs = Self.chantSoftSplitMs
+            effectiveHardSplitMs = Self.chantHardSplitMs
+        } else if autoVad {
             effectiveStart = resolveAutoStartThreshold(regime)
             effectiveEnd = resolveAutoEndThreshold(effectiveStart)
             let timings = resolveAutoTimings(activePace, regime: regime)
@@ -640,7 +656,7 @@ public final class LiveSpeechSegmenter {
 
         if !inSpeech {
             framesSinceLastEmission += 1
-            if autoVad && rawProb < 0.55 && prob < effectiveStart {
+            if autoVad && !isChant && rawProb < 0.55 && prob < effectiveStart {
                 let probAlpha: Float = (rawProb < ambientProbEma && ambientProbEma > 0.11) ? 0.07 : 0.02
                 ambientProbEma += probAlpha * (rawProb - ambientProbEma)
                 if rms > 1e-6 {
@@ -649,12 +665,14 @@ public final class LiveSpeechSegmenter {
                 }
                 acousticAnalyzer.updateAmbientStats(metrics: metrics, rawSileroProb: rawProb, isSpeechActive: false)
             }
-            let energyGuardPassed = !autoVad || ambientRmsEma <= 0.015 ||
+            let energyGuardPassed = isChant || !autoVad || ambientRmsEma <= 0.015 ||
                 rms >= ambientRmsEma * 1.15 || prob >= effectiveStart + 0.12 ||
                 (metrics.isValidSpectrum && metrics.speechBandRatio >= 0.58 && metrics.spectralFlatness < 0.35 && rawProb >= 0.52)
-            let reqStartFrames = (autoVad && metrics.isValidSpectrum && (regime == .bgmMusic || regime == .reverbCrowd))
-                ? max(cfg.minSpeechStartFrames, 3)
-                : max(1, cfg.minSpeechStartFrames)
+            let reqStartFrames = isChant
+                ? 2
+                : ((autoVad && metrics.isValidSpectrum && (regime == .bgmMusic || regime == .reverbCrowd))
+                    ? max(cfg.minSpeechStartFrames, 3)
+                    : max(1, cfg.minSpeechStartFrames))
 
             let preRollEntry = PreRollFrame(
                 samples: frame,
@@ -765,7 +783,8 @@ public final class LiveSpeechSegmenter {
                 endExclusive: endExclusive,
                 effectiveEnd: effectiveEnd,
                 minSpeechFrames: minSpeechFrames,
-                useStrictFilter: useStrictFilter
+                useStrictFilter: useStrictFilter,
+                chantMode: isChant
             )
             if quality.accepted {
                 if autoVad { recordEmittedSegment(segmentFrames: endExclusive, frameMs: frameMs) }
@@ -790,7 +809,9 @@ public final class LiveSpeechSegmenter {
 
         // 2. Prosodic soft-split (rejects 64ms plosive dips; deferred on dangling continuation words)
         let requiredAutoDipFrames: Int
-        if sem == .completeClause {
+        if isChant {
+            requiredAutoDipFrames = 6
+        } else if sem == .completeClause {
             requiredAutoDipFrames = 3
         } else if activePace == .deliberate {
             requiredAutoDipFrames = 5
@@ -800,7 +821,7 @@ public final class LiveSpeechSegmenter {
         let softDipTriggered = autoVad
             ? (trailingSilenceFrames >= requiredAutoDipFrames || prosodicDipFrames >= requiredAutoDipFrames)
             : (trailingSilenceFrames >= softDipFrames)
-        let softSplitAllowed = !autoVad || sem != .danglingContinuation
+        let softSplitAllowed = !autoVad || isChant || sem != .danglingContinuation
         if currentCount >= softSplitFrames && softDipTriggered && softSplitAllowed {
             let activeDip = max(trailingSilenceFrames, prosodicDipFrames)
             let dropTail = max(0, activeDip - tailKeepFrames / 2)
@@ -809,7 +830,8 @@ public final class LiveSpeechSegmenter {
                 endExclusive: endExclusive,
                 effectiveEnd: effectiveEnd,
                 minSpeechFrames: minSpeechFrames,
-                useStrictFilter: useStrictFilter
+                useStrictFilter: useStrictFilter,
+                chantMode: isChant
             )
             if quality.accepted {
                 if autoVad { recordEmittedSegment(segmentFrames: endExclusive, frameMs: frameMs) }
@@ -870,7 +892,8 @@ public final class LiveSpeechSegmenter {
                 endExclusive: splitExclusive,
                 effectiveEnd: effectiveEnd,
                 minSpeechFrames: minSpeechFrames,
-                useStrictFilter: useStrictFilter
+                useStrictFilter: useStrictFilter,
+                chantMode: isChant
             )
             if quality.accepted {
                 if autoVad { recordEmittedSegment(segmentFrames: splitExclusive, frameMs: frameMs) }
@@ -924,7 +947,8 @@ public final class LiveSpeechSegmenter {
                     endExclusive: currentCount,
                     effectiveEnd: effectiveEnd,
                     minSpeechFrames: minSpeechFrames,
-                    useStrictFilter: useStrictFilter
+                    useStrictFilter: useStrictFilter,
+                    chantMode: isChant
                 )
                 framesSinceLastInterim = 0
                 if quality.accepted {
@@ -936,19 +960,27 @@ public final class LiveSpeechSegmenter {
 
     public func flush() -> SegmenterEvent? {
         let cfg = config
+        let isChant = cfg.autoVadProfile == .chant
+        let effAutoVad = cfg.autoVadEnabled || isChant
         let frameMs = Double(frameSamples) * 1000.0 / Double(sampleRate)
         let minSpeechFrames = max(1, Int(Double(cfg.minSpeechMs) / frameMs))
-        let useStrictFilter = cfg.enableStrictVadFilter || cfg.autoVadEnabled
+        let useStrictFilter = cfg.enableStrictVadFilter || effAutoVad
         let result: SegmenterEvent?
         if inSpeech && speechFrames.count >= minSpeechFrames {
-            let effEnd = cfg.autoVadEnabled
-                ? resolveAutoEndThreshold(resolveAutoStartThreshold(acousticAnalyzer.classifyRegime(ambientProbEma: ambientProbEma, ambientRmsEma: ambientRmsEma)))
-                : cfg.endThreshold
+            let effEnd: Float
+            if isChant {
+                effEnd = Self.chantEndThreshold
+            } else if effAutoVad {
+                effEnd = resolveAutoEndThreshold(resolveAutoStartThreshold(acousticAnalyzer.classifyRegime(ambientProbEma: ambientProbEma, ambientRmsEma: ambientRmsEma)))
+            } else {
+                effEnd = cfg.endThreshold
+            }
             let quality = evaluateSegmentQuality(
                 endExclusive: speechFrames.count,
                 effectiveEnd: effEnd,
                 minSpeechFrames: minSpeechFrames,
-                useStrictFilter: useStrictFilter
+                useStrictFilter: useStrictFilter,
+                chantMode: isChant
             )
             if quality.accepted {
                 lastEmittedSpeechConfidence = quality.confidence
@@ -1012,4 +1044,10 @@ public final class LiveSpeechSegmenter {
         speechFrameSpeechBand.removeAll(keepingCapacity: true)
         speechFrameValidSpec.removeAll(keepingCapacity: true)
     }
+
+    public static let chantStartThreshold: Float = 0.42
+    public static let chantEndThreshold: Float = 0.25
+    public static let chantHangoverMs: Int = 850
+    public static let chantSoftSplitMs: Int = 4_500
+    public static let chantHardSplitMs: Int = 8_000
 }

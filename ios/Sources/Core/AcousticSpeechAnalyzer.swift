@@ -316,8 +316,15 @@ public final class AcousticSpeechAnalyzer {
     public func fuseSpeechProbability(
         sileroProb: Float,
         metrics: FrameAcousticMetrics,
-        autoVadEnabled: Bool
+        autoVadEnabled: Bool,
+        chantMode: Bool = false
     ) -> Float {
+        if chantMode {
+            if modCount >= 8 && metrics.isValidSpectrum && metrics.syllabicModStd < 0.12 && metrics.tonalPeakRatio > 0.55 {
+                return min(1, max(0, sileroProb * 0.18))
+            }
+            return min(1, max(0, sileroProb))
+        }
         guard autoVadEnabled && metrics.isValidSpectrum else {
             return min(1, max(0, sileroProb))
         }
@@ -418,9 +425,16 @@ public final class AcousticSpeechAnalyzer {
         maxSnrDb: Float,
         peakFusedProb: Float,
         meanActiveFusedProb: Float,
-        meanSpeechBand: Float = 1.0
+        meanSpeechBand: Float = 1.0,
+        chantMode: Bool = false
     ) -> Bool {
         if validSpecFrames < 3 { return true }
+        if chantMode {
+            if meanSpeechBand < 0.14 { return false }
+            if meanFlatness > 0.68 && peakFusedProb < 0.80 { return false }
+            if meanTonal > 0.85 && peakFusedProb < 0.40 { return false }
+            return true
+        }
         if meanSpeechBand < 0.20 { return false }
         if meanFlatness > 0.55 && peakFusedProb < 0.84 { return false }
         if meanTonal > 0.66 && peakFusedProb < 0.92 { return false }

@@ -154,7 +154,8 @@ object TranscriptSanitizer {
         speechConfidence: Float = 1f,
         snrDb: Float = 15f,
         expectedSource: CohereLanguage = CohereLanguage.AUTO,
-        lockedLanguage: CohereLanguage? = null
+        lockedLanguage: CohereLanguage? = null,
+        chantMode: Boolean = false
     ): String {
         val collapsed = raw.trim().replace(whitespaceRegex, " ")
         if (collapsed.isEmpty()) return ""
@@ -175,9 +176,10 @@ object TranscriptSanitizer {
             }
         }
         val words = lower.split(' ').filter { it.any(Char::isLetterOrDigit) }
-        if (words.size >= 4) {
+        val minWordLoopCount = if (chantMode) 5 else 4
+        if (words.size >= minWordLoopCount) {
             val topFreq = words.groupingBy { it }.eachCount().values.maxOrNull() ?: 0
-            if (topFreq >= 4 && topFreq.toFloat() / words.size >= 0.75f) {
+            if (topFreq >= minWordLoopCount && topFreq.toFloat() / words.size >= 0.75f) {
                 return ""
             }
         }
@@ -188,21 +190,25 @@ object TranscriptSanitizer {
         }
 
         // 3. Tier-2 YouTube outro / filler ghosts on noisy or uncertain segments
-        val isUncertain = snrDb < 8.5f || avgLogProb < -0.50f || noSpeechProb >= 0.12f || speechConfidence < 0.75f
+        val isUncertain = if (chantMode) {
+            avgLogProb < -1.40f || noSpeechProb >= 0.55f || speechConfidence < 0.45f
+        } else {
+            snrDb < 8.5f || avgLogProb < -0.50f || noSpeechProb >= 0.12f || speechConfidence < 0.75f
+        }
         val normalizedPhrase = lower.replace(Regex("""[\p{P}\p{S}]+"""), " ").trim().replace(whitespaceRegex, " ")
         if (isUncertain && (normalizedPhrase in uncertainGhostExactPhrases || stripped in uncertainGhostExactPhrases)) {
             return ""
         }
 
         // 4. Short 1-2 char stray artifacts on noisy / low-confidence segments
-        if (stripped.length <= 2 && (avgLogProb < -0.75f || snrDb < 6.0f || noSpeechProb >= 0.20f)) {
+        if (stripped.length <= 2 && (avgLogProb < -0.75f || (!chantMode && snrDb < 6.0f) || noSpeechProb >= 0.20f)) {
             return ""
         }
 
         // 5. Sudden cross-script phantom guard (e.g. lone Arabic "الله" hallucinated on applause)
         val referenceLang = if (expectedSource != CohereLanguage.AUTO) expectedSource else lockedLanguage
         if (referenceLang != null && stripped.length <= 6) {
-            val isCrossScriptUncertain = avgLogProb < -0.55f || snrDb < 8.0f || speechConfidence < 0.80f
+            val isCrossScriptUncertain = avgLogProb < -0.55f || (!chantMode && snrDb < 8.0f) || speechConfidence < 0.80f
             if (isCrossScriptUncertain) {
                 val unexpectedArabic = referenceLang != CohereLanguage.AR && ScriptLanguageResolver.containsArabic(cleaned)
                 val unexpectedGreek = referenceLang != CohereLanguage.EL && ScriptLanguageResolver.containsGreek(cleaned)

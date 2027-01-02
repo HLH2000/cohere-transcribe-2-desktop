@@ -16,6 +16,7 @@ public enum IOSMarianModelPack: String, CaseIterable, Identifiable, Codable, Sen
     case enMul = "opus-mt-en-mul"
     case jaEn = "opus-mt-ja-en"
     case koEn = "opus-mt-ko-en"
+    case itEn = "opus-mt-it-en"
     case zhJa = "opus-mt-tc-big-zh-ja"
 
     public var id: String { rawValue }
@@ -28,6 +29,7 @@ public enum IOSMarianModelPack: String, CaseIterable, Identifiable, Codable, Sen
         case .enMul: return "英文 → 多語言（13 語擴充）"
         case .jaEn: return "日文 → 英文（日語專精）"
         case .koEn: return "韓文 → 英文（韓語專精）"
+        case .itEn: return "義大利文 → 英文（義語專精）"
         case .zhJa: return "中文 → 日文（單跳直譯）"
         }
     }
@@ -40,6 +42,7 @@ public enum IOSMarianModelPack: String, CaseIterable, Identifiable, Codable, Sen
         case .enMul: return "約 112 MB • 支援英翻中／日／法／德／西／義／越／阿等 13 語"
         case .jaEn: return "約 110 MB • 日語高精度專包，串接英→中極速日翻中"
         case .koEn: return "約 114 MB • 韓語高精度專包，串接英→中極速韓翻中"
+        case .itEn: return "約 131 MB • 義語專包（修正 Vaticani 等誤譯），串接英→中"
         case .zhJa: return "約 267 MB • tc-big 直譯中→日，省去英文樞紐延遲"
         }
     }
@@ -52,6 +55,7 @@ public enum IOSMarianModelPack: String, CaseIterable, Identifiable, Codable, Sen
         case .enMul: return "MarianMT 英→多語"
         case .jaEn: return "MarianMT 日→英"
         case .koEn: return "MarianMT 韓→英"
+        case .itEn: return "MarianMT 義→英"
         case .zhJa: return "MarianMT 中→日"
         }
     }
@@ -74,6 +78,13 @@ public enum IOSMarianModelPack: String, CaseIterable, Identifiable, Codable, Sen
                 IOSMarianFileSpec(fileName: "encoder_model_quantized.onnx", urlString: "\(base)/onnx/encoder_model_quantized.onnx", approxBytes: 109_777_905),
                 IOSMarianFileSpec(fileName: "decoder_model_merged_quantized.onnx", urlString: "\(base)/onnx/decoder_model_merged_quantized.onnx", approxBytes: 168_365_284),
                 IOSMarianFileSpec(fileName: "tokenizer.json", urlString: "\(base)/tokenizer.json", approxBytes: 1_500_000)
+            ]
+        }
+        if self == .itEn {
+            return [
+                IOSMarianFileSpec(fileName: "encoder_model_quantized.onnx", urlString: "\(base)/onnx/encoder_model_quantized.onnx", approxBytes: 60_773_278),
+                IOSMarianFileSpec(fileName: "decoder_model_merged_quantized.onnx", urlString: "\(base)/onnx/decoder_model_merged_quantized.onnx", approxBytes: 68_147_852),
+                IOSMarianFileSpec(fileName: "tokenizer.json", urlString: "\(base)/tokenizer.json", approxBytes: 7_942_314)
             ]
         }
         return [
@@ -700,10 +711,11 @@ public final class IOSMarianOnnxTranslator: ObservableObject {
                 let finalText = (targetLanguage == .zhTW)
                     ? OpenCcBundleLoader.shared.toTraditional(rawOut)
                     : rawOut
+                let badge = (srcBase == "la") ? "\(pack.shortBadgeZh) (拉丁備援)" : pack.shortBadgeZh
                 return TranslationOutput(
                     translatedText: finalText,
                     detectedSourceLanguageCode: srcBase,
-                    usedBackendLabel: pack.shortBadgeZh,
+                    usedBackendLabel: badge,
                     detectedConfidence: detected.confidence
                 )
 
@@ -718,10 +730,13 @@ public final class IOSMarianOnnxTranslator: ObservableObject {
                 let finalText = (targetLanguage == .zhTW)
                     ? OpenCcBundleLoader.shared.toTraditional(rawOut)
                     : rawOut
+                let badge = (srcBase == "la")
+                    ? "MarianMT 樞紐 (la→en→\(tgtBase), 拉丁備援)"
+                    : "MarianMT 樞紐 (\(srcBase)→en→\(tgtBase))"
                 return TranslationOutput(
                     translatedText: finalText,
                     detectedSourceLanguageCode: srcBase,
-                    usedBackendLabel: "MarianMT 樞紐 (\(srcBase)→en→\(tgtBase))",
+                    usedBackendLabel: badge,
                     detectedConfidence: detected.confidence
                 )
             }
@@ -829,7 +844,7 @@ public final class IOSMarianOnnxTranslator: ObservableObject {
         case .el: return ">>ell<<"
         case .vi: return ">>vie<<"
         case .ar: return ">>ara<<"
-        case .en, .ko: return nil
+        case .en, .ko, .la: return nil
         }
     }
 
@@ -847,6 +862,9 @@ public final class IOSMarianOnnxTranslator: ObservableObject {
         let src = normalizeBase(sourceBase)
         let tgt = normalizeBase(targetBase)
         if src == tgt { return .sameLanguage }
+        if tgt == "la" {
+            return .missingPacks(recommended: [], unsupportedReason: "MarianMT 不支援拉丁文目標輸出，將改用 Google 線上直譯或本機 Qwen3.5")
+        }
 
         if src == "en" {
             if tgt == "zh" {
@@ -868,6 +886,7 @@ public final class IOSMarianOnnxTranslator: ObservableObject {
             case "zh": .zhEn
             case "ja": .jaEn
             case "ko": .koEn
+            case "it": .itEn
             default: .mulEn
             }
             if installedPacks.contains(preferred) { return .direct(pack: preferred, prefixTag: nil) }
@@ -887,6 +906,7 @@ public final class IOSMarianOnnxTranslator: ObservableObject {
         case "zh": .zhEn
         case "ja": .jaEn
         case "ko": .koEn
+        case "it": .itEn
         default: .mulEn
         }
         let firstInstalled: IOSMarianModelPack? = installedPacks.contains(firstPreferred)

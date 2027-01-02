@@ -99,6 +99,15 @@ enum class MarianModelPack(
         totalApproxBytes = 119_000_000L,
         files = opusMtFiles("Xenova/opus-mt-ko-en", 53_000_000L, 60_000_000L, 6_000_000L)
     ),
+    IT_EN(
+        id = "opus-mt-it-en",
+        displayNameZh = "義大利文 → 英文 (MarianMT INT8 • 義語專精)",
+        subtitleZh = "約 131 MB • 專為義大利文優化（修正 mul-en 專有名詞誤譯），可串接英→中",
+        shortBadgeZh = "MarianMT 義→英",
+        repoId = "Xenova/opus-mt-it-en",
+        totalApproxBytes = 136_863_444L,
+        files = opusMtFiles("Xenova/opus-mt-it-en", 60_773_278L, 68_147_852L, 7_942_314L)
+    ),
     OPUS_TC_BIG_ZH_JA(
         id = "opus-mt-tc-big-zh-ja",
         displayNameZh = "中文 → 日文 (MarianMT INT8 • 單跳直譯)",
@@ -903,10 +912,11 @@ class DesktopMarianTranslator(
                     isInterim = isInterim
                 )
                 val finalOut = postProcessChinese(rawOut, targetLanguage, convertChineseToTraditional)
+                val label = if (srcBase == "la") "${plan.pack.shortBadgeZh} (拉丁備援)" else plan.pack.shortBadgeZh
                 TranslationOutput(
                     translatedText = finalOut,
                     detectedSourceLanguageCode = srcBase,
-                    usedBackendLabel = plan.pack.shortBadgeZh,
+                    usedBackendLabel = label,
                     detectedConfidence = detection.confidence
                 )
             }
@@ -932,10 +942,15 @@ class DesktopMarianTranslator(
                         isInterim = isInterim
                     )
                     val finalOut = postProcessChinese(rawOut, targetLanguage, convertChineseToTraditional)
+                    val pivotLabel = if (srcBase == "la") {
+                        "MarianMT 拉丁備援 ($srcBase→en→$tgtBase)"
+                    } else {
+                        "MarianMT 樞紐 ($srcBase→en→$tgtBase)"
+                    }
                     TranslationOutput(
                         translatedText = finalOut,
                         detectedSourceLanguageCode = srcBase,
-                        usedBackendLabel = "MarianMT 樞紐 ($srcBase→en→$tgtBase)",
+                        usedBackendLabel = pivotLabel,
                         detectedConfidence = detection.confidence
                     )
                 }
@@ -1042,7 +1057,7 @@ class DesktopMarianTranslator(
             TargetLanguage.EL -> ">>ell<<"
             TargetLanguage.VI -> ">>vie<<"
             TargetLanguage.AR -> ">>ara<<"
-            TargetLanguage.EN, TargetLanguage.KO -> null
+            TargetLanguage.EN, TargetLanguage.KO, TargetLanguage.LA -> null
         }
 
         fun planRoute(
@@ -1054,6 +1069,12 @@ class DesktopMarianTranslator(
             val src = sourceBase.lowercase().substringBefore('-').let { if (it == "cmn") "zh" else it }
             val tgt = targetBase.lowercase().substringBefore('-').let { if (it == "cmn") "zh" else it }
             if (src == tgt) return MarianRoutePlan.SameLanguage
+            if (tgt == "la") {
+                return MarianRoutePlan.MissingPacks(
+                    recommendedPacks = emptyList(),
+                    unsupportedReason = "MarianMT 暫無翻譯成拉丁文的專包，輸出拉丁文請使用 Google 線上直譯或內建 GPU GGUF"
+                )
+            }
 
             // 1. Direct English -> Target
             if (src == "en") {
@@ -1088,6 +1109,8 @@ class DesktopMarianTranslator(
                     "zh" -> MarianModelPack.ZH_EN
                     "ja" -> MarianModelPack.JA_EN
                     "ko" -> MarianModelPack.KO_EN
+                    "it" -> MarianModelPack.IT_EN
+                    "la" -> MarianModelPack.MUL_EN
                     else -> MarianModelPack.MUL_EN
                 }
                 if (preferredDirect in installedPacks) {
@@ -1117,6 +1140,8 @@ class DesktopMarianTranslator(
                 "zh" -> MarianModelPack.ZH_EN
                 "ja" -> MarianModelPack.JA_EN
                 "ko" -> MarianModelPack.KO_EN
+                "it" -> MarianModelPack.IT_EN
+                "la" -> MarianModelPack.MUL_EN
                 else -> MarianModelPack.MUL_EN
             }
             val firstInstalled = when {
@@ -1157,6 +1182,7 @@ fun MarianModelPack.displayName(lang: com.cohere.transcribe.core.ResolvedUiLangu
     MarianModelPack.EN_MUL -> com.cohere.transcribe.core.pickText(lang, "英文 → 多語言 (MarianMT INT8 • 13 語擴充)", "English → Multilingual (MarianMT INT8 • 13 Langs)", "英語 → 多言語 (MarianMT INT8・13言語)", "영어 → 다국어 (MarianMT INT8 • 13개 언어)", "英文 → 多语言 (MarianMT INT8 • 13 语扩充)")
     MarianModelPack.JA_EN -> com.cohere.transcribe.core.pickText(lang, "日文 → 英文 (MarianMT INT8 • 日語專精)", "Japanese → English (MarianMT INT8 • Dedicated)", "日本語 → 英語 (MarianMT INT8・日本語特化)", "일본어 → 영어 (MarianMT INT8 • 일본어 전용)", "日文 → 英文 (MarianMT INT8 • 日语专精)")
     MarianModelPack.KO_EN -> com.cohere.transcribe.core.pickText(lang, "韓文 → 英文 (MarianMT INT8 • 韓語專精)", "Korean → English (MarianMT INT8 • Dedicated)", "韓国語 → 英語 (MarianMT INT8・韓国語特化)", "한국어 → 영어 (MarianMT INT8 • 한국어 전용)", "韩文 → 英文 (MarianMT INT8 • 韩语专精)")
+    MarianModelPack.IT_EN -> com.cohere.transcribe.core.pickText(lang, "義大利文 → 英文 (MarianMT INT8 • 義語專精)", "Italian → English (MarianMT INT8 • Dedicated)", "イタリア語 → 英語 (MarianMT INT8・特化)", "이탈리아어 → 영어 (MarianMT INT8 • 전용)", "意大利文 → 英文 (MarianMT INT8 • 意语专精)")
     MarianModelPack.OPUS_TC_BIG_ZH_JA -> com.cohere.transcribe.core.pickText(lang, "中文 → 日文 (MarianMT INT8 • 單跳直譯)", "Chinese → Japanese (MarianMT INT8 • Direct)", "中国語 → 日本語 (MarianMT INT8・直訳)", "중국어 → 일본어 (MarianMT INT8 • 직역)", "中文 → 日文 (MarianMT INT8 • 单跳直译)")
 }
 
@@ -1167,6 +1193,7 @@ fun MarianModelPack.subtitle(lang: com.cohere.transcribe.core.ResolvedUiLanguage
     MarianModelPack.EN_MUL -> com.cohere.transcribe.core.pickText(lang, "約 112 MB • 支援翻成繁簡中／日／法／德／西／義／葡／荷／波／希／越／阿", "~112 MB • Translates EN to 13 languages incl. ZH/JA/FR/DE/ES", "約 112 MB • 英→中/日/仏/独/西/伊など13言語に対応", "약 112 MB • 영어 → 중/일/프/독/스 등 13개 언어 지원", "约 112 MB • 支持翻成繁简中／日／法／德／西／意／葡／荷／波／希／越／阿")
     MarianModelPack.JA_EN -> com.cohere.transcribe.core.pickText(lang, "約 110 MB • 專為日文優化，搭配「英→中」可達極速高品質日翻中", "~110 MB • Dedicated Japanese model; pivots cleanly with EN→ZH", "約 110 MB • 日本語特化モデル（英→中との連携で高速日→中）", "약 110 MB • 일본어 특화 (EN→ZH와 연결해 고속 일→중)", "约 110 MB • 专为日文优化，搭配「英→中」可达极速日翻中")
     MarianModelPack.KO_EN -> com.cohere.transcribe.core.pickText(lang, "約 114 MB • 專為韓文優化，搭配「英→中」可達極速高品質韓翻中", "~114 MB • Dedicated Korean model; pivots cleanly with EN→ZH", "約 114 MB • 韓国語特化モデル（英→中との連携で高速韓→中）", "약 114 MB • 한국어 특화 (EN→ZH와 연결해 고속 한→중)", "约 114 MB • 专为韩文优化，搭配「英→中」可达极速韩翻中")
+    MarianModelPack.IT_EN -> com.cohere.transcribe.core.pickText(lang, "約 131 MB • 專為義大利文優化（大幅改善專有名詞誤譯），搭配「英→中」極速義翻中", "~131 MB • Dedicated Italian model (fixes mul-en proper noun errors); pivots with EN→ZH", "約 131 MB • イタリア語特化モデル（英→中と連携）", "약 131 MB • 이탈리아어 특화 (EN→ZH와 연결해 고속 이→중)", "约 131 MB • 专为意大利文优化（改善专有名词误译），搭配「英→中」极速意翻中")
     MarianModelPack.OPUS_TC_BIG_ZH_JA -> com.cohere.transcribe.core.pickText(lang, "約 267 MB • 中文直接翻日文（免經英文中轉）", "~267 MB • Direct Chinese to Japanese (skips English pivot)", "約 267 MB • 中国語→日本語（英語中継なし）", "약 267 MB • 중국어 → 일본어 직역 (영어 피벗 없음)", "约 267 MB • 中文直接翻日文（免经英文中转）")
 }
 
@@ -1177,5 +1204,6 @@ fun MarianModelPack.shortBadge(lang: com.cohere.transcribe.core.ResolvedUiLangua
     MarianModelPack.EN_MUL -> "MarianMT " + com.cohere.transcribe.core.pickText(lang, "英→多語", "EN→MUL", "英→多言語", "영→다국어", "英→多语")
     MarianModelPack.JA_EN -> "MarianMT " + com.cohere.transcribe.core.LocalizedLanguageNames.pairLabel("ja", "en", lang)
     MarianModelPack.KO_EN -> "MarianMT " + com.cohere.transcribe.core.LocalizedLanguageNames.pairLabel("ko", "en", lang)
+    MarianModelPack.IT_EN -> "MarianMT " + com.cohere.transcribe.core.LocalizedLanguageNames.pairLabel("it", "en", lang)
     MarianModelPack.OPUS_TC_BIG_ZH_JA -> "MarianMT " + com.cohere.transcribe.core.LocalizedLanguageNames.pairLabel("zh", "ja", lang)
 }

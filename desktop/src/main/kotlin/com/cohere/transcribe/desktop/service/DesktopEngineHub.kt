@@ -2,9 +2,12 @@ package com.cohere.transcribe.desktop.service
 
 import ai.onnxruntime.OrtProvider
 import ai.onnxruntime.providers.CoreMLFlags
+import com.cohere.transcribe.core.ChantAudioPreprocessor
 import com.cohere.transcribe.core.CohereLanguage
 import com.cohere.transcribe.core.CohereTranscribeEngine
 import com.cohere.transcribe.core.EnergyVadDetector
+import com.cohere.transcribe.core.FireRedVadEngine
+import com.cohere.transcribe.core.LiturgicalChantAligner
 import com.cohere.transcribe.core.LiveSpeechSegmenter
 import com.cohere.transcribe.core.ScriptLanguageResolver
 import com.cohere.transcribe.core.SessionConfig
@@ -927,6 +930,83 @@ class DesktopEngineHub(
         )
     }
 
+    class DualVadHandle(
+        private val hub: DesktopEngineHub,
+        private val sileroVad: SileroVadEngine?,
+        @Volatile private var fireRedVad: FireRedVadEngine? = null
+    ) : java.io.Closeable {
+        private val energyFallback by lazy { EnergyVadDetector(sampleRate = 16_000) }
+        private val switchLock = Any()
+        @Volatile private var lastWasChant = false
+        @Volatile private var fireRedLoadFailed = false
+
+        fun activeLabel(isChant: Boolean): String = when {
+            isChant && !fireRedLoadFailed -> "FireRedVAD (聖歌/合唱)"
+            isChant -> "自適應能量 VAD (FireRed 失敗)"
+            sileroVad != null -> "Silero VAD v5"
+            else -> "自適應能量 VAD"
+        }
+
+        fun predict(frame: FloatArray, isChant: Boolean): Float {
+            if (isChant) {
+                val fr = synchronized(switchLock) {
+                    if (!lastWasChant) {
+                        lastWasChant = true
+                        fireRedVad?.reset()
+                    }
+                    fireRedVad ?: if (fireRedLoadFailed) null else runCatching {
+                        val target = hub.extractFireRedVadResource()
+                        FireRedVadEngine(target).also { fireRedVad = it }
+                    }.onFailure {
+                        fireRedLoadFailed = true
+                    }.getOrNull()
+                }
+                return fr?.predictSpeechProbability(frame) ?: energyFallback.adaptiveSpeechProbability(frame)
+            }
+            synchronized(switchLock) {
+                if (lastWasChant) {
+                    lastWasChant = false
+                    sileroVad?.reset()
+                }
+            }
+            return sileroVad?.predictSpeechProbability(frame) ?: energyFallback.adaptiveSpeechProbability(frame)
+        }
+
+        override fun close() {
+            synchronized(switchLock) {
+                runCatching { fireRedVad?.close() }
+                fireRedVad = null
+            }
+            runCatching { sileroVad?.close() }
+        }
+    }
+
+    suspend fun openFireRedVadOrNull(): FireRedVadEngine? = withContext(Dispatchers.IO) {
+        runCatching {
+            val target = extractFireRedVadResource()
+            FireRedVadEngine(target)
+        }.getOrNull()
+    }
+
+    fun extractFireRedVadResource(targetDir: File = DesktopPlatform.vadDir()): File {
+        targetDir.mkdirs()
+        val dest = File(targetDir, "firered_vad.onnx")
+        if (!dest.isFile || dest.length() < 500_000L) {
+            val tmp = File(targetDir, "firered_vad.onnx.tmp")
+            val stream = DesktopEngineHub::class.java.classLoader.getResourceAsStream("vad/firered_vad.onnx")
+                ?: error("Missing classpath resource vad/firered_vad.onnx")
+            stream.use { input ->
+                FileOutputStream(tmp).use { output -> input.copyTo(output, bufferSize = 64 * 1024) }
+            }
+            if (dest.exists()) dest.delete()
+            if (!tmp.renameTo(dest)) {
+                tmp.copyTo(dest, overwrite = true)
+                tmp.delete()
+            }
+        }
+        return dest
+    }
+
     suspend fun openSileroVadOrNull(): SileroVadEngine? = withContext(Dispatchers.IO) {
         runCatching {
             val target = extractSileroVadResource()
@@ -956,6 +1036,20 @@ class DesktopEngineHub(
         }
         vadModelFile = dest
         return dest
+    }
+
+    fun createDualSegmenter(dualVad: DualVadHandle): Pair<LiveSpeechSegmenter, String> {
+        val cfg = currentVadConfig(forceRefresh = true)
+        val isChantInit = cfg.autoVadProfile == com.cohere.transcribe.core.AutoVadProfile.CHANT
+        lateinit var seg: LiveSpeechSegmenter
+        seg = LiveSpeechSegmenter(
+            config = cfg,
+            speechProbProvider = { frame ->
+                val isChantNow = seg.config.autoVadProfile == com.cohere.transcribe.core.AutoVadProfile.CHANT
+                dualVad.predict(frame, isChantNow)
+            }
+        )
+        return seg to dualVad.activeLabel(isChantInit)
     }
 
     fun createSegmenter(sileroVad: SileroVadEngine?): Pair<LiveSpeechSegmenter, String> {
@@ -1377,7 +1471,8 @@ class DesktopEngineHub(
                 numThreads = txThreads,
                 bypassCache = bypassCache,
                 glossaryEntries = currentGlossaryEntries(),
-                glossaryHash = currentGlossaryHash()
+                glossaryHash = currentGlossaryHash(),
+                chantMode = (prefs.autoVadProfile == com.cohere.transcribe.core.AutoVadProfile.CHANT)
             )
         )
         lastTranslatorUsedMs = System.currentTimeMillis()
@@ -1519,7 +1614,9 @@ class DesktopEngineHub(
         onPartialText: ((String) -> Unit)? = null,
         onFirstToken: ((Long) -> Unit)? = null,
         onChunkProgress: ((Int, Int) -> Unit)? = null,
-        isCancelled: (() -> Boolean)? = null
+        isCancelled: (() -> Boolean)? = null,
+        chantMode: Boolean = (prefs.autoVadProfile == com.cohere.transcribe.core.AutoVadProfile.CHANT),
+        allowBlankWsolaRetry: Boolean = false
     ): AsrOnlyResult? {
         val currentEngine = engine ?: return null
         lastAsrUsedMs = System.currentTimeMillis()
@@ -1542,9 +1639,14 @@ class DesktopEngineHub(
         } else {
             null
         }
-        val asrResult = withContext(Dispatchers.Default) {
+        val effectiveSamples = if (chantMode) {
+            ChantAudioPreprocessor.preprocessForChant(samples)
+        } else {
+            samples
+        }
+        var asrResult = withContext(Dispatchers.Default) {
             currentEngine.transcribe(
-                audioSamples = samples,
+                audioSamples = effectiveSamples,
                 language = sourceLanguage,
                 mode = transcriptMode,
                 onPartialText = wrappedPartial,
@@ -1552,10 +1654,35 @@ class DesktopEngineHub(
                 onFirstToken = onFirstToken,
                 onChunkProgress = onChunkProgress,
                 enableRepetitionGuard = useRepGuard,
-                maxTokensCap = maxTokensCap
+                maxTokensCap = maxTokensCap,
+                chantMode = chantMode
             )
         }
-        val cleanRaw = if (useSanitizer) TranscriptSanitizer.clean(asrResult.text) else asrResult.text.trim()
+        if (chantMode && allowBlankWsolaRetry && asrResult.text.isBlank() && isCancelled?.invoke() != true) {
+            val compressed = ChantAudioPreprocessor.timeCompressWsola(effectiveSamples, rate = 1.35f)
+            if (compressed !== effectiveSamples) {
+                asrResult = withContext(Dispatchers.Default) {
+                    currentEngine.transcribe(
+                        audioSamples = compressed,
+                        language = sourceLanguage,
+                        mode = transcriptMode,
+                        onPartialText = wrappedPartial,
+                        isCancelled = isCancelled,
+                        onFirstToken = onFirstToken,
+                        onChunkProgress = onChunkProgress,
+                        enableRepetitionGuard = useRepGuard,
+                        maxTokensCap = maxTokensCap,
+                        chantMode = true
+                    )
+                }
+            }
+        }
+        var cleanRaw = if (useSanitizer) TranscriptSanitizer.clean(asrResult.text) else asrResult.text.trim()
+        if (cleanRaw.isNotEmpty() && (chantMode || sourceLanguage == CohereLanguage.LA)) {
+            LiturgicalChantAligner.align(cleanRaw, chantMode = chantMode)?.let { hit ->
+                cleanRaw = hit.canonicalLatin
+            }
+        }
         val displayTranscript = if (
             cleanRaw.isNotEmpty() &&
             convertPartialTw &&
@@ -2485,21 +2612,25 @@ class DesktopEngineHub(
         val decoded = com.cohere.transcribe.desktop.audio.DesktopMediaDecoder.decodeFile(file)
         val decodeMs = max(1L, (System.nanoTime() - t0) / 1_000_000L)
         val audioDurSec = decoded.samples.size / 16_000.0
+        val chantMode = prefs.autoVadProfile == com.cohere.transcribe.core.AutoVadProfile.CHANT
         val useSvOnly = engine == null && senseVoiceEngine != null
-        val vad = openSileroVadOrNull()
+        val sileroVad = if (chantMode) null else openSileroVadOrNull()
+        val fireRedVad = if (chantMode) openFireRedVadOrNull() else null
         val slices = try {
-            val probFn: ((FloatArray) -> Float)? = if (vad != null) {
-                { f -> vad.predictSpeechProbability(f) }
-            } else {
-                null
+            val probFn: ((FloatArray) -> Float)? = when {
+                fireRedVad != null -> { f -> fireRedVad.predictSpeechProbability(f) }
+                sileroVad != null -> { f -> sileroVad.predictSpeechProbability(f) }
+                else -> null
             }
             com.cohere.transcribe.core.SubtitleExporter.sliceAudioByVad(
                 samples = decoded.samples,
                 sampleRate = 16_000,
-                speechProbProvider = probFn
+                speechProbProvider = probFn,
+                chantMode = chantMode
             )
         } finally {
-            runCatching { vad?.close() }
+            runCatching { sileroVad?.close() }
+            runCatching { fireRedVad?.close() }
         }
 
         val convTw = convertTraditional || targetLanguage == TargetLanguage.ZH_TW

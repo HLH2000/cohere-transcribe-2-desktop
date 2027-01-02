@@ -275,7 +275,7 @@ public enum IOSOfflineLanguageDetector {
         "fr": ["je", "tu", "il", "elle", "nous", "vous", "ils", "les", "des", "une", "est", "pas", "pour", "dans", "avec", "mais", "sur", "sont", "cette", "tout", "bien", "bonjour", "merci", "très", "comme"],
         "de": ["ich", "du", "er", "sie", "wir", "ihr", "und", "das", "ist", "nicht", "mit", "auf", "für", "aber", "haben", "sind", "ein", "eine", "wie", "kann", "guten", "morgen", "danke", "bitte", "auch"],
         "es": ["el", "la", "los", "las", "del", "una", "por", "para", "con", "pero", "como", "está", "muy", "hola", "gracias", "qué", "este", "esta", "son", "todo", "nos", "más", "hay", "tiene", "donde"],
-        "it": ["il", "lo", "gli", "che", "non", "per", "con", "una", "sono", "della", "questo", "questa", "anche", "come", "più", "molto", "grazie", "ciao", "hanno", "casa", "dove", "quando", "tutti"],
+        "it": ["il", "lo", "gli", "che", "non", "per", "con", "una", "sono", "della", "delle", "degli", "siamo", "questo", "questa", "anche", "come", "più", "molto", "grazie", "ciao", "hanno", "casa", "dove", "quando", "tutti", "chiesa", "città", "vaticano", "italia", "italiano", "italiana"],
         "pt": ["não", "uma", "para", "com", "mais", "como", "mas", "são", "está", "muito", "você", "isso", "este", "esta", "pelo", "pela", "nosso", "obrigado", "obrigada", "bom", "dia", "tudo", "bem"],
         "nl": ["het", "een", "niet", "van", "dat", "zijn", "voor", "met", "maar", "ook", "naar", "deze", "hebben", "wat", "wij", "jij", "hoe", "waar", "goed", "dank", "wel", "nog", "kan", "worden"],
         "pl": ["nie", "się", "jest", "jak", "czy", "ale", "dla", "tak", "tylko", "bardzo", "tego", "ten", "mam", "mamy", "gdzie", "kiedy", "dobry", "dzień", "dziękuję", "proszę", "może", "już"],
@@ -295,6 +295,9 @@ public enum IOSOfflineLanguageDetector {
         }
         if configuredSource != .auto && !ScriptLanguageResolver.isPureLatinForNonLatinHint(clean, hint: configuredSource) {
             return (configuredSource.code, 1.0)
+        }
+        if ScriptLanguageResolver.looksLikeLatin(clean) {
+            return ("la", 0.85)
         }
 
         let lower = clean.lowercased()

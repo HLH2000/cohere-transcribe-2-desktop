@@ -39,6 +39,7 @@ enum class TargetLanguage(
     DE("de", "德文", "de"),
     ES("es", "西班牙文", "es"),
     IT("it", "義大利文", "it"),
+    LA("la", "拉丁文", "la"),
     PT("pt", "葡萄牙文", "pt"),
     NL("nl", "荷蘭文", "nl"),
     PL("pl", "波蘭文", "pl"),
@@ -55,6 +56,7 @@ enum class TargetLanguage(
         DE -> CohereLanguage.DE
         ES -> CohereLanguage.ES
         IT -> CohereLanguage.IT
+        LA -> CohereLanguage.LA
         PT -> CohereLanguage.PT
         NL -> CohereLanguage.NL
         PL -> CohereLanguage.PL
@@ -643,7 +645,8 @@ class DesktopTranslationRouter(
         val numThreads: Int = DesktopPlatform.cpuCores.coerceIn(4, 8),
         val bypassCache: Boolean = false,
         val glossaryEntries: List<com.cohere.transcribe.core.GlossaryEntry> = emptyList(),
-        val glossaryHash: String = ""
+        val glossaryHash: String = "",
+        val chantMode: Boolean = false
     )
 
     suspend fun translate(req: RouteRequest): TranslationOutput {
@@ -689,7 +692,30 @@ class DesktopTranslationRouter(
             )
         }
 
+        // Tier-1 (<1 ms offline): Sacred chant / liturgical canon exact & phonetic clause alignment
+        val detectedLatinHint = req.sourceLanguage == CohereLanguage.LA ||
+            req.chantMode ||
+            (req.sourceLanguage == CohereLanguage.AUTO && OfflineLanguageDetector.detect(cleanText, req.sourceLanguage).baseCode == "la")
+        if (detectedLatinHint) {
+            val hit = com.cohere.transcribe.core.LiturgicalChantAligner.align(cleanText, chantMode = req.chantMode)
+            if (hit != null) {
+                val canonTranslated = com.cohere.transcribe.core.LiturgicalChantAligner.translateForTarget(hit, req.targetLanguage.code)
+                if (canonTranslated != null) {
+                    return TranslationOutput(
+                        translatedText = canonTranslated,
+                        detectedSourceLanguageCode = "la",
+                        usedBackendLabel = "聖歌經文對齊 (離線)",
+                        detectedConfidence = hit.confidence
+                    )
+                }
+            }
+        }
+
         val slHint = computeGoogleSourceHint(cleanText, req.sourceLanguage, targetBase)
+        val involvesLatin = req.sourceLanguage == CohereLanguage.LA ||
+            req.targetLanguage == TargetLanguage.LA ||
+            slHint == "la" ||
+            (req.sourceLanguage == CohereLanguage.AUTO && OfflineLanguageDetector.detect(cleanText, req.sourceLanguage).baseCode == "la")
 
         return when (req.backend) {
             DesktopTranslatorBackend.EMBEDDED_GGUF -> {
@@ -710,6 +736,9 @@ class DesktopTranslationRouter(
                 postProcessZhTw(out, req, cleanText)
             }
             DesktopTranslatorBackend.CTRANSLATE2 -> {
+                if (involvesLatin) {
+                    return translateOpenVocabLatinFallback(cleanText, req, effectiveGlossaryHash, "CTranslate2")
+                }
                 val out = ctranslate2.translate(
                     text = cleanText,
                     sourceLanguage = req.sourceLanguage,
@@ -741,6 +770,9 @@ class DesktopTranslationRouter(
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (marianErr: Throwable) {
+                    if (involvesLatin) {
+                        return translateOpenVocabLatinFallback(cleanText, req, effectiveGlossaryHash, "MarianMT")
+                    }
                     // Seamless fallback to loaded NLLB/M2M100 (e.g., ->ko where MarianMT has no en-ko pack)
                     if (localOnnx.isLoaded) {
                         val fallback = localOnnx.translate(
@@ -762,6 +794,9 @@ class DesktopTranslationRouter(
                 }
             }
             DesktopTranslatorBackend.LOCAL_ONNX -> {
+                if (involvesLatin) {
+                    return translateOpenVocabLatinFallback(cleanText, req, effectiveGlossaryHash, "NLLB/M2M100")
+                }
                 val out = localOnnx.translate(
                     text = cleanText,
                     sourceLanguage = req.sourceLanguage,
@@ -791,6 +826,9 @@ class DesktopTranslationRouter(
                 postProcessZhTw(out, req, cleanText)
             }
             DesktopTranslatorBackend.APPLE_OFFLINE -> {
+                if (involvesLatin) {
+                    return translateOpenVocabLatinFallback(cleanText, req, effectiveGlossaryHash, "Apple 離線")
+                }
                 val srcForApple = if (slHint == "auto") "en" else slHint
                 try {
                     val out = appleOffline.translate(cleanText, srcForApple, req.targetLanguage)
@@ -934,6 +972,63 @@ class DesktopTranslationRouter(
                 }
             }
         }
+    }
+
+    private suspend fun translateOpenVocabLatinFallback(
+        cleanText: String,
+        req: RouteRequest,
+        effectiveGlossaryHash: String,
+        originLabel: String
+    ): TranslationOutput {
+        if (embeddedGguf.isRunning) {
+            runCatching {
+                val gOut = embeddedGguf.translate(
+                    text = cleanText,
+                    sourceLanguage = req.sourceLanguage,
+                    targetLanguage = req.targetLanguage,
+                    variant = req.ggufVariant,
+                    useGpu = req.ggufUseGpu,
+                    numThreads = req.numThreads,
+                    customGgufPath = req.customGgufPath,
+                    convertChineseToTraditional = req.convertChineseToTraditional,
+                    isInterim = req.isInterim,
+                    bypassCache = req.bypassCache,
+                    glossaryEntries = req.glossaryEntries,
+                    glossaryHash = effectiveGlossaryHash
+                )
+                return postProcessZhTw(gOut.copy(usedBackendLabel = "${gOut.usedBackendLabel}（拉丁備援）"), req, cleanText)
+            }
+        }
+        val slForGoogle = if (req.sourceLanguage == CohereLanguage.LA || OfflineLanguageDetector.detect(cleanText, req.sourceLanguage).baseCode == "la") "la" else "auto"
+        if (!googleDirect.isInCooldown()) {
+            runCatching {
+                val gOut = googleDirect.translate(
+                    text = cleanText,
+                    sourceCodeHint = slForGoogle,
+                    targetLanguage = req.targetLanguage,
+                    isInterim = req.isInterim,
+                    bypassCache = req.bypassCache,
+                    glossaryHash = effectiveGlossaryHash
+                )
+                return postProcessZhTw(gOut.copy(usedBackendLabel = "${gOut.usedBackendLabel}（拉丁路由）"), req, cleanText)
+            }
+        }
+        if (req.targetLanguage != TargetLanguage.LA && marianTranslator.hasAnyInstalledPack) {
+            runCatching {
+                val mOut = marianTranslator.translate(
+                    text = cleanText,
+                    sourceLanguage = CohereLanguage.LA,
+                    targetLanguage = req.targetLanguage,
+                    convertChineseToTraditional = req.convertChineseToTraditional,
+                    isInterim = req.isInterim,
+                    numThreads = req.numThreads,
+                    bypassCache = req.bypassCache,
+                    glossaryHash = effectiveGlossaryHash
+                )
+                return postProcessZhTw(mOut, req, cleanText)
+            }
+        }
+        throw IllegalStateException("$originLabel 不支援非經文拉丁文；請連網使用 Google 直譯、下載 MarianMT mul-en，或載入內建 GPU GGUF（TranslateGemma / Hy-MT3）")
     }
 
     private suspend fun translateViaLocalLlm(

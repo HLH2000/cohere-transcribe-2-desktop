@@ -447,6 +447,7 @@ public final class IOSTranslationRouter {
         public let bypassCache: Bool
         public let glossaryEntries: [GlossaryEntry]
         public let glossaryHash: String
+        public let chantMode: Bool
         public let onPartialTranslation: (@Sendable (String) -> Void)?
 
         public init(
@@ -465,6 +466,7 @@ public final class IOSTranslationRouter {
             bypassCache: Bool = false,
             glossaryEntries: [GlossaryEntry] = [],
             glossaryHash: String = "",
+            chantMode: Bool = false,
             onPartialTranslation: (@Sendable (String) -> Void)? = nil
         ) {
             self.text = text
@@ -482,6 +484,7 @@ public final class IOSTranslationRouter {
             self.bypassCache = bypassCache
             self.glossaryEntries = glossaryEntries
             self.glossaryHash = glossaryHash
+            self.chantMode = chantMode
             self.onPartialTranslation = onPartialTranslation
         }
     }
@@ -504,6 +507,21 @@ public final class IOSTranslationRouter {
 
         let rawBase = req.targetLanguage.code.lowercased().split(separator: "-", maxSplits: 1).first.map(String.init) ?? ""
         let targetBase = rawBase == "cmn" ? "zh" : rawBase
+
+        // Tier-1 Catholic liturgical chant aligner (instant, offline, canonical Taiwan Catholic translations)
+        if let aligned = LiturgicalChantAligner.align(cleanText, chantMode: req.chantMode || req.sourceLanguage == .la) {
+            if let direct = LiturgicalChantAligner.translateForTarget(aligned, targetCode: req.targetLanguage.code) {
+                return postProcessZhTw(
+                    TranslationOutput(
+                        translatedText: direct,
+                        detectedSourceLanguageCode: "la",
+                        usedBackendLabel: "天主教禮儀聖歌對齊（離線）",
+                        detectedConfidence: aligned.confidence
+                    ),
+                    req: req
+                )
+            }
+        }
 
         // Pure-Chinese OpenCC shortcut (protects Japanese kanji sentences!)
         if targetBase == "zh" && ScriptLanguageResolver.isPureChineseCandidate(cleanText, sourceHint: req.sourceLanguage) {
@@ -530,14 +548,17 @@ public final class IOSTranslationRouter {
             )
         }
 
-        let slHint = Self.computeGoogleSourceHint(text: cleanText, configuredSource: req.sourceLanguage, targetBase: targetBase)
+        let isLatinText = req.sourceLanguage == .la || (req.sourceLanguage == .auto && ScriptLanguageResolver.looksLikeLatin(cleanText))
+        let slHint = isLatinText
+            ? "la"
+            : Self.computeGoogleSourceHint(text: cleanText, configuredSource: req.sourceLanguage, targetBase: targetBase)
 
         switch req.backend {
         case .marianMt:
             do {
                 let out = try await marianTranslator.translate(
                     text: cleanText,
-                    sourceLanguage: req.sourceLanguage,
+                    sourceLanguage: isLatinText ? .la : req.sourceLanguage,
                     targetLanguage: req.targetLanguage,
                     convertChineseToTraditional: req.convertChineseToTraditional,
                     isInterim: req.isInterim,
@@ -550,6 +571,15 @@ public final class IOSTranslationRouter {
                 throw CancellationError()
             } catch let marianErr {
                 if req.isInterim { throw marianErr }
+                if isLatinText || req.targetLanguage == .la {
+                    if let gOut = try? await googleDirect.translate(text: cleanText, sourceCodeHint: isLatinText ? "la" : slHint, targetLanguage: req.targetLanguage, isInterim: false, bypassCache: req.bypassCache, glossaryHash: req.glossaryHash) {
+                        return postProcessZhTw(
+                            TranslationOutput(translatedText: gOut.translatedText, detectedSourceLanguageCode: gOut.detectedSourceLanguageCode, usedBackendLabel: "\(gOut.usedBackendLabel)（拉丁備援）", detectedConfidence: gOut.detectedConfidence),
+                            req: req
+                        )
+                    }
+                    throw marianErr
+                }
                 // Seamless fallback to Apple Offline Translation (e.g., ->ko or before Marian pack is downloaded)
                 if let appleText = try? await appleCoordinator.translate(text: cleanText, sourceCode: slHint, targetLanguage: req.targetLanguage) {
                     return postProcessZhTw(
@@ -573,7 +603,7 @@ public final class IOSTranslationRouter {
             }
             let out: TranslationOutput = try await qwenTranslator.translate(
                 text: cleanText,
-                sourceLanguage: req.sourceLanguage,
+                sourceLanguage: isLatinText ? .la : req.sourceLanguage,
                 targetLanguage: req.targetLanguage,
                 preferredVariant: req.qwenVariant,
                 isInterim: req.isInterim,
@@ -590,7 +620,7 @@ public final class IOSTranslationRouter {
             let matchedTerms = GlossaryBiasing.matchTranslationTerms(sourceText: cleanText, entries: req.glossaryEntries)
             let out = try await customApi.translate(
                 text: cleanText,
-                sourceLanguage: req.sourceLanguage,
+                sourceLanguage: isLatinText ? .la : req.sourceLanguage,
                 targetLanguage: req.targetLanguage,
                 endpointUrl: req.apiEndpoint,
                 apiKey: req.apiKey,
@@ -600,6 +630,32 @@ public final class IOSTranslationRouter {
             return postProcessZhTw(out, req: req)
 
         case .appleOffline:
+            // Apple Translation framework has no Latin pack: route open-vocab Latin via MarianMT mulEn -> Google Direct (sl=la)
+            if isLatinText || req.targetLanguage == .la {
+                if req.targetLanguage != .la && marianTranslator.hasAnyInstalledPack,
+                   let mOut = try? await marianTranslator.translate(
+                       text: cleanText,
+                       sourceLanguage: .la,
+                       targetLanguage: req.targetLanguage,
+                       convertChineseToTraditional: req.convertChineseToTraditional,
+                       isInterim: req.isInterim,
+                       numThreads: req.numThreads,
+                       bypassCache: req.bypassCache,
+                       glossaryHash: req.glossaryHash
+                   ) {
+                    return postProcessZhTw(mOut, req: req)
+                }
+                let fb = try await googleDirect.translate(text: cleanText, sourceCodeHint: isLatinText ? "la" : slHint, targetLanguage: req.targetLanguage, isInterim: req.isInterim, bypassCache: req.bypassCache, glossaryHash: req.glossaryHash)
+                return postProcessZhTw(
+                    TranslationOutput(
+                        translatedText: fb.translatedText,
+                        detectedSourceLanguageCode: fb.detectedSourceLanguageCode,
+                        usedBackendLabel: "\(fb.usedBackendLabel)（拉丁備援）",
+                        detectedConfidence: fb.detectedConfidence
+                    ),
+                    req: req
+                )
+            }
             do {
                 let text = try await appleCoordinator.translate(text: cleanText, sourceCode: slHint, targetLanguage: req.targetLanguage)
                 return postProcessZhTw(

@@ -18,6 +18,7 @@ enum class CohereLanguage(
     DE("de", "德文", "German", "de"),
     ES("es", "西班牙文", "Spanish", "es"),
     IT("it", "義大利文", "Italian", "it"),
+    LA("la", "拉丁文（聖歌/古典）", "Latin (Chant/Classical)", "la"),
     PT("pt", "葡萄牙文", "Portuguese", "pt"),
     NL("nl", "荷蘭文", "Dutch", "nl"),
     PL("pl", "波蘭文", "Polish", "pl"),

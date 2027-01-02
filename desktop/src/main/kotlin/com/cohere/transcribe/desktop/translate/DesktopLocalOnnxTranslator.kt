@@ -603,6 +603,7 @@ class LocalOnnxTranslationEngine(
                 TargetLanguage.EL -> "ell_Grek"
                 TargetLanguage.VI -> "vie_Latn"
                 TargetLanguage.AR -> "arb_Arab"
+                TargetLanguage.LA -> throw UnsupportedOperationException("NLLB-200 不支援輸出拉丁文")
             }
             Seq2SeqTagScheme.M2M_100 -> when (targetLanguage) {
                 TargetLanguage.ZH_TW, TargetLanguage.ZH_CN -> "__zh__"
@@ -619,6 +620,7 @@ class LocalOnnxTranslationEngine(
                 TargetLanguage.EL -> "__el__"
                 TargetLanguage.VI -> "__vi__"
                 TargetLanguage.AR -> "__ar__"
+                TargetLanguage.LA -> throw UnsupportedOperationException("M2M100-418M 不支援輸出拉丁文")
             }
         }
         return tokenizer.tokenToId(tag)
@@ -640,6 +642,9 @@ class LocalOnnxTranslationEngine(
         val detection = OfflineLanguageDetector.detect(clean, configuredSource)
         val targetBase = targetLanguage.code.lowercase().substringBefore('-')
             .let { if (it == "cmn") "zh" else it }
+        if (detection.baseCode == "la" || targetBase == "la") {
+            throw UnsupportedOperationException("NLLB-200 / M2M100 離線模型不支援拉丁文，請改用聖歌對齊、Google 直譯或內建 GPU GGUF")
+        }
 
         if (detection.baseCode == targetBase) {
             val outText = if (targetLanguage == TargetLanguage.ZH_TW) {

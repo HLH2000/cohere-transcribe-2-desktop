@@ -1115,6 +1115,8 @@ class DesktopCTranslate2Translator(
             val src = sourceBaseCode.lowercase(Locale.ROOT).substringBefore('-').let { if (it == "cmn") "zh" else it }
             val tgt = targetBaseCode.lowercase(Locale.ROOT).substringBefore('-').let { if (it == "cmn") "zh" else it }
             if (src == tgt) return Ct2RoutePlan.SameLanguage
+            // CTranslate2 M2M100 & OPUS packs do NOT officially support Latin; never silently map `la` to `__en__`.
+            if (src == "la" || tgt == "la") return Ct2RoutePlan.MissingPacks(emptyList())
 
             val directOpus = findBestDirectOpus(src, tgt, installed)
             val m2mInstalled = Ct2ModelPack.M2M100_418M in installed
@@ -1137,6 +1139,7 @@ class DesktopCTranslate2Translator(
                 }
                 else -> {
                     if (directOpus != null) return Ct2RoutePlan.Direct(directOpus)
+                    if (pivotOpus != null && pivotOpus.firstPack.id.contains("tc-big")) return pivotOpus
                     if (m2mInstalled) return Ct2RoutePlan.Direct(Ct2ModelPack.M2M100_418M)
                     if (pivotOpus != null) return pivotOpus
                 }
