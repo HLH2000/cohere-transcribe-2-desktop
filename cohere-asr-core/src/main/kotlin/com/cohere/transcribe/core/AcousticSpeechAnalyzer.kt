@@ -351,6 +351,9 @@ class AcousticSpeechAnalyzer(
             if (modCount >= 8 && metrics.isValidSpectrum && metrics.syllabicModStd < 0.12f && metrics.tonalPeakRatio > 0.55f) {
                 return (sileroProb * 0.18f).coerceIn(0f, 1f)
             }
+            if (metrics.isValidSpectrum && ((metrics.spectralFlatness > 0.46f && metrics.highFreqRatio > 0.28f) || metrics.spectralFlatness > 0.58f)) {
+                return (sileroProb * 0.22f).coerceIn(0f, 1f)
+            }
             return sileroProb.coerceIn(0f, 1f)
         }
         if (!autoVadEnabled || !metrics.isValidSpectrum) return sileroProb.coerceIn(0f, 1f)
@@ -483,7 +486,8 @@ class AcousticSpeechAnalyzer(
             if (validSpecFrames < 3) return true
             if (chantMode) {
                 if (meanSpeechBand < 0.14f) return false
-                if (meanFlatness > 0.68f && peakFusedProb < 0.80f) return false
+                if (meanFlatness > 0.56f) return false
+                if (meanFlatness > 0.48f && peakFusedProb < 0.86f) return false
                 if (meanTonal > 0.85f && peakFusedProb < 0.40f) return false
                 return true
             }

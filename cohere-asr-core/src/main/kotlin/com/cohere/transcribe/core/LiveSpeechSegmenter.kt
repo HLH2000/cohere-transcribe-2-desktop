@@ -53,7 +53,10 @@ enum class SemanticBoundaryState {
  *   soft-splits never chop a noun phrase or trigger hallucinated continuations.
  */
 object SemanticEndpointEvaluator {
-    private val ABBREVIATIONS = setOf("mr.", "mrs.", "ms.", "dr.", "st.", "u.s.", "e.g.", "i.e.")
+    private val ABBREVIATIONS = setOf(
+        "mr.", "mrs.", "ms.", "dr.", "st.", "u.s.", "e.g.", "i.e.",
+        "s.", "ss.", "mons.", "card.", "rev."
+    )
 
     private val EN_DANGLING = setOf(
         "and", "or", "but", "nor", "so", "yet", "to", "of", "the", "a", "an",
@@ -65,6 +68,27 @@ object SemanticEndpointEvaluator {
         "will", "would", "can", "could", "should", "may", "might", "must",
         "do", "does", "did"
     )
+
+    private val IT_LA_DANGLING = setOf(
+        // Italian
+        "il", "lo", "la", "le", "gli", "un", "una", "uno",
+        "di", "del", "dello", "della", "dei", "degli", "delle",
+        "a", "al", "allo", "alla", "ai", "agli", "alle",
+        "da", "dal", "dallo", "dalla", "dai", "dagli", "dalle",
+        "in", "nel", "nello", "nella", "nei", "negli", "nelle",
+        "con", "su", "sul", "sullo", "sulla", "sui", "sugli", "sulle",
+        "per", "tra", "fra", "che", "e", "ed", "o", "ma", "perché", "perche",
+        "come", "quando", "dove", "se", "non", "più", "piu", "molto",
+        "questo", "questa", "questi", "queste", "nostro", "nostra", "nostri", "nostre",
+        "vostro", "vostra", "suo", "sua", "è", "sono", "siamo",
+        "verso", "senza", "contro", "dopo", "prima", "mentre",
+        // Latin (intentionally omit "qui" since Italian "qui" = "here" can close a clause)
+        "et", "ad", "de", "ex", "ab", "cum", "pro", "ut", "quae", "quod",
+        "sed", "sub", "inter", "contra", "super", "propter", "secundum",
+        "ante", "post", "sine"
+    )
+
+    private val IT_ELISIONS = setOf("l'", "dell'", "nell'", "all'", "sull'", "un'", "d'", "c'", "gl'")
 
     private val ZH_DANGLING = listOf(
         "因為", "所以", "但是", "而且", "如果", "以及", "非常", "十分", "一個", "這個", "那個", "我們", "他們",
@@ -84,7 +108,14 @@ object SemanticEndpointEvaluator {
     private val TRAILING_WRAPPERS = setOf('"', '\'', '”', '’', '」', '』', ')', '）', ']', '】')
 
     fun classify(text: String): SemanticBoundaryState {
-        var clean = text.trim()
+        val rawTrimmed = text.trim()
+        if (rawTrimmed.isNotEmpty()) {
+            val rawLastToken = rawTrimmed.substringAfterLast(' ').lowercase().replace('’', '\'')
+            if (rawLastToken in IT_ELISIONS || IT_ELISIONS.any { rawLastToken.endsWith(it) && rawLastToken.length <= it.length + 2 }) {
+                return SemanticBoundaryState.DANGLING_CONTINUATION
+            }
+        }
+        var clean = rawTrimmed
         while (clean.isNotEmpty() && clean.last() in TRAILING_WRAPPERS) {
             clean = clean.dropLast(1).trimEnd()
         }
@@ -104,12 +135,12 @@ object SemanticEndpointEvaluator {
             }
         }
 
-        // Check trailing English token (only when the tail ends with ASCII letter)
-        if (lastChar in 'a'..'z' || lastChar in 'A'..'Z') {
+        // Check trailing Latin-script token (English, Italian, Latin)
+        if (lastChar.isLetter() && lastChar.code < 0x0250) {
             val lastWord = clean.substringAfterLast(' ')
                 .trim { !it.isLetter() && it != '\'' }
                 .lowercase()
-            if (lastWord in EN_DANGLING) {
+            if (lastWord in EN_DANGLING || lastWord in IT_LA_DANGLING) {
                 return SemanticBoundaryState.DANGLING_CONTINUATION
             }
         }
@@ -157,7 +188,8 @@ data class AutoVadTelemetry(
     val regime: AutoVadRegime = AutoVadRegime.STUDIO_CLEAN,
     val snrDb: Float = 0f,
     val syllabicRateHz: Float = 4.0f,
-    val activeProfile: AutoVadProfile = AutoVadProfile.AUTO
+    val activeProfile: AutoVadProfile = AutoVadProfile.AUTO,
+    val chantSubModeSpoken: Boolean = false
 )
 
 sealed class SegmenterEvent {
@@ -277,6 +309,8 @@ class LiveSpeechSegmenter(
     @Volatile private var syllabicRateEmaHz = 4.0f
     @Volatile private var intraPauseRateEma = 0.15f
     @Volatile private var semanticState: SemanticBoundaryState = SemanticBoundaryState.NEUTRAL
+    @Volatile private var chantSpokenScoreEma = 0f
+    @Volatile private var isChantSpokenMode = false
     @Volatile private var lastSnrDb = 0f
     private var framesSinceLastEmission = 0
     private var prosodicDipFrames = 0
@@ -355,18 +389,32 @@ class LiveSpeechSegmenter(
                 regime = regime,
                 snrDb = lastSnrDb,
                 syllabicRateHz = syllabicRateEmaHz,
-                activeProfile = cfg.autoVadProfile
+                activeProfile = cfg.autoVadProfile,
+                chantSubModeSpoken = false
             )
         }
         val effStart = if (isChant) CHANT_START_THRESHOLD else resolveAutoStartThreshold(regime)
         val effEnd = if (isChant) CHANT_END_THRESHOLD else resolveAutoEndThreshold(effStart)
+        val spokenSub = isChant && isChantSpokenMode
         return AutoVadTelemetry(
             enabled = true,
             effectiveStartThreshold = effStart,
             effectiveEndThreshold = effEnd,
-            effectiveHangoverMs = if (isChant) CHANT_HANGOVER_MS else resolveAutoHangoverMs(pace, regime),
-            effectiveSoftSplitMs = if (isChant) CHANT_SOFT_SPLIT_MS else resolveAutoSoftSplitMs(pace),
-            effectiveHardSplitMs = if (isChant) CHANT_HARD_SPLIT_MS else resolveAutoHardSplitMs(pace),
+            effectiveHangoverMs = when {
+                spokenSub -> CHANT_SPOKEN_HANGOVER_MS
+                isChant -> CHANT_HANGOVER_MS
+                else -> resolveAutoHangoverMs(pace, regime)
+            },
+            effectiveSoftSplitMs = when {
+                spokenSub -> CHANT_SPOKEN_SOFT_SPLIT_MS
+                isChant -> CHANT_SOFT_SPLIT_MS
+                else -> resolveAutoSoftSplitMs(pace)
+            },
+            effectiveHardSplitMs = when {
+                spokenSub -> CHANT_SPOKEN_HARD_SPLIT_MS
+                isChant -> CHANT_HARD_SPLIT_MS
+                else -> resolveAutoHardSplitMs(pace)
+            },
             ambientProbEma = ambientProbEma,
             ambientRmsEma = ambientRmsEma,
             noiseLevel = noise,
@@ -374,7 +422,8 @@ class LiveSpeechSegmenter(
             regime = regime,
             snrDb = lastSnrDb,
             syllabicRateHz = syllabicRateEmaHz,
-            activeProfile = cfg.autoVadProfile
+            activeProfile = cfg.autoVadProfile,
+            chantSubModeSpoken = spokenSub
         )
     }
 
@@ -557,6 +606,8 @@ class LiveSpeechSegmenter(
         syllabicRateEmaHz = 4.0f
         intraPauseRateEma = 0.15f
         semanticState = SemanticBoundaryState.NEUTRAL
+        chantSpokenScoreEma = 0f
+        isChantSpokenMode = false
         lastSnrDb = 0f
         framesSinceLastEmission = 0
         prosodicDipFrames = 0
@@ -612,13 +663,34 @@ class LiveSpeechSegmenter(
         val softSplitFrames: Int
         val hardSplitFrames: Int
         val activePace = if (autoVad) resolveSpeechPace() else AutoVadPace.NORMAL
-        val sem = if (autoVad && !isChant && inSpeech) semanticState else SemanticBoundaryState.NEUTRAL
+        val spokenSub = isChant && isChantSpokenMode
+        val sem = if (autoVad && (!isChant || spokenSub) && inSpeech) semanticState else SemanticBoundaryState.NEUTRAL
         if (isChant) {
             effectiveStart = CHANT_START_THRESHOLD
             effectiveEnd = CHANT_END_THRESHOLD
-            hangoverFrames = max(1, (CHANT_HANGOVER_MS / frameMs).toInt())
-            softSplitFrames = max(minSpeechFrames + 1, (CHANT_SOFT_SPLIT_MS / frameMs).toInt())
-            hardSplitFrames = max(softSplitFrames + 1, (CHANT_HARD_SPLIT_MS / frameMs).toInt())
+            if (spokenSub) {
+                var effHangoverMs = CHANT_SPOKEN_HANGOVER_MS
+                var effHardSplitMs = CHANT_SPOKEN_HARD_SPLIT_MS
+                when (sem) {
+                    SemanticBoundaryState.COMPLETE_CLAUSE -> {
+                        if (speechFrames.size >= minSpeechFrames * 2) {
+                            effHangoverMs = max(220, (effHangoverMs * 0.72f).toInt())
+                        }
+                    }
+                    SemanticBoundaryState.DANGLING_CONTINUATION -> {
+                        effHangoverMs = min(750, effHangoverMs + 220)
+                        effHardSplitMs += 900
+                    }
+                    SemanticBoundaryState.NEUTRAL -> Unit
+                }
+                hangoverFrames = max(1, (effHangoverMs / frameMs).toInt())
+                softSplitFrames = max(minSpeechFrames + 1, (CHANT_SPOKEN_SOFT_SPLIT_MS / frameMs).toInt())
+                hardSplitFrames = max(softSplitFrames + 1, (effHardSplitMs / frameMs).toInt())
+            } else {
+                hangoverFrames = max(1, (CHANT_HANGOVER_MS / frameMs).toInt())
+                softSplitFrames = max(minSpeechFrames + 1, (CHANT_SOFT_SPLIT_MS / frameMs).toInt())
+                hardSplitFrames = max(softSplitFrames + 1, (CHANT_HARD_SPLIT_MS / frameMs).toInt())
+            }
         } else if (autoVad) {
             effectiveStart = resolveAutoStartThreshold(regime)
             effectiveEnd = resolveAutoEndThreshold(effectiveStart)
@@ -737,6 +809,24 @@ class LiveSpeechSegmenter(
             if (acousticAnalyzer.hasRealAcousticStats) {
                 syllabicRateEmaHz = (0.92f * syllabicRateEmaHz + 0.08f * acousticAnalyzer.syllabicRateHz).coerceIn(1.0f, 9.0f)
             }
+            if (isChant && metrics.isValidSpectrum) {
+                val instSpoken = when {
+                    metrics.syllabicModStd >= 0.32f &&
+                        metrics.tonalPeakRatio < 0.38f &&
+                        metrics.speechBandRatio >= 0.45f &&
+                        metrics.spectralFlatness < 0.48f -> 1.0f
+                    metrics.syllabicModStd < 0.28f ||
+                        metrics.tonalPeakRatio >= 0.42f ||
+                        metrics.speechBandRatio < 0.40f -> 0.0f
+                    else -> 0.45f
+                }
+                chantSpokenScoreEma = (0.90f * chantSpokenScoreEma + 0.10f * instSpoken).coerceIn(0f, 1f)
+                if (!isChantSpokenMode && chantSpokenScoreEma >= 0.62f) {
+                    isChantSpokenMode = true
+                } else if (isChantSpokenMode && chantSpokenScoreEma <= 0.35f) {
+                    isChantSpokenMode = false
+                }
+            }
         }
         val isUnvoicedFricative = metrics.isValidSpectrum && metrics.zcr > 0.22f && metrics.highFreqRatio > 0.35f
         if (
@@ -803,7 +893,9 @@ class LiveSpeechSegmenter(
 
         // 2. Prosodic soft-split (rejects 64ms plosive dips; deferred on dangling continuation words)
         val requiredAutoDipFrames = when {
-            isChant -> 6
+            isChant && !spokenSub -> 6
+            spokenSub && sem == SemanticBoundaryState.COMPLETE_CLAUSE -> 3
+            spokenSub -> 5
             sem == SemanticBoundaryState.COMPLETE_CLAUSE -> 3
             activePace == AutoVadPace.DELIBERATE -> 5
             else -> 4
@@ -1029,5 +1121,8 @@ class LiveSpeechSegmenter(
         const val CHANT_HANGOVER_MS = 850
         const val CHANT_SOFT_SPLIT_MS = 4_500
         const val CHANT_HARD_SPLIT_MS = 8_000
+        const val CHANT_SPOKEN_HANGOVER_MS = 440
+        const val CHANT_SPOKEN_SOFT_SPLIT_MS = 2_800
+        const val CHANT_SPOKEN_HARD_SPLIT_MS = 5_200
     }
 }

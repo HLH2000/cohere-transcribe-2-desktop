@@ -6,17 +6,19 @@ public struct LiturgicalClause: Equatable, Sendable {
     public let zhTw: String
     public let zhCn: String
     public let en: String
+    public let lang: String
 
-    public init(latin: String, zhTw: String, zhCn: String, en: String) {
+    public init(latin: String, zhTw: String, zhCn: String, en: String, lang: String = "la") {
         self.latin = latin
         self.zhTw = zhTw
         self.zhCn = zhCn
         self.en = en
+        self.lang = lang
     }
 }
 
-/// Canonical alignment result matching noisy Ecclesiastical-Latin ASR output to verified
-/// liturgical text and official Taiwan Catholic translations.
+/// Canonical alignment result matching noisy Ecclesiastical-Latin or Italian liturgical ASR output
+/// to verified liturgical text and official Taiwan Catholic translations.
 public struct LiturgicalAlignmentResult: Equatable, Sendable {
     public let canonicalLatin: String
     public let zhTw: String
@@ -24,6 +26,7 @@ public struct LiturgicalAlignmentResult: Equatable, Sendable {
     public let en: String
     public let confidence: Float
     public let matchedClauseCount: Int
+    public let detectedLang: String
 
     public init(
         canonicalLatin: String,
@@ -31,7 +34,8 @@ public struct LiturgicalAlignmentResult: Equatable, Sendable {
         zhCn: String,
         en: String,
         confidence: Float,
-        matchedClauseCount: Int
+        matchedClauseCount: Int,
+        detectedLang: String = "la"
     ) {
         self.canonicalLatin = canonicalLatin
         self.zhTw = zhTw
@@ -39,6 +43,7 @@ public struct LiturgicalAlignmentResult: Equatable, Sendable {
         self.en = en
         self.confidence = confidence
         self.matchedClauseCount = matchedClauseCount
+        self.detectedLang = detectedLang
     }
 }
 
@@ -217,7 +222,95 @@ public enum LiturgicalChantAligner {
         LiturgicalClause(latin: "Et exsultavit spiritus meus in Deo salutari meo", zhTw: "我的心神歡躍於天主，我的救主", zhCn: "我的心神欢跃于天主，我的救主", en: "And my spirit rejoices in God my Savior"),
         LiturgicalClause(latin: "Nunc dimittis servum tuum, Domine", zhTw: "主啊，現在可以照祢的話，放祢的僕人平安去了", zhCn: "主啊，现在可以照你的话，放你的仆人平安去了", en: "Lord, now you let your servant go in peace"),
         LiturgicalClause(latin: "Alleluia", zhTw: "阿肋路亞", zhCn: "阿肋路亚", en: "Alleluia"),
-        LiturgicalClause(latin: "Amen", zhTw: "阿們", zhCn: "阿们", en: "Amen")
+        LiturgicalClause(latin: "Amen", zhTw: "阿們", zhCn: "阿们", en: "Amen"),
+
+        // === Latin Angelus & Papal Blessing ===
+        LiturgicalClause(latin: "Angelus Domini nuntiavit Mariae", zhTw: "主的天使向瑪利亞報喜", zhCn: "主的天使向玛利亚报喜", en: "The Angel of the Lord declared unto Mary", lang: "la"),
+        LiturgicalClause(latin: "Et concepit de Spiritu Sancto", zhTw: "她因聖神受孕", zhCn: "她因圣神受孕", en: "And she conceived of the Holy Spirit", lang: "la"),
+        LiturgicalClause(latin: "Ecce ancilla Domini", zhTw: "我是主的婢女", zhCn: "我是主的婢女", en: "Behold the handmaid of the Lord", lang: "la"),
+        LiturgicalClause(latin: "Fiat mihi secundum verbum tuum", zhTw: "請照祢的話在我身上成就吧", zhCn: "请照你的话在我身上成就吧", en: "Be it done unto me according to thy word", lang: "la"),
+        LiturgicalClause(latin: "Et Verbum caro factum est", zhTw: "且天主聖子降生成人", zhCn: "且天主圣子降生成人", en: "And the Word was made flesh", lang: "la"),
+        LiturgicalClause(latin: "Et habitavit in nobis", zhTw: "居住在我們人間", zhCn: "居住在我们人间", en: "And dwelt among us", lang: "la"),
+        LiturgicalClause(latin: "Ora pro nobis, sancta Dei Genetrix", zhTw: "天主聖母，請為我們祈求", zhCn: "天主圣母，请为我们祈求", en: "Pray for us, O holy Mother of God", lang: "la"),
+        LiturgicalClause(latin: "Ut digni efficiamur promissionibus Christi", zhTw: "使我們堪當承受基督的恩許", zhCn: "使我们堪当承受基督的恩许", en: "That we may be made worthy of the promises of Christ", lang: "la"),
+        LiturgicalClause(latin: "Gratiam tuam, quaesumus, Domine, mentibus nostris infunde", zhTw: "上主，求祢把祢的聖寵傾注在我們心中", zhCn: "上主，求你把你的圣宠倾注在我们心中", en: "Pour forth, we beseech thee, O Lord, thy grace into our hearts", lang: "la"),
+        LiturgicalClause(latin: "Ut qui, Angelo nuntiante, Christi Filii tui incarnationem cognovimus", zhTw: "我們既因天使的報喜，得知祢的聖子耶穌降生成人", zhCn: "我们既因天使的报喜，得知你的圣子耶稣降生成人", en: "That we, to whom the incarnation of Christ, thy Son, was made known by the message of an angel", lang: "la"),
+        LiturgicalClause(latin: "Per passionem eius et crucem ad resurrectionis gloriam perducamur", zhTw: "賴祂的苦難和十字架，獲享復活的光榮", zhCn: "赖他的苦难和十字架，获享复活的光荣", en: "May by his passion and cross be brought to the glory of his resurrection", lang: "la"),
+        LiturgicalClause(latin: "Per eundem Christum Dominum nostrum", zhTw: "因我們的主基督", zhCn: "因我们的主基督", en: "Through the same Christ our Lord", lang: "la"),
+        LiturgicalClause(latin: "Sit nomen Domini benedictum", zhTw: "願上主的名受讚美", zhCn: "愿上主的名受赞美", en: "Blessed be the name of the Lord", lang: "la"),
+        LiturgicalClause(latin: "Ex hoc nunc et usque in saeculum", zhTw: "從現今直到永遠", zhCn: "从现今直到永远", en: "Now and forever", lang: "la"),
+        LiturgicalClause(latin: "Adiutorium nostrum in nomine Domini", zhTw: "我們的救助在於上主之名", zhCn: "我们的救助在于上主之名", en: "Our help is in the name of the Lord", lang: "la"),
+        LiturgicalClause(latin: "Qui fecit caelum et terram", zhTw: "祂創造了天地", zhCn: "他创造了天地", en: "Who made heaven and earth", lang: "la"),
+        LiturgicalClause(latin: "Benedicat vos omnipotens Deus, Pater, et Filius, et Spiritus Sanctus", zhTw: "願全能的天主、聖父、聖子及聖神降福你們", zhCn: "愿全能的天主、圣父、圣子及圣神降福你们", en: "May almighty God bless you, the Father, and the Son, and the Holy Spirit", lang: "la"),
+
+        // === Christmas Day & Papal Mass Latin Propers ===
+        LiturgicalClause(latin: "Puer natus est nobis, et filius datus est nobis", zhTw: "有一個嬰孩為我們誕生了，有一個兒子賜給了我們", zhCn: "有一个婴孩为我们诞生了，有一个儿子赐给了我们", en: "A child is born to us, and a son is given to us", lang: "la"),
+        LiturgicalClause(latin: "Cuius imperium super humerum eius", zhTw: "王權擔在祂的肩上", zhCn: "王权担在他的肩上", en: "And the government is upon his shoulder", lang: "la"),
+        LiturgicalClause(latin: "In principio erat Verbum, et Verbum erat apud Deum, et Deus erat Verbum", zhTw: "在起初已有聖言，聖言與天主同在，聖言就是天主", zhCn: "在起初已有圣言，圣言与天主同在，圣言就是天主", en: "In the beginning was the Word, and the Word was with God, and the Word was God", lang: "la"),
+        LiturgicalClause(latin: "Venite adoremus", zhTw: "齊來朝拜", zhCn: "齐来朝拜", en: "O come let us adore him", lang: "la"),
+        LiturgicalClause(latin: "Per ipsum, et cum ipso, et in ipso", zhTw: "藉著基督，偕同基督，在基督內", zhCn: "藉着基督，偕同基督，在基督内", en: "Through him, and with him, and in him", lang: "la"),
+        LiturgicalClause(latin: "Per omnia saecula saeculorum", zhTw: "直到永遠", zhCn: "直到永远", en: "For ever and ever", lang: "la"),
+        LiturgicalClause(latin: "Mysterium fidei", zhTw: "信仰的奧蹟", zhCn: "信仰的奥迹", en: "The mystery of faith", lang: "la"),
+        LiturgicalClause(latin: "Mortem tuam annuntiamus, Domine, et tuam resurrectionem confitemur", zhTw: "主，我們傳報祢的聖死，我們歌頌祢的復活", zhCn: "主，我们传报你的圣死，我们歌颂你的复活", en: "We proclaim your Death, O Lord, and profess your Resurrection", lang: "la"),
+        LiturgicalClause(latin: "Donec venias", zhTw: "期待祢光榮的來臨", zhCn: "期待你光荣的来临", en: "Until you come again", lang: "la"),
+        LiturgicalClause(latin: "Pax Domini sit semper vobiscum", zhTw: "願主的平安常與你們同在", zhCn: "愿主的平安常与你们同在", en: "The peace of the Lord be with you always", lang: "la"),
+        LiturgicalClause(latin: "Ecce Agnus Dei, ecce qui tollis peccata mundi", zhTw: "請看，天主的羔羊；請看，除免世罪者", zhCn: "请看，天主的羔羊；请看，除免世罪者", en: "Behold the Lamb of God, behold him who takes away the sins of the world", lang: "la"),
+        LiturgicalClause(latin: "Domine, non sum dignus ut intres sub tectum meum", zhTw: "主，我當不起祢到我心裡來", zhCn: "主，我当不起你到我心里来", en: "Lord, I am not worthy that you should enter under my roof", lang: "la"),
+        LiturgicalClause(latin: "Verbum Domini", zhTw: "上主的聖言", zhCn: "上主的圣言", en: "The Word of the Lord", lang: "la"),
+        LiturgicalClause(latin: "Laus tibi, Christe", zhTw: "基督，我們讚美祢", zhCn: "基督，我们赞美你", en: "Praise to you, Lord Jesus Christ", lang: "la"),
+        LiturgicalClause(latin: "Te rogamus, audi nos", zhTw: "我們懇求祢，俯聽我們", zhCn: "我们恳求你，俯听我们", en: "Lord, hear our prayer", lang: "la"),
+
+        // === Italian Angelus, Rosary, Loreto Litany & Mass Dialogues ===
+        LiturgicalClause(latin: "Nel nome del Padre e del Figlio e dello Spirito Santo", zhTw: "因父、及子、及聖神之名", zhCn: "因父、及子、及圣神之名", en: "In the name of the Father, and of the Son, and of the Holy Spirit", lang: "it"),
+        LiturgicalClause(latin: "L'Angelo del Signore portò l'annuncio a Maria", zhTw: "主的天使向瑪利亞報喜", zhCn: "主的天使向玛利亚报喜", en: "The Angel of the Lord declared unto Mary", lang: "it"),
+        LiturgicalClause(latin: "Ed ella concepì per opera dello Spirito Santo", zhTw: "她因聖神受孕", zhCn: "她因圣神受孕", en: "And she conceived of the Holy Spirit", lang: "it"),
+        LiturgicalClause(latin: "Eccomi, sono la serva del Signore", zhTw: "我是主的婢女", zhCn: "我是主的婢女", en: "Behold the handmaid of the Lord", lang: "it"),
+        LiturgicalClause(latin: "Avvenga di me quello che hai detto", zhTw: "請照祢的話在我身上成就吧", zhCn: "请照你的话在我身上成就吧", en: "Be it done unto me according to thy word", lang: "it"),
+        LiturgicalClause(latin: "E il Verbo si fece carne", zhTw: "且天主聖子降生成人", zhCn: "且天主圣子降生成人", en: "And the Word was made flesh", lang: "it"),
+        LiturgicalClause(latin: "E venne ad abitare in mezzo a noi", zhTw: "居住在我們人間", zhCn: "居住在我们人间", en: "And dwelt among us", lang: "it"),
+        LiturgicalClause(latin: "Ave, o Maria, piena di grazia, il Signore è con te", zhTw: "萬福瑪利亞，妳充滿聖寵，主與妳同在", zhCn: "万福玛利亚，你充满圣宠，主与你同在", en: "Hail Mary, full of grace, the Lord is with thee", lang: "it"),
+        LiturgicalClause(latin: "Tu sei benedetta fra le donne e benedetto è il frutto del tuo seno, Gesù", zhTw: "妳在婦女中受讚頌，妳的親子耶穌同受讚頌", zhCn: "你在妇女中受赞颂，你的亲子耶稣同受赞颂", en: "Blessed art thou among women, and blessed is the fruit of thy womb, Jesus", lang: "it"),
+        LiturgicalClause(latin: "Santa Maria, Madre di Dio, prega per noi peccatori", zhTw: "天主聖母瑪利亞，求妳現在和我們臨終時，為我們罪人祈求天主", zhCn: "天主圣母玛利亚，求你现在和我们临终时，为我们罪人祈求天主", en: "Holy Mary, Mother of God, pray for us sinners", lang: "it"),
+        LiturgicalClause(latin: "Adesso e nell'ora della nostra morte", zhTw: "現在和我們臨終時", zhCn: "现在和我们临终时", en: "Now and at the hour of our death", lang: "it"),
+        LiturgicalClause(latin: "Padre nostro, che sei nei cieli, sia santificato il tuo nome", zhTw: "我們的天父，願祢的名受顯揚", zhCn: "我们的天父，愿你的名受显扬", en: "Our Father, who art in heaven, hallowed be thy name", lang: "it"),
+        LiturgicalClause(latin: "Venga il tuo regno, sia fatta la tua volontà, come in cielo così in terra", zhTw: "願祢的國來臨，願祢的旨意奉行在人間，如同在天上", zhCn: "愿你的国来临，愿你的旨意奉行在人间，如同在天上", en: "Thy kingdom come, thy will be done, on earth as it is in heaven", lang: "it"),
+        LiturgicalClause(latin: "Dacci oggi il nostro pane quotidiano", zhTw: "求祢今天賞給我們日用的食糧", zhCn: "求你今天赏给我们日用的食粮", en: "Give us this day our daily bread", lang: "it"),
+        LiturgicalClause(latin: "E rimetti a noi i nostri debiti come anche noi li rimettiamo ai nostri debitori", zhTw: "求祢寬恕我們的罪過，如同我們寬恕別人一樣", zhCn: "求你宽恕我们的罪过，如同我们宽恕别人一样", en: "And forgive us our trespasses, as we forgive those who trespass against us", lang: "it"),
+        LiturgicalClause(latin: "E non abbandonarci alla tentazione, ma liberaci dal male", zhTw: "不要讓我們陷於誘惑，但救我們免於凶惡", zhCn: "不要让我们陷于诱惑，但救我们免于凶恶", en: "And lead us not into temptation, but deliver us from evil", lang: "it"),
+        LiturgicalClause(latin: "Gloria al Padre e al Figlio e allo Spirito Santo", zhTw: "願光榮歸於父、及子、及聖神", zhCn: "愿光荣归于父、及子、及圣神", en: "Glory be to the Father, and to the Son, and to the Holy Spirit", lang: "it"),
+        LiturgicalClause(latin: "Come era nel principio, e ora e sempre, nei secoli dei secoli", zhTw: "起初如何，今日亦然，直到永遠", zhCn: "起初如何，今日亦然，直到永远", en: "As it was in the beginning, is now, and ever shall be, world without end", lang: "it"),
+        LiturgicalClause(latin: "Gesù mio, perdona le nostre colpe, preservaci dal fuoco dell'inferno", zhTw: "吾主耶穌，請寬恕我們的罪過，助我們免地獄永火", zhCn: "吾主耶稣，请宽恕我们的罪过，助我们免地狱永火", en: "O my Jesus, forgive us our sins, save us from the fires of hell", lang: "it"),
+        LiturgicalClause(latin: "Porta in cielo tutte le anime, specialmente le più bisognose della tua misericordia", zhTw: "求祢把眾人的靈魂，特別是那些需要祢憐憫的靈魂，領到天國裡去", zhCn: "求你把众人的灵魂，特别是那些需要你怜悯的灵魂，领到天国里去", en: "Lead all souls to heaven, especially those in most need of thy mercy", lang: "it"),
+        LiturgicalClause(latin: "Salve, Regina, Madre di misericordia", zhTw: "又聖母經：萬福母后，仁慈的母親", zhCn: "又圣母经：万福母后，仁慈的母亲", en: "Hail, holy Queen, Mother of mercy", lang: "it"),
+        LiturgicalClause(latin: "Vita, dolcezza e speranza nostra, salve", zhTw: "我們的生命，我們的甘飴，我們的希望", zhCn: "我们的生命，我们的甘饴，我们的希望", en: "Our life, our sweetness, and our hope", lang: "it"),
+        LiturgicalClause(latin: "Prega per noi, Santa Madre di Dio", zhTw: "天主聖母，請為我們祈求", zhCn: "天主圣母，请为我们祈求", en: "Pray for us, O holy Mother of God", lang: "it"),
+        LiturgicalClause(latin: "Perché siamo resi degni delle promesse di Cristo", zhTw: "使我們堪當承受基督的恩許", zhCn: "使我们堪当承受基督的恩许", en: "That we may be made worthy of the promises of Christ", lang: "it"),
+        LiturgicalClause(latin: "Prega per noi", zhTw: "為我們祈禱", zhCn: "为我们祈祷", en: "Pray for us", lang: "it"),
+        LiturgicalClause(latin: "Signore, pietà", zhTw: "上主，求祢垂憐", zhCn: "上主，求你垂怜", en: "Lord, have mercy", lang: "it"),
+        LiturgicalClause(latin: "Cristo, pietà", zhTw: "基督，求祢垂憐", zhCn: "基督，求你垂怜", en: "Christ, have mercy", lang: "it"),
+        LiturgicalClause(latin: "Il Signore sia con voi", zhTw: "願主與你們同在", zhCn: "愿主与你们同在", en: "The Lord be with you", lang: "it"),
+        LiturgicalClause(latin: "E con il tuo spirito", zhTw: "也與你的心靈同在", zhCn: "也与你的心灵同在", en: "And with your spirit", lang: "it"),
+        LiturgicalClause(latin: "In alto i nostri cuori", zhTw: "請舉心向上", zhCn: "请举心向上", en: "Lift up your hearts", lang: "it"),
+        LiturgicalClause(latin: "Sono rivolti al Signore", zhTw: "我們全心歸向上主", zhCn: "我们全心归向上主", en: "We lift them up to the Lord", lang: "it"),
+        LiturgicalClause(latin: "Rendiamo grazie al Signore, nostro Dio", zhTw: "請大家感謝主、我們的天主", zhCn: "请大家感谢主、我们的天主", en: "Let us give thanks to the Lord our God", lang: "it"),
+        LiturgicalClause(latin: "È cosa buona e giusta", zhTw: "這是理所當然的", zhCn: "这是理所当然的", en: "It is right and just", lang: "it"),
+        LiturgicalClause(latin: "Parola di Dio", zhTw: "上主的聖言", zhCn: "上主的圣言", en: "The word of the Lord", lang: "it"),
+        LiturgicalClause(latin: "Rendiamo grazie a Dio", zhTw: "感謝天主", zhCn: "感谢天主", en: "Thanks be to God", lang: "it"),
+        LiturgicalClause(latin: "Parola del Signore", zhTw: "基督的福音", zhCn: "基督的福音", en: "The Gospel of the Lord", lang: "it"),
+        LiturgicalClause(latin: "Lode a te, o Cristo", zhTw: "基督，我們讚美祢", zhCn: "基督，我们赞美你", en: "Praise to you, Lord Jesus Christ", lang: "it"),
+        LiturgicalClause(latin: "Ascoltaci, o Signore", zhTw: "上主，求祢俯聽我們", zhCn: "上主，求你俯听我们", en: "Lord, graciously hear us", lang: "it"),
+        LiturgicalClause(latin: "Signore, ascolta la nostra preghiera", zhTw: "上主，求祢俯聽我們的祈禱", zhCn: "上主，求你俯听我们的祈祷", en: "Lord, hear our prayer", lang: "it"),
+        LiturgicalClause(latin: "Santa Madre di Dio", zhTw: "天主聖母", zhCn: "天主圣母", en: "Holy Mother of God", lang: "it"),
+        LiturgicalClause(latin: "Santa Vergine delle vergini", zhTw: "童貞聖母", zhCn: "童贞圣母", en: "Holy Virgin of virgins", lang: "it"),
+        LiturgicalClause(latin: "Madre di Cristo", zhTw: "基督之母", zhCn: "基督之母", en: "Mother of Christ", lang: "it"),
+        LiturgicalClause(latin: "Madre della Chiesa", zhTw: "教會之母", zhCn: "教会之母", en: "Mother of the Church", lang: "it"),
+        LiturgicalClause(latin: "Madre della misericordia", zhTw: "仁慈之母", zhCn: "仁慈之母", en: "Mother of mercy", lang: "it"),
+        LiturgicalClause(latin: "Regina della pace", zhTw: "和平之後", zhCn: "和平之后", en: "Queen of peace", lang: "it"),
+        LiturgicalClause(latin: "Regina della famiglia", zhTw: "家庭之後", zhCn: "家庭之后", en: "Queen of families", lang: "it"),
+        LiturgicalClause(latin: "Regina del santo Rosario", zhTw: "玫瑰經之後", zhCn: "玫瑰经之后", en: "Queen of the most holy Rosary", lang: "it"),
+        LiturgicalClause(latin: "Agnello di Dio, che togli i peccati del mondo, perdonaci, o Signore", zhTw: "除免世罪的天主羔羊，求祢寬恕我們", zhCn: "除免世罪的天主羔羊，求你宽恕我们", en: "Lamb of God, who takes away the sins of the world, spare us, O Lord", lang: "it"),
+        LiturgicalClause(latin: "Agnello di Dio, che togli i peccati del mondo, ascoltaci, o Signore", zhTw: "除免世罪的天主羔羊，求祢俯聽我們", zhCn: "除免世罪的天主羔羊，求你俯听我们", en: "Lamb of God, who takes away the sins of the world, graciously hear us, O Lord", lang: "it"),
+        LiturgicalClause(latin: "Agnello di Dio, che togli i peccati del mondo, abbi pietà di noi", zhTw: "除免世罪的天主羔羊，求祢垂憐我們", zhCn: "除免世罪的天主羔羊，求你垂怜我们", en: "Lamb of God, who takes away the sins of the world, have mercy on us", lang: "it")
     ]
 
     private static let indexedClauses: [IndexedClause] = canonClauses.map { clause in
@@ -350,7 +443,9 @@ public enum LiturgicalChantAligner {
                 if !shared { continue }
             }
             let match = semiGlobalAlign(ic.keyBytes, qBytes)
-            if match.sim >= minSim {
+            let isShortItalian = !chantMode && ic.clause.lang == "it" && cLen <= 12
+            let clauseMinSim: Float = isShortItalian ? 0.92 : minSim
+            if match.sim >= clauseMinSim {
                 candidates.append(SpanMatch(
                     indexed: ic,
                     spanStart: match.spanStart,
@@ -400,8 +495,20 @@ public enum LiturgicalChantAligner {
         if curStart != -1 { coveredLen += (curEnd - curStart) }
 
         let coverage = Float(coveredLen) / Float(qBytes.count)
+        let hasShortItalianOnly = !chantMode && chosen.allSatisfy { $0.indexed.clause.lang == "it" && $0.indexed.keyBytes.count <= 12 }
+        if hasShortItalianOnly && coverage < 0.75 {
+            return nil
+        }
         let shortSingleExact = chosen.count == 1 && qBytes.count <= 16 && chosen[0].sim >= 0.85
         guard coverage >= minQueryCoverage || shortSingleExact else { return nil }
+
+        var itSpanLen = 0
+        var laSpanLen = 0
+        for m in chosen {
+            let len = max(1, m.spanEnd - m.spanStart)
+            if m.indexed.clause.lang == "it" { itSpanLen += len } else { laSpanLen += len }
+        }
+        let detectedLang = (itSpanLen > 0 && itSpanLen >= laSpanLen) ? "it" : "la"
 
         let avgConf = min(1.0, max(0.0, chosen.reduce(0) { $0 + $1.sim } / Float(chosen.count)))
         return LiturgicalAlignmentResult(
@@ -410,8 +517,33 @@ public enum LiturgicalChantAligner {
             zhCn: chosen.map(\.indexed.clause.zhCn).joined(separator: "，"),
             en: chosen.map(\.indexed.clause.en).joined(separator: ", "),
             confidence: avgConf,
-            matchedClauseCount: chosen.count
+            matchedClauseCount: chosen.count,
+            detectedLang: detectedLang
         )
+    }
+
+    private static let repetitionSafePhrases: [String] = [
+        "prega per noi",
+        "ora pro nobis",
+        "kyrie",
+        "christe",
+        "eleison",
+        "sanctus",
+        "alleluia",
+        "amen",
+        "ave maria",
+        "miserere",
+        "dona nobis pacem",
+        "signore, pietà",
+        "signore pietà",
+        "cristo, pietà",
+        "cristo pietà"
+    ]
+
+    public static func isLiturgicalRepetitionSafe(_ text: String) -> Bool {
+        let lower = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lower.isEmpty else { return false }
+        return repetitionSafePhrases.contains { lower.contains($0) }
     }
 
     public static func translateForTarget(_ result: LiturgicalAlignmentResult, targetCode: String) -> String? {

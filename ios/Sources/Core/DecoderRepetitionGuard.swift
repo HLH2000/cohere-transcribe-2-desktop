@@ -185,7 +185,7 @@ public enum TranscriptSanitizer {
             part.unicodeScalars.contains(where: { CharacterSet.alphanumerics.contains($0) })
         }
         let minWordLoopCount = chantMode ? 5 : 4
-        if words.count >= minWordLoopCount {
+        if words.count >= minWordLoopCount && !LiturgicalChantAligner.isLiturgicalRepetitionSafe(cleaned) {
             var freq: [Substring: Int] = [:]
             var topFreq = 0
             for w in words {
@@ -239,6 +239,7 @@ public final class StickyLanguageTracker {
     private var candidateCode: String?
     private var candidateStreak: Int = 0
     private var consecutiveEmptyCount: Int = 0
+    private var consecutiveLowConfCount: Int = 0
 
     public init() {}
 
@@ -271,6 +272,9 @@ public final class StickyLanguageTracker {
         }
 
         consecutiveEmptyCount = 0
+        if confidence >= 0.70 {
+            consecutiveLowConfCount = 0
+        }
 
         if mapped == lockedLanguage {
             candidateCode = nil
@@ -326,7 +330,29 @@ public final class StickyLanguageTracker {
             lockedLanguage = nil
             candidateCode = nil
             candidateStreak = 0
+            consecutiveLowConfCount = 0
         }
+    }
+
+    @discardableResult
+    public func onLowConfidenceResult(avgLogProb: Float) -> Bool {
+        guard lockedLanguage != nil else {
+            consecutiveLowConfCount = 0
+            return false
+        }
+        if avgLogProb < -0.95 {
+            consecutiveLowConfCount += 1
+            if consecutiveLowConfCount >= 2 {
+                lockedLanguage = nil
+                candidateCode = nil
+                candidateStreak = 0
+                consecutiveLowConfCount = 0
+                return true
+            }
+        } else if avgLogProb >= -0.85 {
+            consecutiveLowConfCount = 0
+        }
+        return false
     }
 
     public func reset() {
@@ -334,5 +360,6 @@ public final class StickyLanguageTracker {
         candidateCode = nil
         candidateStreak = 0
         consecutiveEmptyCount = 0
+        consecutiveLowConfCount = 0
     }
 }

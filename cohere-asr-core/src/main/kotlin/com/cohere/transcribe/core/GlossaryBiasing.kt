@@ -15,7 +15,8 @@ import kotlin.math.abs
 data class GlossaryEntry(
     val canonical: String,
     val aliases: List<String> = emptyList(),
-    val targetTerm: String? = null
+    val targetTerm: String? = null,
+    val wrongTargets: List<String> = emptyList()
 )
 
 /**
@@ -24,7 +25,7 @@ data class GlossaryEntry(
  * - ASR post-processing alignment (exact aliases + safe edit-distance <= 1 fuzzy matching)
  * - Official Tencent Hy-MT3 Terminology Intervention prompt formatting
  * - Concise LLM terminology hint formatting (TranslateGemma, Qwen3.5, Custom OpenAI API)
- * - Post-translation term enforcement for NMT engines (CTranslate2, MarianMT, NLLB/M2M100, Google)
+ * - Post-translation term enforcement & source-conditioned wrong-target correction for NMT engines
  */
 object GlossaryBiasing {
     private const val MAX_PROMPT_TERMS = 24
@@ -74,9 +75,30 @@ object GlossaryBiasing {
         Salve Regina -> 又聖母經
         Magnificat -> 謝主曲
         Vaticano -> 梵蒂岡
-        Cappella Sistina -> 西斯汀聖堂
+        Cappella Sistina -> 西斯汀聖堂 ! 西斯廷教堂
         Gregorian -> 額我略聖歌
-        Sistine Chapel -> 西斯汀聖堂
+        Sistine Chapel -> 西斯汀聖堂 ! 西斯廷教堂
+        # 梵蒂岡／教宗／義大利文禮儀專名（台灣天主教譯名）
+        Papa Leone XIV -> 教宗良十四世 ! 教宗獅子十四世|教宗里昂十四世|教宗利奧十四世|獅子十四世|里昂十四世
+        Leone XIV -> 良十四世 ! 獅子十四世|里昂十四世|利奧十四世
+        Spirito Santo -> 聖神 ! 聖靈
+        Angelus -> 三鐘經 ! 天使祈禱|天使經|安琪兒
+        Santo Rosario -> 玫瑰經 ! 聖玫瑰|念珠
+        Vergine Maria -> 童貞瑪利亞 ! 處女瑪麗亞|處女瑪利亞|童貞瑪麗亞
+        Maria Santissima Madre di Dio -> 至聖天主之母瑪利亞 ! 上帝之母瑪利亞|至聖上帝之母
+        Madre di Dio -> 天主之母 ! 上帝之母
+        Piazza San Pietro -> 聖伯多祿廣場 ! 聖彼得廣場
+        Basilica di San Pietro -> 聖伯多祿大殿 ! 聖彼得大教堂|聖彼得大殿
+        Santa Casa di Loreto -> 洛雷托聖家堂 ! 洛雷托聖屋|洛雷托的聖屋
+        Vergine Lauretana -> 洛雷托聖母 ! 勞雷塔納聖母
+        Santa Messa -> 彌撒 ! 聖彌撒|神聖的彌撒
+        Eucaristia -> 聖體聖事 ! 聖餐禮|感恩祭
+        Giornata Mondiale della Pace -> 世界和平日
+        Comunità di Sant'Egidio -> 聖艾智德團體 ! 聖埃吉迪奧社區|聖埃吉迪奧團體
+        Regno dei Cieli -> 天國 ! 天堂王國
+        Gesù Cristo -> 耶穌基督
+        Urbi et Orbi -> 降福羅馬城及全世界
+        Te Deum -> 謝主頌
     """.trimIndent()
 
     fun parse(raw: String): List<GlossaryEntry> {
@@ -90,6 +112,7 @@ object GlossaryBiasing {
                 .replace("⇒", "=>")
                 .replace("→", "->")
                 .replace("｜", "|")
+                .replace("！", "!")
 
             if (normalizedLine.contains("=>")) {
                 val left = normalizedLine.substringBefore("=>").trim()
@@ -99,24 +122,24 @@ object GlossaryBiasing {
                     .filter { it.isNotEmpty() }
                 if (right.contains("->")) {
                     val canonical = right.substringBefore("->").trim()
-                    val target = right.substringAfter("->").trim().ifEmpty { null }
+                    val (target, wrongTargets) = parseTargetAndWrongTargets(right.substringAfter("->"))
                     if (canonical.isNotEmpty()) {
-                        entries.add(GlossaryEntry(canonical, aliases.filterNot { it == canonical }, target))
+                        entries.add(GlossaryEntry(canonical, aliases.filterNot { it == canonical }, target, wrongTargets))
                     }
                 } else if (right.isNotEmpty()) {
                     entries.add(GlossaryEntry(right, aliases.filterNot { it == right }, null))
                 }
             } else if (normalizedLine.contains("->")) {
                 val canonical = normalizedLine.substringBefore("->").trim()
-                val target = normalizedLine.substringAfter("->").trim().ifEmpty { null }
+                val (target, wrongTargets) = parseTargetAndWrongTargets(normalizedLine.substringAfter("->"))
                 if (canonical.isNotEmpty()) {
-                    entries.add(GlossaryEntry(canonical, emptyList(), target))
+                    entries.add(GlossaryEntry(canonical, emptyList(), target, wrongTargets))
                 }
             } else if (normalizedLine.contains("=")) {
                 val canonical = normalizedLine.substringBefore("=").trim()
-                val target = normalizedLine.substringAfter("=").trim().ifEmpty { null }
+                val (target, wrongTargets) = parseTargetAndWrongTargets(normalizedLine.substringAfter("="))
                 if (canonical.isNotEmpty()) {
-                    entries.add(GlossaryEntry(canonical, emptyList(), target))
+                    entries.add(GlossaryEntry(canonical, emptyList(), target, wrongTargets))
                 }
             } else {
                 entries.add(GlossaryEntry(normalizedLine, emptyList(), null))
@@ -125,11 +148,25 @@ object GlossaryBiasing {
         return entries
     }
 
+    private fun parseTargetAndWrongTargets(rawRight: String): Pair<String?, List<String>> {
+        val trimmed = rawRight.trim()
+        if (!trimmed.contains("!")) {
+            return trimmed.ifEmpty { null } to emptyList()
+        }
+        val target = trimmed.substringBefore("!").trim().ifEmpty { null }
+        val wrongs = trimmed.substringAfter("!")
+            .split("|")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && it != target }
+            .distinct()
+        return target to wrongs
+    }
+
     fun glossaryHash(entries: List<GlossaryEntry>): String {
         if (entries.isEmpty()) return ""
         var h = 1125899906842597L
         for (e in entries) {
-            val line = "${e.canonical}\u0001${e.aliases.joinToString(",")}\u0001${e.targetTerm.orEmpty()}\n"
+            val line = "${e.canonical}\u0001${e.aliases.joinToString(",")}\u0001${e.targetTerm.orEmpty()}\u0001${e.wrongTargets.joinToString(",")}\n"
             for (ch in line) {
                 h = 31L * h + ch.code.toLong()
             }
@@ -306,12 +343,13 @@ object GlossaryBiasing {
                 }
             }
         }
-        return result
+        return applyWrongTargetCorrections(sourceText, result, entries)
     }
 
     /**
      * Re-applies explicit user `targetTerm` values verbatim after OpenCC conversion so a user's
-     * chosen Traditional/custom spelling is never altered.
+     * chosen Traditional/custom spelling is never altered, and runs source-conditioned wrong-target
+     * corrections (e.g. `Spirito Santo` + `聖靈` -> `聖神`).
      */
     fun preserveTargetTermsAfterOpenCc(
         sourceText: String,
@@ -327,6 +365,28 @@ object GlossaryBiasing {
             val openCcTarget = toTraditionalFn(target)
             if (openCcTarget != target && result.contains(openCcTarget)) {
                 result = result.replace(openCcTarget, target)
+            }
+        }
+        return applyWrongTargetCorrections(sourceText, result, entries)
+    }
+
+    private fun applyWrongTargetCorrections(
+        sourceText: String,
+        text: String,
+        entries: List<GlossaryEntry>
+    ): String {
+        if (text.isEmpty() || sourceText.isEmpty() || entries.isEmpty()) return text
+        var result = text
+        for (e in entries) {
+            val desired = e.targetTerm?.trim().takeIf { !it.isNullOrEmpty() } ?: continue
+            if (e.wrongTargets.isEmpty()) continue
+            val sourceHit = containsTerm(sourceText, e.canonical) ||
+                e.aliases.any { it.isNotEmpty() && containsTerm(sourceText, it) }
+            if (!sourceHit) continue
+            for (wrong in e.wrongTargets.sortedByDescending { it.length }) {
+                if (wrong.isNotEmpty() && wrong != desired && containsTerm(result, wrong)) {
+                    result = replaceTerm(result, wrong, desired)
+                }
             }
         }
         return result

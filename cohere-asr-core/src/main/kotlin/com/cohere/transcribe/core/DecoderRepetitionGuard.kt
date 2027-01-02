@@ -177,7 +177,7 @@ object TranscriptSanitizer {
         }
         val words = lower.split(' ').filter { it.any(Char::isLetterOrDigit) }
         val minWordLoopCount = if (chantMode) 5 else 4
-        if (words.size >= minWordLoopCount) {
+        if (words.size >= minWordLoopCount && !LiturgicalChantAligner.isLiturgicalRepetitionSafe(cleaned)) {
             val topFreq = words.groupingBy { it }.eachCount().values.maxOrNull() ?: 0
             if (topFreq >= minWordLoopCount && topFreq.toFloat() / words.size >= 0.75f) {
                 return ""
@@ -234,6 +234,7 @@ class StickyLanguageTracker {
     private var candidateCode: String? = null
     private var candidateStreak: Int = 0
     private var consecutiveEmptyCount: Int = 0
+    private var consecutiveLowConfCount: Int = 0
 
     fun effectiveLanguage(configured: CohereLanguage): CohereLanguage {
         if (configured != CohereLanguage.AUTO) return configured
@@ -257,6 +258,9 @@ class StickyLanguageTracker {
         } ?: return lockedLanguage
 
         consecutiveEmptyCount = 0
+        if (confidence >= 0.70f) {
+            consecutiveLowConfCount = 0
+        }
 
         if (mapped == lockedLanguage) {
             candidateCode = null
@@ -314,7 +318,32 @@ class StickyLanguageTracker {
             lockedLanguage = null
             candidateCode = null
             candidateStreak = 0
+            consecutiveLowConfCount = 0
         }
+    }
+
+    /**
+     * Unlocks sticky AUTO language after 2 consecutive low-confidence ASR segments
+     * (e.g. a non-Italian reader starting during a multilingual Mass).
+     */
+    fun onLowConfidenceResult(avgLogProb: Float): Boolean {
+        if (lockedLanguage == null) {
+            consecutiveLowConfCount = 0
+            return false
+        }
+        if (avgLogProb < -0.95f) {
+            consecutiveLowConfCount++
+            if (consecutiveLowConfCount >= 2) {
+                lockedLanguage = null
+                candidateCode = null
+                candidateStreak = 0
+                consecutiveLowConfCount = 0
+                return true
+            }
+        } else if (avgLogProb >= -0.85f) {
+            consecutiveLowConfCount = 0
+        }
+        return false
     }
 
     fun reset() {
@@ -322,5 +351,6 @@ class StickyLanguageTracker {
         candidateCode = null
         candidateStreak = 0
         consecutiveEmptyCount = 0
+        consecutiveLowConfCount = 0
     }
 }

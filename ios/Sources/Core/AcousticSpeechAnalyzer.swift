@@ -323,6 +323,9 @@ public final class AcousticSpeechAnalyzer {
             if modCount >= 8 && metrics.isValidSpectrum && metrics.syllabicModStd < 0.12 && metrics.tonalPeakRatio > 0.55 {
                 return min(1, max(0, sileroProb * 0.18))
             }
+            if metrics.isValidSpectrum && ((metrics.spectralFlatness > 0.46 && metrics.highFreqRatio > 0.28) || metrics.spectralFlatness > 0.58) {
+                return min(1, max(0, sileroProb * 0.22))
+            }
             return min(1, max(0, sileroProb))
         }
         guard autoVadEnabled && metrics.isValidSpectrum else {
@@ -431,7 +434,8 @@ public final class AcousticSpeechAnalyzer {
         if validSpecFrames < 3 { return true }
         if chantMode {
             if meanSpeechBand < 0.14 { return false }
-            if meanFlatness > 0.68 && peakFusedProb < 0.80 { return false }
+            if meanFlatness > 0.56 { return false }
+            if meanFlatness > 0.48 && peakFusedProb < 0.86 { return false }
             if meanTonal > 0.85 && peakFusedProb < 0.40 { return false }
             return true
         }

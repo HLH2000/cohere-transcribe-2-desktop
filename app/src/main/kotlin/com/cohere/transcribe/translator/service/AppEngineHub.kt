@@ -1507,17 +1507,18 @@ class AppEngineHub(context: Context) {
         if (cleanText.isNotEmpty() && (
                 chantMode ||
                     sourceLanguage == CohereLanguage.LA ||
-                    (sourceLanguage == CohereLanguage.AUTO && com.cohere.transcribe.core.OfflineLanguageDetector.detect(cleanText, sourceLanguage).baseCode == "la")
+                    sourceLanguage == CohereLanguage.IT ||
+                    sourceLanguage == CohereLanguage.AUTO
                 )
         ) {
-            val hit = LiturgicalChantAligner.align(cleanText, chantMode = chantMode)
+            val hit = LiturgicalChantAligner.align(cleanText, chantMode = (chantMode || sourceLanguage == CohereLanguage.LA))
             if (hit != null) {
                 val canonOut = LiturgicalChantAligner.translateForTarget(hit, targetLanguage.code)
                 if (canonOut != null) {
                     return TranslationOutput(
                         translatedText = canonOut,
-                        detectedSourceLanguageCode = "la",
-                        usedBackendLabel = "聖歌經文對齊 (離線)",
+                        detectedSourceLanguageCode = hit.detectedLang,
+                        usedBackendLabel = if (hit.detectedLang == "it") "禮儀經文對齊 (離線)" else "聖歌經文對齊 (離線)",
                         detectedConfidence = hit.confidence
                     )
                 }
@@ -1936,8 +1937,14 @@ class AppEngineHub(context: Context) {
         } else {
             asrResult.text.trim()
         }
-        if (cleanRaw.isNotEmpty() && (chantMode || sourceLanguage == CohereLanguage.LA)) {
-            LiturgicalChantAligner.align(cleanRaw, chantMode = chantMode)?.let { hit ->
+        if (cleanRaw.isNotEmpty() && (
+                chantMode ||
+                    sourceLanguage == CohereLanguage.LA ||
+                    sourceLanguage == CohereLanguage.IT ||
+                    sourceLanguage == CohereLanguage.AUTO
+                )
+        ) {
+            LiturgicalChantAligner.align(cleanRaw, chantMode = (chantMode || sourceLanguage == CohereLanguage.LA))?.let { hit ->
                 cleanRaw = hit.canonicalLatin
             }
         }

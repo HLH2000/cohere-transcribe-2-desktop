@@ -99,7 +99,10 @@ public enum SemanticBoundaryState: String, Equatable, Sendable {
 
 /// Lightweight multilingual semantic endpoint classifier for ASR-assisted Auto-VAD v4.0.
 public enum SemanticEndpointEvaluator {
-    private static let abbreviations: Set<String> = ["mr.", "mrs.", "ms.", "dr.", "st.", "u.s.", "e.g.", "i.e."]
+    private static let abbreviations: Set<String> = [
+        "mr.", "mrs.", "ms.", "dr.", "st.", "u.s.", "e.g.", "i.e.",
+        "s.", "ss.", "mons.", "card.", "rev."
+    ]
 
     private static let enDangling: Set<String> = [
         "and", "or", "but", "nor", "so", "yet", "to", "of", "the", "a", "an",
@@ -111,6 +114,25 @@ public enum SemanticEndpointEvaluator {
         "will", "would", "can", "could", "should", "may", "might", "must",
         "do", "does", "did"
     ]
+
+    private static let itLaDangling: Set<String> = [
+        "il", "lo", "la", "le", "gli", "un", "una", "uno",
+        "di", "del", "dello", "della", "dei", "degli", "delle",
+        "a", "al", "allo", "alla", "ai", "agli", "alle",
+        "da", "dal", "dallo", "dalla", "dai", "dagli", "dalle",
+        "in", "nel", "nello", "nella", "nei", "negli", "nelle",
+        "con", "su", "sul", "sullo", "sulla", "sui", "sugli", "sulle",
+        "per", "tra", "fra", "che", "e", "ed", "o", "ma", "perché", "perche",
+        "come", "quando", "dove", "se", "non", "più", "piu", "molto",
+        "questo", "questa", "questi", "queste", "nostro", "nostra", "nostri", "nostre",
+        "vostro", "vostra", "suo", "sua", "è", "sono", "siamo",
+        "verso", "senza", "contro", "dopo", "prima", "mentre",
+        "et", "ad", "de", "ex", "ab", "cum", "pro", "ut", "quae", "quod",
+        "sed", "sub", "inter", "contra", "super", "propter", "secundum",
+        "ante", "post", "sine"
+    ]
+
+    private static let itElisions: Set<String> = ["l'", "dell'", "nell'", "all'", "sull'", "un'", "d'", "c'", "gl'"]
 
     private static let zhDangling: [String] = [
         "因為", "所以", "但是", "而且", "如果", "以及", "非常", "十分", "一個", "這個", "那個", "我們", "他們",
@@ -132,7 +154,16 @@ public enum SemanticEndpointEvaluator {
     private static let commaPunctuation: Set<Character> = [",", "，", "、"]
 
     public static func classify(_ text: String) -> SemanticBoundaryState {
-        var clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawTrimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !rawTrimmed.isEmpty {
+            let rawLastToken = (rawTrimmed.split(separator: " ").last.map(String.init) ?? rawTrimmed)
+                .lowercased()
+                .replacingOccurrences(of: "’", with: "'")
+            if itElisions.contains(rawLastToken) || itElisions.contains(where: { rawLastToken.hasSuffix($0) && rawLastToken.count <= $0.count + 2 }) {
+                return .danglingContinuation
+            }
+        }
+        var clean = rawTrimmed
         while let last = clean.last, trailingWrappers.contains(last) {
             clean.removeLast()
             clean = clean.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -154,11 +185,10 @@ public enum SemanticEndpointEvaluator {
             }
         }
 
-        if let scalar = lastChar.unicodeScalars.first, lastChar.unicodeScalars.count == 1,
-           ((scalar.value >= 0x61 && scalar.value <= 0x7A) || (scalar.value >= 0x41 && scalar.value <= 0x5A)) {
+        if let scalar = lastChar.unicodeScalars.first, lastChar.isLetter && scalar.value < 0x0250 {
             let rawLast = clean.split(separator: " ").last.map(String.init) ?? clean
             let lastWord = rawLast.trimmingCharacters(in: CharacterSet.letters.inverted.subtracting(CharacterSet(charactersIn: "'"))).lowercased()
-            if enDangling.contains(lastWord) {
+            if enDangling.contains(lastWord) || itLaDangling.contains(lastWord) {
                 return .danglingContinuation
             }
         }
@@ -200,6 +230,7 @@ public struct AutoVadTelemetry: Equatable, Sendable {
     public let snrDb: Float
     public let syllabicRateHz: Float
     public let activeProfile: AutoVadProfile
+    public let chantSubModeSpoken: Bool
 
     public init(
         enabled: Bool,
@@ -215,7 +246,8 @@ public struct AutoVadTelemetry: Equatable, Sendable {
         regime: AutoVadRegime = .studioClean,
         snrDb: Float = 0,
         syllabicRateHz: Float = 4.0,
-        activeProfile: AutoVadProfile = .auto
+        activeProfile: AutoVadProfile = .auto,
+        chantSubModeSpoken: Bool = false
     ) {
         self.enabled = enabled
         self.effectiveStartThreshold = effectiveStartThreshold
@@ -231,6 +263,7 @@ public struct AutoVadTelemetry: Equatable, Sendable {
         self.snrDb = snrDb
         self.syllabicRateHz = syllabicRateHz
         self.activeProfile = activeProfile
+        self.chantSubModeSpoken = chantSubModeSpoken
     }
 }
 
@@ -282,6 +315,8 @@ public final class LiveSpeechSegmenter {
     private let semanticLock = NSLock()
     private var _semanticState: SemanticBoundaryState = .neutral
     private var _inSpeechFlag: Bool = false
+    private var chantSpokenScoreEma: Float = 0.0
+    private var isChantSpokenMode: Bool = false
     private var ambientProbEma: Float = 0.05
     private var ambientRmsEma: Float = 0.004
     private var activeSpeechRmsEma: Float = 0.05
@@ -391,14 +426,21 @@ public final class LiveSpeechSegmenter {
                 regime: regime,
                 snrDb: lastSnrDb,
                 syllabicRateHz: syllabicRateEmaHz,
-                activeProfile: cfg.autoVadProfile
+                activeProfile: cfg.autoVadProfile,
+                chantSubModeSpoken: false
             )
         }
         let effStart = isChant ? Self.chantStartThreshold : resolveAutoStartThreshold(regime)
         let effEnd = isChant ? Self.chantEndThreshold : resolveAutoEndThreshold(effStart)
-        let timings = isChant
-            ? (Self.chantHangoverMs, Self.chantSoftSplitMs, Self.chantHardSplitMs)
-            : resolveAutoTimings(pace, regime: regime)
+        let spokenSub = isChant && isChantSpokenMode
+        let timings: (Int, Int, Int)
+        if spokenSub {
+            timings = (Self.chantSpokenHangoverMs, Self.chantSpokenSoftSplitMs, Self.chantSpokenHardSplitMs)
+        } else if isChant {
+            timings = (Self.chantHangoverMs, Self.chantSoftSplitMs, Self.chantHardSplitMs)
+        } else {
+            timings = resolveAutoTimings(pace, regime: regime)
+        }
         return AutoVadTelemetry(
             enabled: true,
             effectiveStartThreshold: effStart,
@@ -413,7 +455,8 @@ public final class LiveSpeechSegmenter {
             regime: regime,
             snrDb: lastSnrDb,
             syllabicRateHz: syllabicRateEmaHz,
-            activeProfile: cfg.autoVadProfile
+            activeProfile: cfg.autoVadProfile,
+            chantSubModeSpoken: spokenSub
         )
     }
 
@@ -541,6 +584,8 @@ public final class LiveSpeechSegmenter {
         acousticAnalyzer.reset()
         setInSpeech(false)
         setSemanticState(.neutral)
+        chantSpokenScoreEma = 0.0
+        isChantSpokenMode = false
         consecutiveStartFrames = 0
         trailingSilenceFrames = 0
         framesSinceLastInterim = 0
@@ -604,7 +649,8 @@ public final class LiveSpeechSegmenter {
         let regime = acousticAnalyzer.classifyRegime(ambientProbEma: ambientProbEma, ambientRmsEma: ambientRmsEma)
         let minSpeechFrames = max(1, Int(Double(cfg.minSpeechMs) / frameMs))
         let activePace: AutoVadPace = autoVad ? resolveSpeechPace() : .normal
-        let sem: SemanticBoundaryState = (autoVad && !isChant && inSpeech) ? currentSemanticState() : .neutral
+        let spokenSub = isChant && isChantSpokenMode
+        let sem: SemanticBoundaryState = (autoVad && (!isChant || spokenSub) && inSpeech) ? currentSemanticState() : .neutral
         let effectiveStart: Float
         let effectiveEnd: Float
         var effectiveHangoverMs: Int
@@ -613,9 +659,26 @@ public final class LiveSpeechSegmenter {
         if isChant {
             effectiveStart = Self.chantStartThreshold
             effectiveEnd = Self.chantEndThreshold
-            effectiveHangoverMs = Self.chantHangoverMs
-            effectiveSoftSplitMs = Self.chantSoftSplitMs
-            effectiveHardSplitMs = Self.chantHardSplitMs
+            if spokenSub {
+                effectiveHangoverMs = Self.chantSpokenHangoverMs
+                effectiveSoftSplitMs = Self.chantSpokenSoftSplitMs
+                effectiveHardSplitMs = Self.chantSpokenHardSplitMs
+                switch sem {
+                case .completeClause:
+                    if speechFrames.count >= minSpeechFrames * 2 {
+                        effectiveHangoverMs = max(220, Int(Float(effectiveHangoverMs) * 0.72))
+                    }
+                case .danglingContinuation:
+                    effectiveHangoverMs = min(750, effectiveHangoverMs + 220)
+                    effectiveHardSplitMs += 900
+                case .neutral:
+                    break
+                }
+            } else {
+                effectiveHangoverMs = Self.chantHangoverMs
+                effectiveSoftSplitMs = Self.chantSoftSplitMs
+                effectiveHardSplitMs = Self.chantHardSplitMs
+            }
         } else if autoVad {
             effectiveStart = resolveAutoStartThreshold(regime)
             effectiveEnd = resolveAutoEndThreshold(effectiveStart)
@@ -745,6 +808,27 @@ public final class LiveSpeechSegmenter {
             if acousticAnalyzer.hasRealAcousticStats {
                 syllabicRateEmaHz = min(9.0, max(1.0, 0.92 * syllabicRateEmaHz + 0.08 * acousticAnalyzer.syllabicRateHz))
             }
+            if isChant && metrics.isValidSpectrum {
+                let instSpoken: Float
+                if metrics.syllabicModStd >= 0.32 &&
+                    metrics.tonalPeakRatio < 0.38 &&
+                    metrics.speechBandRatio >= 0.45 &&
+                    metrics.spectralFlatness < 0.48 {
+                    instSpoken = 1.0
+                } else if metrics.syllabicModStd < 0.28 ||
+                    metrics.tonalPeakRatio >= 0.42 ||
+                    metrics.speechBandRatio < 0.40 {
+                    instSpoken = 0.0
+                } else {
+                    instSpoken = 0.45
+                }
+                chantSpokenScoreEma = min(1.0, max(0.0, 0.90 * chantSpokenScoreEma + 0.10 * instSpoken))
+                if !isChantSpokenMode && chantSpokenScoreEma >= 0.62 {
+                    isChantSpokenMode = true
+                } else if isChantSpokenMode && chantSpokenScoreEma <= 0.35 {
+                    isChantSpokenMode = false
+                }
+            }
         }
         let isUnvoicedFricative = metrics.isValidSpectrum && metrics.zcr > 0.22 && metrics.highFreqRatio > 0.35
         if !isUnvoicedFricative &&
@@ -809,8 +893,12 @@ public final class LiveSpeechSegmenter {
 
         // 2. Prosodic soft-split (rejects 64ms plosive dips; deferred on dangling continuation words)
         let requiredAutoDipFrames: Int
-        if isChant {
+        if isChant && !spokenSub {
             requiredAutoDipFrames = 6
+        } else if spokenSub && sem == .completeClause {
+            requiredAutoDipFrames = 3
+        } else if spokenSub {
+            requiredAutoDipFrames = 5
         } else if sem == .completeClause {
             requiredAutoDipFrames = 3
         } else if activePace == .deliberate {
@@ -821,7 +909,7 @@ public final class LiveSpeechSegmenter {
         let softDipTriggered = autoVad
             ? (trailingSilenceFrames >= requiredAutoDipFrames || prosodicDipFrames >= requiredAutoDipFrames)
             : (trailingSilenceFrames >= softDipFrames)
-        let softSplitAllowed = !autoVad || isChant || sem != .danglingContinuation
+        let softSplitAllowed = !autoVad || (isChant && !spokenSub) || sem != .danglingContinuation
         if currentCount >= softSplitFrames && softDipTriggered && softSplitAllowed {
             let activeDip = max(trailingSilenceFrames, prosodicDipFrames)
             let dropTail = max(0, activeDip - tailKeepFrames / 2)
@@ -1050,4 +1138,7 @@ public final class LiveSpeechSegmenter {
     public static let chantHangoverMs: Int = 850
     public static let chantSoftSplitMs: Int = 4_500
     public static let chantHardSplitMs: Int = 8_000
+    public static let chantSpokenHangoverMs: Int = 440
+    public static let chantSpokenSoftSplitMs: Int = 2_800
+    public static let chantSpokenHardSplitMs: Int = 5_200
 }

@@ -1678,8 +1678,14 @@ class DesktopEngineHub(
             }
         }
         var cleanRaw = if (useSanitizer) TranscriptSanitizer.clean(asrResult.text) else asrResult.text.trim()
-        if (cleanRaw.isNotEmpty() && (chantMode || sourceLanguage == CohereLanguage.LA)) {
-            LiturgicalChantAligner.align(cleanRaw, chantMode = chantMode)?.let { hit ->
+        if (cleanRaw.isNotEmpty() && (
+                chantMode ||
+                    sourceLanguage == CohereLanguage.LA ||
+                    sourceLanguage == CohereLanguage.IT ||
+                    sourceLanguage == CohereLanguage.AUTO
+                )
+        ) {
+            LiturgicalChantAligner.align(cleanRaw, chantMode = (chantMode || sourceLanguage == CohereLanguage.LA))?.let { hit ->
                 cleanRaw = hit.canonicalLatin
             }
         }

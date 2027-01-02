@@ -693,18 +693,22 @@ class DesktopTranslationRouter(
         }
 
         // Tier-1 (<1 ms offline): Sacred chant / liturgical canon exact & phonetic clause alignment
-        val detectedLatinHint = req.sourceLanguage == CohereLanguage.LA ||
-            req.chantMode ||
-            (req.sourceLanguage == CohereLanguage.AUTO && OfflineLanguageDetector.detect(cleanText, req.sourceLanguage).baseCode == "la")
-        if (detectedLatinHint) {
-            val hit = com.cohere.transcribe.core.LiturgicalChantAligner.align(cleanText, chantMode = req.chantMode)
+        val allowLiturgicalAlign = req.chantMode ||
+            req.sourceLanguage == CohereLanguage.LA ||
+            req.sourceLanguage == CohereLanguage.IT ||
+            req.sourceLanguage == CohereLanguage.AUTO
+        if (allowLiturgicalAlign) {
+            val hit = com.cohere.transcribe.core.LiturgicalChantAligner.align(
+                cleanText,
+                chantMode = (req.chantMode || req.sourceLanguage == CohereLanguage.LA)
+            )
             if (hit != null) {
                 val canonTranslated = com.cohere.transcribe.core.LiturgicalChantAligner.translateForTarget(hit, req.targetLanguage.code)
                 if (canonTranslated != null) {
                     return TranslationOutput(
                         translatedText = canonTranslated,
-                        detectedSourceLanguageCode = "la",
-                        usedBackendLabel = "聖歌經文對齊 (離線)",
+                        detectedSourceLanguageCode = hit.detectedLang,
+                        usedBackendLabel = if (hit.detectedLang == "it") "禮儀經文對齊 (離線)" else "聖歌經文對齊 (離線)",
                         detectedConfidence = hit.confidence
                     )
                 }

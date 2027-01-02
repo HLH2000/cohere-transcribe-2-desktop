@@ -409,13 +409,18 @@ public final class IOSLiveController {
                     let thText = String(format: "%.2f", tel.effectiveStartThreshold)
                     let rateText = String(format: "%.1fHz", tel.syllabicRateHz)
                     if tel.activeProfile == .chant {
+                        let subZhTw = tel.chantSubModeSpoken ? "講道速切" : "聖歌長句"
+                        let subEn = tel.chantSubModeSpoken ? "Spoken" : "Chant"
+                        let subJa = tel.chantSubModeSpoken ? "説教高速" : "聖歌長文"
+                        let subKo = tel.chantSubModeSpoken ? "강론 고속" : "성가 장문"
+                        let subZhCn = tel.chantSubModeSpoken ? "讲道速切" : "圣歌长句"
                         autoStatus = iosPickText(
                             lang,
-                            zhTW: "聖歌／合唱模式 • FireRedVAD • 閾值 \(thText) • \(tel.effectiveHangoverMs)ms",
-                            en: "Chant / Choir • FireRedVAD • th \(thText) • \(tel.effectiveHangoverMs)ms",
-                            ja: "聖歌・合唱モード • FireRedVAD • 閾値 \(thText) • \(tel.effectiveHangoverMs)ms",
-                            ko: "성가/합창 모드 • FireRedVAD • 임계 \(thText) • \(tel.effectiveHangoverMs)ms",
-                            zhCN: "圣歌／合唱模式 • FireRedVAD • 阈值 \(thText) • \(tel.effectiveHangoverMs)ms"
+                            zhTW: "聖歌／禮儀 (\(subZhTw)) • FireRedVAD • 閾值 \(thText) • \(tel.effectiveHangoverMs)ms • DRC+HPF 120Hz",
+                            en: "Chant / Liturgy (\(subEn)) • FireRedVAD • th \(thText) • \(tel.effectiveHangoverMs)ms • DRC+HPF 120Hz",
+                            ja: "聖歌・典礼 (\(subJa)) • FireRedVAD • 閾値 \(thText) • \(tel.effectiveHangoverMs)ms • DRC+HPF",
+                            ko: "성가/전례 (\(subKo)) • FireRedVAD • 임계 \(thText) • \(tel.effectiveHangoverMs)ms • DRC+HPF",
+                            zhCN: "圣歌／礼仪 (\(subZhCn)) • FireRedVAD • 阈值 \(thText) • \(tel.effectiveHangoverMs)ms • DRC+HPF 120Hz"
                         )
                     } else {
                         autoStatus = iosPickText(
@@ -494,7 +499,7 @@ public final class IOSLiveController {
     private func resolveEffectiveSource(configured: CohereLanguage, stickyEnabled: Bool) -> CohereLanguage {
         stateLock.lock()
         defer { stateLock.unlock() }
-        if !stickyEnabled {
+        if !stickyEnabled || (configured == .auto && hub.prefs.autoVadProfile == .chant) {
             stickyTracker.reset()
             lastConfiguredSource = configured
             return configured
@@ -687,6 +692,7 @@ public final class IOSLiveController {
         if useSv, let sv = hub.senseVoiceEngine {
             let svLang: CohereLanguage = (configured == .auto && stickyEnabled) ? effective : configured
             guard let svRes = try? sv.transcribe(audioSamples: clippedSamples, language: svLang) else { return }
+            if configured == .auto && hub.loadedEngine != nil && svRes.avgLogProb < -0.68 { return }
             updateDynamicInterimCadence(svRes.rtf, fastLane: true)
             if !svRes.isSpeechEvent && svRes.text.count < 4 { return }
             let cleaned = sanitizer ? TranscriptSanitizer.clean(svRes.text) : svRes.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -870,7 +876,8 @@ public final class IOSLiveController {
         // Fast Lane / Language-Aware Dual-Model SenseVoice pass
         if shouldUseSenseVoiceFor(configured), let sv = hub.senseVoiceEngine {
             let svLang: CohereLanguage = (configured == .auto && stickyEnabled) ? effective : configured
-            if let svRes = try? sv.transcribe(audioSamples: samples, language: svLang) {
+            if let svRes = try? sv.transcribe(audioSamples: samples, language: svLang),
+               !(configured == .auto && hub.loadedEngine != nil && svRes.avgLogProb < -0.68) {
                 updateDynamicInterimCadence(svRes.rtf, fastLane: true)
                 let rawSv = sanitizer ? TranscriptSanitizer.clean(svRes.text) : svRes.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 let alignedSv = GlossaryBiasing.applyAsrAlignment(text: rawSv, entries: glossaryEntries)
@@ -1194,12 +1201,20 @@ public final class IOSLiveController {
 
         updateDynamicInterimCadence(asrRes.rtf, fastLane: false)
         stateLock.lock()
+        if stickyEnabled && configured == .auto && !isChantMode {
+            let unlocked = stickyTracker.onLowConfidenceResult(avgLogProb: asrRes.avgLogProb)
+            if unlocked {
+                Task { @MainActor [weak self] in
+                    self?.hub.liveState.stickyAutoLangCode = ""
+                }
+            }
+        }
         let lockedLang = stickyTracker.lockedLanguage
         stateLock.unlock()
 
         let alignedLit = LiturgicalChantAligner.align(rawFinal, chantMode: isChantMode || configured == .la)
         let alignedFinal = alignedLit?.canonicalLatin ?? GlossaryBiasing.applyAsrAlignment(text: rawFinal, entries: glossaryEntries)
-        let effectiveConfiguredForTx: CohereLanguage = alignedLit != nil ? .la : configured
+        let effectiveConfiguredForTx: CohereLanguage = alignedLit.map { $0.detectedLang == "it" ? .it : .la } ?? configured
         let localizedFinal = (convertPartialTw && ScriptLanguageResolver.isPureChineseCandidate(alignedFinal, sourceHint: effectiveConfiguredForTx))
             ? OpenCcBundleLoader.shared.toTraditional(alignedFinal)
             : alignedFinal
@@ -1368,8 +1383,10 @@ public final class IOSLiveController {
                 }
             }
 
+            let isPrecisionFinal = !reason.contains("• SV") || reason.contains("SV 中文優先")
+            let isChantProfile = self.hub.prefs.autoVadProfile == .chant
             var lockedCode = ""
-            if stickyEnabled {
+            if stickyEnabled && isPrecisionFinal && !isChantProfile {
                 self.stateLock.lock()
                 lockedCode = self.stickyTracker.observe(
                     configured: configured,
@@ -1377,6 +1394,10 @@ public final class IOSLiveController {
                     confidence: detectedConf,
                     textLength: display.count
                 )?.code ?? ""
+                self.stateLock.unlock()
+            } else if stickyEnabled && configured == .auto && !isChantProfile {
+                self.stateLock.lock()
+                lockedCode = self.stickyTracker.lockedLanguage?.code ?? ""
                 self.stateLock.unlock()
             }
 
@@ -1400,7 +1421,7 @@ public final class IOSLiveController {
             self.hub.liveState.latestLatencyMs = totalMs
             self.hub.liveState.latestTtftMs = asrRes.firstTokenLatencyMs
             self.hub.liveState.latestRtf = asrRes.rtf
-            self.hub.liveState.stickyAutoLangCode = (stickyEnabled && configured == .auto) ? lockedCode : ""
+            self.hub.liveState.stickyAutoLangCode = (stickyEnabled && configured == .auto && !isChantProfile) ? lockedCode : ""
             self.hub.liveState.errorMessage = txError
             self.hub.liveState.statusText = "延遲 \(LatencyFormatter.formatMs(totalMs)) • RTF \(LatencyFormatter.formatRtf(asrRes.rtf))"
             let previousForFinal = Array(self.hub.liveState.recentLines.prefix(2).map { $0.translatedText.isEmpty ? $0.originalText : $0.translatedText })
@@ -1630,6 +1651,8 @@ public final class IOSLiveController {
                 guard let self, self.hub.liveState.isRunning else { return }
                 var refinedTx: String?
                 var refinedLabel: String?
+                var refinedDetectedCode: String?
+                var refinedDetectedConf: Float = 0.0
                 if outcome.shouldRetranslate && autoTranslate {
                     if let txOut = try? await self.translateWithClauseCache(
                         text: outcome.finalText,
@@ -1650,7 +1673,41 @@ public final class IOSLiveController {
                     ), !txOut.translatedText.isEmpty {
                         refinedTx = txOut.translatedText
                         refinedLabel = "\(txOut.usedBackendLabel) • \(outcome.sourceBadge)"
+                        refinedDetectedCode = txOut.detectedSourceLanguageCode
+                        refinedDetectedConf = txOut.detectedConfidence
                     }
+                }
+                if self.hub.prefs.enableStickyAutoLanguage &&
+                    configured == .auto &&
+                    self.hub.prefs.autoVadProfile != .chant {
+                    let detCode: String
+                    let detConf: Float
+                    if let rc = refinedDetectedCode, !rc.isEmpty {
+                        detCode = rc
+                        detConf = refinedDetectedConf
+                    } else if let byScript = ScriptLanguageResolver.detectByScript(outcome.finalText) {
+                        detCode = byScript.code
+                        detConf = byScript.confidence
+                    } else if ScriptLanguageResolver.isPureChineseCandidate(outcome.finalText, sourceHint: .auto) {
+                        detCode = "zh"
+                        detConf = 0.85
+                    } else if ScriptLanguageResolver.looksLikeLatin(outcome.finalText) {
+                        detCode = "la"
+                        detConf = 0.80
+                    } else {
+                        let resolved = ScriptLanguageResolver.resolve(text: outcome.finalText, hint: .auto, candidates: [])
+                        detCode = resolved.code
+                        detConf = resolved.confidence
+                    }
+                    self.stateLock.lock()
+                    let lockedCode = self.stickyTracker.observe(
+                        configured: configured,
+                        detectedCode: detCode,
+                        confidence: detConf,
+                        textLength: outcome.finalText.count
+                    )?.code ?? ""
+                    self.stateLock.unlock()
+                    self.hub.liveState.stickyAutoLangCode = lockedCode
                 }
                 let refinedMs = max(Int64(1), Int64((DispatchTime.now().uptimeNanoseconds - readyNs) / 1_000_000))
                 let refine = PendingRefine(

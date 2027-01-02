@@ -13,12 +13,13 @@ data class LiturgicalClause(
     val latin: String,
     val zhTw: String,
     val zhCn: String,
-    val en: String
+    val en: String,
+    val lang: String = "la"
 )
 
 /**
- * Canonical alignment result matching noisy Ecclesiastical-Latin ASR output to verified
- * liturgical text and official Taiwan Catholic translations.
+ * Canonical alignment result matching noisy Ecclesiastical-Latin or Italian liturgical ASR output
+ * to verified liturgical text and official Taiwan Catholic translations.
  */
 data class LiturgicalAlignmentResult(
     val canonicalLatin: String,
@@ -26,7 +27,8 @@ data class LiturgicalAlignmentResult(
     val zhCn: String,
     val en: String,
     val confidence: Float,
-    val matchedClauseCount: Int
+    val matchedClauseCount: Int,
+    val detectedLang: String = "la"
 )
 
 /**
@@ -205,7 +207,95 @@ object LiturgicalChantAligner {
         LiturgicalClause("Et exsultavit spiritus meus in Deo salutari meo", "我的心神歡躍於天主，我的救主", "我的心神欢跃于天主，我的救主", "And my spirit rejoices in God my Savior"),
         LiturgicalClause("Nunc dimittis servum tuum, Domine", "主啊，現在可以照祢的話，放祢的僕人平安去了", "主啊，现在可以照你的话，放你的仆人平安去了", "Lord, now you let your servant go in peace"),
         LiturgicalClause("Alleluia", "阿肋路亞", "阿肋路亚", "Alleluia"),
-        LiturgicalClause("Amen", "阿們", "阿们", "Amen")
+        LiturgicalClause("Amen", "阿們", "阿们", "Amen"),
+
+        // === Latin Angelus & Papal Blessing ===
+        LiturgicalClause("Angelus Domini nuntiavit Mariae", "主的天使向瑪利亞報喜", "主的天使向玛利亚报喜", "The Angel of the Lord declared unto Mary", "la"),
+        LiturgicalClause("Et concepit de Spiritu Sancto", "她因聖神受孕", "她因圣神受孕", "And she conceived of the Holy Spirit", "la"),
+        LiturgicalClause("Ecce ancilla Domini", "我是主的婢女", "我是主的婢女", "Behold the handmaid of the Lord", "la"),
+        LiturgicalClause("Fiat mihi secundum verbum tuum", "請照祢的話在我身上成就吧", "请照你的话在我身上成就吧", "Be it done unto me according to thy word", "la"),
+        LiturgicalClause("Et Verbum caro factum est", "且天主聖子降生成人", "且天主圣子降生成人", "And the Word was made flesh", "la"),
+        LiturgicalClause("Et habitavit in nobis", "居住在我們人間", "居住在我们人间", "And dwelt among us", "la"),
+        LiturgicalClause("Ora pro nobis, sancta Dei Genetrix", "天主聖母，請為我們祈求", "天主圣母，请为我们祈求", "Pray for us, O holy Mother of God", "la"),
+        LiturgicalClause("Ut digni efficiamur promissionibus Christi", "使我們堪當承受基督的恩許", "使我们堪当承受基督的恩许", "That we may be made worthy of the promises of Christ", "la"),
+        LiturgicalClause("Gratiam tuam, quaesumus, Domine, mentibus nostris infunde", "上主，求祢把祢的聖寵傾注在我們心中", "上主，求你把你的圣宠倾注在我们心中", "Pour forth, we beseech thee, O Lord, thy grace into our hearts", "la"),
+        LiturgicalClause("Ut qui, Angelo nuntiante, Christi Filii tui incarnationem cognovimus", "我們既因天使的報喜，得知祢的聖子耶穌降生成人", "我们既因天使的报喜，得知你的圣子耶稣降生成人", "That we, to whom the incarnation of Christ, thy Son, was made known by the message of an angel", "la"),
+        LiturgicalClause("Per passionem eius et crucem ad resurrectionis gloriam perducamur", "賴祂的苦難和十字架，獲享復活的光榮", "赖他的苦难和十字架，获享复活的光荣", "May by his passion and cross be brought to the glory of his resurrection", "la"),
+        LiturgicalClause("Per eundem Christum Dominum nostrum", "因我們的主基督", "因我们的主基督", "Through the same Christ our Lord", "la"),
+        LiturgicalClause("Sit nomen Domini benedictum", "願上主的名受讚美", "愿上主的名受赞美", "Blessed be the name of the Lord", "la"),
+        LiturgicalClause("Ex hoc nunc et usque in saeculum", "從現今直到永遠", "从现今直到永远", "Now and forever", "la"),
+        LiturgicalClause("Adiutorium nostrum in nomine Domini", "我們的救助在於上主之名", "我们的救助在于上主之名", "Our help is in the name of the Lord", "la"),
+        LiturgicalClause("Qui fecit caelum et terram", "祂創造了天地", "他创造了天地", "Who made heaven and earth", "la"),
+        LiturgicalClause("Benedicat vos omnipotens Deus, Pater, et Filius, et Spiritus Sanctus", "願全能的天主、聖父、聖子及聖神降福你們", "愿全能的天主、圣父、圣子及圣神降福你们", "May almighty God bless you, the Father, and the Son, and the Holy Spirit", "la"),
+
+        // === Christmas Day & Papal Mass Latin Propers ===
+        LiturgicalClause("Puer natus est nobis, et filius datus est nobis", "有一個嬰孩為我們誕生了，有一個兒子賜給了我們", "有一个婴孩为我们诞生了，有一个儿子赐给了我们", "A child is born to us, and a son is given to us", "la"),
+        LiturgicalClause("Cuius imperium super humerum eius", "王權擔在祂的肩上", "王权担在他的肩上", "And the government is upon his shoulder", "la"),
+        LiturgicalClause("In principio erat Verbum, et Verbum erat apud Deum, et Deus erat Verbum", "在起初已有聖言，聖言與天主同在，聖言就是天主", "在起初已有圣言，圣言与天主同在，圣言就是天主", "In the beginning was the Word, and the Word was with God, and the Word was God", "la"),
+        LiturgicalClause("Venite adoremus", "齊來朝拜", "齐来朝拜", "O come let us adore him", "la"),
+        LiturgicalClause("Per ipsum, et cum ipso, et in ipso", "藉著基督，偕同基督，在基督內", "藉着基督，偕同基督，在基督内", "Through him, and with him, and in him", "la"),
+        LiturgicalClause("Per omnia saecula saeculorum", "直到永遠", "直到永远", "For ever and ever", "la"),
+        LiturgicalClause("Mysterium fidei", "信仰的奧蹟", "信仰的奥迹", "The mystery of faith", "la"),
+        LiturgicalClause("Mortem tuam annuntiamus, Domine, et tuam resurrectionem confitemur", "主，我們傳報祢的聖死，我們歌頌祢的復活", "主，我们传报你的圣死，我们歌颂你的复活", "We proclaim your Death, O Lord, and profess your Resurrection", "la"),
+        LiturgicalClause("Donec venias", "期待祢光榮的來臨", "期待你光荣的来临", "Until you come again", "la"),
+        LiturgicalClause("Pax Domini sit semper vobiscum", "願主的平安常與你們同在", "愿主的平安常与你们同在", "The peace of the Lord be with you always", "la"),
+        LiturgicalClause("Ecce Agnus Dei, ecce qui tollis peccata mundi", "請看，天主的羔羊；請看，除免世罪者", "请看，天主的羔羊；请看，除免世罪者", "Behold the Lamb of God, behold him who takes away the sins of the world", "la"),
+        LiturgicalClause("Domine, non sum dignus ut intres sub tectum meum", "主，我當不起祢到我心裡來", "主，我当不起你到我心里来", "Lord, I am not worthy that you should enter under my roof", "la"),
+        LiturgicalClause("Verbum Domini", "上主的聖言", "上主的圣言", "The Word of the Lord", "la"),
+        LiturgicalClause("Laus tibi, Christe", "基督，我們讚美祢", "基督，我们赞美你", "Praise to you, Lord Jesus Christ", "la"),
+        LiturgicalClause("Te rogamus, audi nos", "我們懇求祢，俯聽我們", "我们恳求你，俯听我们", "Lord, hear our prayer", "la"),
+
+        // === Italian Angelus, Rosary, Loreto Litany & Mass Dialogues ===
+        LiturgicalClause("Nel nome del Padre e del Figlio e dello Spirito Santo", "因父、及子、及聖神之名", "因父、及子、及圣神之名", "In the name of the Father, and of the Son, and of the Holy Spirit", "it"),
+        LiturgicalClause("L'Angelo del Signore portò l'annuncio a Maria", "主的天使向瑪利亞報喜", "主的天使向玛利亚报喜", "The Angel of the Lord declared unto Mary", "it"),
+        LiturgicalClause("Ed ella concepì per opera dello Spirito Santo", "她因聖神受孕", "她因圣神受孕", "And she conceived of the Holy Spirit", "it"),
+        LiturgicalClause("Eccomi, sono la serva del Signore", "我是主的婢女", "我是主的婢女", "Behold the handmaid of the Lord", "it"),
+        LiturgicalClause("Avvenga di me quello che hai detto", "請照祢的話在我身上成就吧", "请照你的话在我身上成就吧", "Be it done unto me according to thy word", "it"),
+        LiturgicalClause("E il Verbo si fece carne", "且天主聖子降生成人", "且天主圣子降生成人", "And the Word was made flesh", "it"),
+        LiturgicalClause("E venne ad abitare in mezzo a noi", "居住在我們人間", "居住在我们人间", "And dwelt among us", "it"),
+        LiturgicalClause("Ave, o Maria, piena di grazia, il Signore è con te", "萬福瑪利亞，妳充滿聖寵，主與妳同在", "万福玛利亚，你充满圣宠，主与你同在", "Hail Mary, full of grace, the Lord is with thee", "it"),
+        LiturgicalClause("Tu sei benedetta fra le donne e benedetto è il frutto del tuo seno, Gesù", "妳在婦女中受讚頌，妳的親子耶穌同受讚頌", "你在妇女中受赞颂，你的亲子耶稣同受赞颂", "Blessed art thou among women, and blessed is the fruit of thy womb, Jesus", "it"),
+        LiturgicalClause("Santa Maria, Madre di Dio, prega per noi peccatori", "天主聖母瑪利亞，求妳現在和我們臨終時，為我們罪人祈求天主", "天主圣母玛利亚，求你现在和我们临终时，为我们罪人祈求天主", "Holy Mary, Mother of God, pray for us sinners", "it"),
+        LiturgicalClause("Adesso e nell'ora della nostra morte", "現在和我們臨終時", "现在和我们临终时", "Now and at the hour of our death", "it"),
+        LiturgicalClause("Padre nostro, che sei nei cieli, sia santificato il tuo nome", "我們的天父，願祢的名受顯揚", "我们的天父，愿你的名受显扬", "Our Father, who art in heaven, hallowed be thy name", "it"),
+        LiturgicalClause("Venga il tuo regno, sia fatta la tua volontà, come in cielo così in terra", "願祢的國來臨，願祢的旨意奉行在人間，如同在天上", "愿你的国来临，愿你的旨意奉行在人间，如同在天上", "Thy kingdom come, thy will be done, on earth as it is in heaven", "it"),
+        LiturgicalClause("Dacci oggi il nostro pane quotidiano", "求祢今天賞給我們日用的食糧", "求你今天赏给我们日用的食粮", "Give us this day our daily bread", "it"),
+        LiturgicalClause("E rimetti a noi i nostri debiti come anche noi li rimettiamo ai nostri debitori", "求祢寬恕我們的罪過，如同我們寬恕別人一樣", "求你宽恕我们的罪过，如同我们宽恕别人一样", "And forgive us our trespasses, as we forgive those who trespass against us", "it"),
+        LiturgicalClause("E non abbandonarci alla tentazione, ma liberaci dal male", "不要讓我們陷於誘惑，但救我們免於凶惡", "不要让我们陷于诱惑，但救我们免于凶恶", "And lead us not into temptation, but deliver us from evil", "it"),
+        LiturgicalClause("Gloria al Padre e al Figlio e allo Spirito Santo", "願光榮歸於父、及子、及聖神", "愿光荣归于父、及子、及圣神", "Glory be to the Father, and to the Son, and to the Holy Spirit", "it"),
+        LiturgicalClause("Come era nel principio, e ora e sempre, nei secoli dei secoli", "起初如何，今日亦然，直到永遠", "起初如何，今日亦然，直到永远", "As it was in the beginning, is now, and ever shall be, world without end", "it"),
+        LiturgicalClause("Gesù mio, perdona le nostre colpe, preservaci dal fuoco dell'inferno", "吾主耶穌，請寬恕我們的罪過，助我們免地獄永火", "吾主耶稣，请宽恕我们的罪过，助我们免地狱永火", "O my Jesus, forgive us our sins, save us from the fires of hell", "it"),
+        LiturgicalClause("Porta in cielo tutte le anime, specialmente le più bisognose della tua misericordia", "求祢把眾人的靈魂，特別是那些需要祢憐憫的靈魂，領到天國裡去", "求你把众人的灵魂，特别是那些需要你怜悯的灵魂，领到天国里去", "Lead all souls to heaven, especially those in most need of thy mercy", "it"),
+        LiturgicalClause("Salve, Regina, Madre di misericordia", "又聖母經：萬福母后，仁慈的母親", "又圣母经：万福母后，仁慈的母亲", "Hail, holy Queen, Mother of mercy", "it"),
+        LiturgicalClause("Vita, dolcezza e speranza nostra, salve", "我們的生命，我們的甘飴，我們的希望", "我们的生命，我们的甘饴，我们的希望", "Our life, our sweetness, and our hope", "it"),
+        LiturgicalClause("Prega per noi, Santa Madre di Dio", "天主聖母，請為我們祈求", "天主圣母，请为我们祈求", "Pray for us, O holy Mother of God", "it"),
+        LiturgicalClause("Perché siamo resi degni delle promesse di Cristo", "使我們堪當承受基督的恩許", "使我们堪当承受基督的恩许", "That we may be made worthy of the promises of Christ", "it"),
+        LiturgicalClause("Prega per noi", "為我們祈禱", "为我们祈祷", "Pray for us", "it"),
+        LiturgicalClause("Signore, pietà", "上主，求祢垂憐", "上主，求你垂怜", "Lord, have mercy", "it"),
+        LiturgicalClause("Cristo, pietà", "基督，求祢垂憐", "基督，求你垂怜", "Christ, have mercy", "it"),
+        LiturgicalClause("Il Signore sia con voi", "願主與你們同在", "愿主与你们同在", "The Lord be with you", "it"),
+        LiturgicalClause("E con il tuo spirito", "也與你的心靈同在", "也与你的心灵同在", "And with your spirit", "it"),
+        LiturgicalClause("In alto i nostri cuori", "請舉心向上", "请举心向上", "Lift up your hearts", "it"),
+        LiturgicalClause("Sono rivolti al Signore", "我們全心歸向上主", "我们全心归向上主", "We lift them up to the Lord", "it"),
+        LiturgicalClause("Rendiamo grazie al Signore, nostro Dio", "請大家感謝主、我們的天主", "请大家感谢主、我们的天主", "Let us give thanks to the Lord our God", "it"),
+        LiturgicalClause("È cosa buona e giusta", "這是理所當然的", "这是理所当然的", "It is right and just", "it"),
+        LiturgicalClause("Parola di Dio", "上主的聖言", "上主的圣言", "The word of the Lord", "it"),
+        LiturgicalClause("Rendiamo grazie a Dio", "感謝天主", "感谢天主", "Thanks be to God", "it"),
+        LiturgicalClause("Parola del Signore", "基督的福音", "基督的福音", "The Gospel of the Lord", "it"),
+        LiturgicalClause("Lode a te, o Cristo", "基督，我們讚美祢", "基督，我们赞美你", "Praise to you, Lord Jesus Christ", "it"),
+        LiturgicalClause("Ascoltaci, o Signore", "上主，求祢俯聽我們", "上主，求你俯听我们", "Lord, graciously hear us", "it"),
+        LiturgicalClause("Signore, ascolta la nostra preghiera", "上主，求祢俯聽我們的祈禱", "上主，求你俯听我们的祈祷", "Lord, hear our prayer", "it"),
+        LiturgicalClause("Santa Madre di Dio", "天主聖母", "天主圣母", "Holy Mother of God", "it"),
+        LiturgicalClause("Santa Vergine delle vergini", "童貞聖母", "童贞圣母", "Holy Virgin of virgins", "it"),
+        LiturgicalClause("Madre di Cristo", "基督之母", "基督之母", "Mother of Christ", "it"),
+        LiturgicalClause("Madre della Chiesa", "教會之母", "教会之母", "Mother of the Church", "it"),
+        LiturgicalClause("Madre della misericordia", "仁慈之母", "仁慈之母", "Mother of mercy", "it"),
+        LiturgicalClause("Regina della pace", "和平之後", "和平之后", "Queen of peace", "it"),
+        LiturgicalClause("Regina della famiglia", "家庭之後", "家庭之后", "Queen of families", "it"),
+        LiturgicalClause("Regina del santo Rosario", "玫瑰經之後", "玫瑰经之后", "Queen of the most holy Rosary", "it"),
+        LiturgicalClause("Agnello di Dio, che togli i peccati del mondo, perdonaci, o Signore", "除免世罪的天主羔羊，求祢寬恕我們", "除免世罪的天主羔羊，求你宽恕我们", "Lamb of God, who takes away the sins of the world, spare us, O Lord", "it"),
+        LiturgicalClause("Agnello di Dio, che togli i peccati del mondo, ascoltaci, o Signore", "除免世罪的天主羔羊，求祢俯聽我們", "除免世罪的天主羔羊，求你俯听我们", "Lamb of God, who takes away the sins of the world, graciously hear us, O Lord", "it"),
+        LiturgicalClause("Agnello di Dio, che togli i peccati del mondo, abbi pietà di noi", "除免世罪的天主羔羊，求祢垂憐我們", "除免世罪的天主羔羊，求你垂怜我们", "Lamb of God, who takes away the sins of the world, have mercy on us", "it")
     )
 
     private val indexedClauses: List<IndexedClause> by lazy {
@@ -306,7 +396,8 @@ object LiturgicalChantAligner {
                     zhCn = bestShort.clause.zhCn,
                     en = bestShort.clause.en,
                     confidence = bestShortSim,
-                    matchedClauseCount = 1
+                    matchedClauseCount = 1,
+                    detectedLang = bestShort.clause.lang
                 )
             }
         }
@@ -331,7 +422,9 @@ object LiturgicalChantAligner {
                 if (shared == 0) continue
             }
             val match = semiGlobalAlign(ic.key, qKey)
-            if (match.sim >= minSim) {
+            val isShortItalian = !chantMode && ic.clause.lang == "it" && cLen <= 12
+            val clauseMinSim = if (isShortItalian) 0.92f else minSim
+            if (match.sim >= clauseMinSim) {
                 candidates.add(
                     SpanMatch(
                         indexed = ic,
@@ -383,10 +476,22 @@ object LiturgicalChantAligner {
         if (curStart != -1) coveredLen += (curEnd - curStart)
 
         val coverage = coveredLen.toFloat() / qKey.length.toFloat()
+        val hasShortItalianOnly = !chantMode && chosen.all { it.indexed.clause.lang == "it" && it.indexed.key.length <= 12 }
+        if (hasShortItalianOnly && coverage < 0.75f) {
+            return null
+        }
         val shortSingleExact = chosen.size == 1 && qKey.length <= 16 && chosen[0].sim >= 0.85f
         if (coverage < minQueryCoverage && !shortSingleExact) {
             return null
         }
+
+        var itSpanLen = 0
+        var laSpanLen = 0
+        for (m in chosen) {
+            val len = (m.spanEnd - m.spanStart).coerceAtLeast(1)
+            if (m.indexed.clause.lang == "it") itSpanLen += len else laSpanLen += len
+        }
+        val detectedLang = if (itSpanLen > 0 && itSpanLen >= laSpanLen) "it" else "la"
 
         val avgConf = chosen.map { it.sim }.average().toFloat().coerceIn(0f, 1f)
         return LiturgicalAlignmentResult(
@@ -395,8 +500,37 @@ object LiturgicalChantAligner {
             zhCn = chosen.joinToString("，") { it.indexed.clause.zhCn },
             en = chosen.joinToString(", ") { it.indexed.clause.en },
             confidence = avgConf,
-            matchedClauseCount = chosen.size
+            matchedClauseCount = chosen.size,
+            detectedLang = detectedLang
         )
+    }
+
+    private val REPETITION_SAFE_LITURGICAL_PHRASES = listOf(
+        "prega per noi",
+        "ora pro nobis",
+        "kyrie",
+        "christe",
+        "eleison",
+        "sanctus",
+        "alleluia",
+        "amen",
+        "ave maria",
+        "miserere",
+        "dona nobis pacem",
+        "signore, pietà",
+        "signore pietà",
+        "cristo, pietà",
+        "cristo pietà"
+    )
+
+    /**
+     * Returns true when a transcript contains known liturgical refrains that are intentionally
+     * repeated in Rosary, Loreto Litany, or Mass settings so repetition-loop filters preserve them.
+     */
+    fun isLiturgicalRepetitionSafe(text: String): Boolean {
+        val lower = text.trim().lowercase(Locale.ROOT)
+        if (lower.isEmpty()) return false
+        return REPETITION_SAFE_LITURGICAL_PHRASES.any { lower.contains(it) }
     }
 
     /**

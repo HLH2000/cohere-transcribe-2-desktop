@@ -5,11 +5,18 @@ public struct GlossaryEntry: Equatable, Sendable {
     public let canonical: String
     public let aliases: [String]
     public let targetTerm: String?
+    public let wrongTargets: [String]
 
-    public init(canonical: String, aliases: [String] = [], targetTerm: String? = nil) {
+    public init(
+        canonical: String,
+        aliases: [String] = [],
+        targetTerm: String? = nil,
+        wrongTargets: [String] = []
+    ) {
         self.canonical = canonical
         self.aliases = aliases
         self.targetTerm = targetTerm
+        self.wrongTargets = wrongTargets
     }
 }
 
@@ -62,9 +69,30 @@ public enum GlossaryBiasing {
     Salve Regina -> 又聖母經
     Magnificat -> 謝主曲
     Vaticano -> 梵蒂岡
-    Cappella Sistina -> 西斯汀聖堂
+    Cappella Sistina -> 西斯汀聖堂 ! 西斯廷教堂
     Gregorian -> 額我略聖歌
-    Sistine Chapel -> 西斯汀聖堂
+    Sistine Chapel -> 西斯汀聖堂 ! 西斯廷教堂
+    # 梵蒂岡／教宗／義大利文禮儀專名（台灣天主教譯名）
+    Papa Leone XIV -> 教宗良十四世 ! 教宗獅子十四世|教宗里昂十四世|教宗利奧十四世|獅子十四世|里昂十四世
+    Leone XIV -> 良十四世 ! 獅子十四世|里昂十四世|利奧十四世
+    Spirito Santo -> 聖神 ! 聖靈
+    Angelus -> 三鐘經 ! 天使祈禱|天使經|安琪兒
+    Santo Rosario -> 玫瑰經 ! 聖玫瑰|念珠
+    Vergine Maria -> 童貞瑪利亞 ! 處女瑪麗亞|處女瑪利亞|童貞瑪麗亞
+    Maria Santissima Madre di Dio -> 至聖天主之母瑪利亞 ! 上帝之母瑪利亞|至聖上帝之母
+    Madre di Dio -> 天主之母 ! 上帝之母
+    Piazza San Pietro -> 聖伯多祿廣場 ! 聖彼得廣場
+    Basilica di San Pietro -> 聖伯多祿大殿 ! 聖彼得大教堂|聖彼得大殿
+    Santa Casa di Loreto -> 洛雷托聖家堂 ! 洛雷托聖屋|洛雷托的聖屋
+    Vergine Lauretana -> 洛雷托聖母 ! 勞雷塔納聖母
+    Santa Messa -> 彌撒 ! 聖彌撒|神聖的彌撒
+    Eucaristia -> 聖體聖事 ! 聖餐禮|感恩祭
+    Giornata Mondiale della Pace -> 世界和平日
+    Comunità di Sant'Egidio -> 聖艾智德團體 ! 聖埃吉迪奧社區|聖埃吉迪奧團體
+    Regno dei Cieli -> 天國 ! 天堂王國
+    Gesù Cristo -> 耶穌基督
+    Urbi et Orbi -> 降福羅馬城及全世界
+    Te Deum -> 謝主頌
     """
 
     public static func parse(_ raw: String) -> [GlossaryEntry] {
@@ -78,6 +106,7 @@ public enum GlossaryBiasing {
                 .replacingOccurrences(of: "⇒", with: "=>")
                 .replacingOccurrences(of: "→", with: "->")
                 .replacingOccurrences(of: "｜", with: "|")
+                .replacingOccurrences(of: "！", with: "!")
 
             if let arrowRange = normalizedLine.range(of: "=>") {
                 let left = String(normalizedLine[..<arrowRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -87,13 +116,13 @@ public enum GlossaryBiasing {
                     .filter { !$0.isEmpty }
                 if let mapRange = right.range(of: "->") {
                     let canonical = String(right[..<mapRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
-                    let targetRaw = String(right[mapRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
-                    let target: String? = targetRaw.isEmpty ? nil : targetRaw
+                    let (target, wrongs) = parseTargetAndWrongTargets(String(right[mapRange.upperBound...]))
                     if !canonical.isEmpty {
                         entries.append(GlossaryEntry(
                             canonical: canonical,
                             aliases: aliases.filter { $0 != canonical },
-                            targetTerm: target
+                            targetTerm: target,
+                            wrongTargets: wrongs
                         ))
                     }
                 } else if !right.isEmpty {
@@ -105,17 +134,15 @@ public enum GlossaryBiasing {
                 }
             } else if let mapRange = normalizedLine.range(of: "->") {
                 let canonical = String(normalizedLine[..<mapRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
-                let targetRaw = String(normalizedLine[mapRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
-                let target: String? = targetRaw.isEmpty ? nil : targetRaw
+                let (target, wrongs) = parseTargetAndWrongTargets(String(normalizedLine[mapRange.upperBound...]))
                 if !canonical.isEmpty {
-                    entries.append(GlossaryEntry(canonical: canonical, aliases: [], targetTerm: target))
+                    entries.append(GlossaryEntry(canonical: canonical, aliases: [], targetTerm: target, wrongTargets: wrongs))
                 }
             } else if let eqRange = normalizedLine.range(of: "=") {
                 let canonical = String(normalizedLine[..<eqRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
-                let targetRaw = String(normalizedLine[eqRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
-                let target: String? = targetRaw.isEmpty ? nil : targetRaw
+                let (target, wrongs) = parseTargetAndWrongTargets(String(normalizedLine[eqRange.upperBound...]))
                 if !canonical.isEmpty {
-                    entries.append(GlossaryEntry(canonical: canonical, aliases: [], targetTerm: target))
+                    entries.append(GlossaryEntry(canonical: canonical, aliases: [], targetTerm: target, wrongTargets: wrongs))
                 }
             } else {
                 entries.append(GlossaryEntry(canonical: normalizedLine, aliases: [], targetTerm: nil))
@@ -124,12 +151,30 @@ public enum GlossaryBiasing {
         return entries
     }
 
+    private static func parseTargetAndWrongTargets(_ rawRight: String) -> (String?, [String]) {
+        let trimmed = rawRight.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let bangRange = trimmed.range(of: "!") else {
+            return (trimmed.isEmpty ? nil : trimmed, [])
+        }
+        let targetRaw = String(trimmed[..<bangRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let target: String? = targetRaw.isEmpty ? nil : targetRaw
+        var seen = Set<String>()
+        var wrongs: [String] = []
+        for part in trimmed[bangRange.upperBound...].split(separator: "|") {
+            let w = String(part).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !w.isEmpty && w != target && seen.insert(w).inserted {
+                wrongs.append(w)
+            }
+        }
+        return (target, wrongs)
+    }
+
     public static func glossaryHash(_ entries: [GlossaryEntry]) -> String {
         guard !entries.isEmpty else { return "" }
         var h: UInt64 = 1125899906842597
         for e in entries {
             let target = e.targetTerm ?? ""
-            let line = "\(e.canonical)\u{01}\(e.aliases.joined(separator: ","))\u{01}\(target)\n"
+            let line = "\(e.canonical)\u{01}\(e.aliases.joined(separator: ","))\u{01}\(target)\u{01}\(e.wrongTargets.joined(separator: ","))\n"
             for u in line.utf16 {
                 h = h &* 31 &+ UInt64(u)
             }
@@ -319,7 +364,7 @@ public enum GlossaryBiasing {
                 }
             }
         }
-        return result
+        return applyWrongTargetCorrections(sourceText: sourceText, text: result, entries: entries)
     }
 
     public static func preserveTargetTermsAfterOpenCc(
@@ -337,6 +382,29 @@ public enum GlossaryBiasing {
             let openCcTarget = toTraditionalFn(target)
             if openCcTarget != target && result.contains(openCcTarget) {
                 result = result.replacingOccurrences(of: openCcTarget, with: target)
+            }
+        }
+        return applyWrongTargetCorrections(sourceText: sourceText, text: result, entries: entries)
+    }
+
+    private static func applyWrongTargetCorrections(
+        sourceText: String,
+        text: String,
+        entries: [GlossaryEntry]
+    ) -> String {
+        guard !text.isEmpty, !sourceText.isEmpty, !entries.isEmpty else { return text }
+        var result = text
+        for e in entries {
+            guard let rawTarget = e.targetTerm else { continue }
+            let desired = rawTarget.trimmingCharacters(in: .whitespacesAndNewlines)
+            if desired.isEmpty || e.wrongTargets.isEmpty { continue }
+            let sourceHit = containsTerm(sourceText, term: e.canonical) ||
+                e.aliases.contains { !$0.isEmpty && containsTerm(sourceText, term: $0) }
+            guard sourceHit else { continue }
+            for wrong in e.wrongTargets.sorted(by: { $0.count > $1.count }) {
+                if !wrong.isEmpty && wrong != desired && containsTerm(result, term: wrong) {
+                    result = replaceTerm(result, term: wrong, replacement: desired)
+                }
             }
         }
         return result

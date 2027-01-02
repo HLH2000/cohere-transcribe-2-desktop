@@ -390,7 +390,17 @@ public enum ScriptLanguageResolver {
         "delle", "degli", "siamo", "questo", "questa", "anche", "come", "più",
         "molto", "grazie", "ciao", "hanno", "casa", "dove", "quando", "tutti",
         "essere", "abbiamo", "buongiorno", "chiesa", "città", "vaticano",
-        "italia", "italiano", "italiana"
+        "italia", "italiano", "italiana",
+        "dio", "signore", "gesù", "gesu", "cristo", "padre", "figlio", "spirito",
+        "santo", "santa", "madre", "pace", "prega", "noi", "voi", "del", "dello",
+        "nel", "nello", "nella", "nei", "negli", "nelle", "al", "allo", "alla",
+        "ai", "agli", "alle", "dal", "dalla", "sul", "sulla", "fratelli", "sorelle",
+        "grazia", "piena", "vergine", "preghiera", "benedetta", "benedetto", "frutto",
+        "tuo", "tua", "tuoi", "nostro", "nostra", "nostri", "nostre", "cieli",
+        "peccatori", "adesso", "morte", "oggi", "così", "cosi", "sempre", "mondo",
+        "vita", "amore", "cuore", "popolo", "popoli", "anno", "festa", "messa",
+        "vangelo", "parola", "lode", "rendiamo", "chiediamo", "siete", "è", "sei",
+        "mia", "mio", "tutto", "tutta", "tutte", "questi", "queste", "quella", "quello"
     ]
     private static let englishStopwords: Set<String> = [
         "the", "and", "you", "that", "this", "have", "for", "not", "with", "are",
@@ -433,6 +443,10 @@ public enum ScriptLanguageResolver {
         var frScore: Float = 0
         var deScore: Float = 0
         var esScore: Float = 0
+
+        if lower.contains("ì") || lower.contains("ò") || lower.contains("à") {
+            itScore += 1.2
+        }
 
         let words = lower.split(whereSeparator: { !$0.isLetter }).map(String.init)
         guard !words.isEmpty else { return false }

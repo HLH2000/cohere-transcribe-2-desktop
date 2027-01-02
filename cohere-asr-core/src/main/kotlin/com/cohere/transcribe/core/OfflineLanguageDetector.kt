@@ -58,7 +58,17 @@ object OfflineLanguageDetector {
             "delle", "degli", "siamo", "questo", "questa", "anche", "come", "più",
             "molto", "grazie", "ciao", "hanno", "casa", "dove", "quando", "tutti",
             "essere", "abbiamo", "buongiorno", "chiesa", "città", "vaticano",
-            "italia", "italiano", "italiana"
+            "italia", "italiano", "italiana",
+            "dio", "signore", "gesù", "gesu", "cristo", "padre", "figlio", "spirito",
+            "santo", "santa", "madre", "pace", "prega", "noi", "voi", "del", "dello",
+            "nel", "nello", "nella", "nei", "negli", "nelle", "al", "allo", "alla",
+            "ai", "agli", "alle", "dal", "dalla", "sul", "sulla", "fratelli", "sorelle",
+            "grazia", "piena", "vergine", "preghiera", "benedetta", "benedetto", "frutto",
+            "tuo", "tua", "tuoi", "nostro", "nostra", "nostri", "nostre", "cieli",
+            "peccatori", "adesso", "morte", "oggi", "così", "cosi", "sempre", "mondo",
+            "vita", "amore", "cuore", "popolo", "popoli", "anno", "festa", "messa",
+            "vangelo", "parola", "lode", "rendiamo", "chiediamo", "siete", "è", "sei",
+            "mia", "mio", "tutto", "tutta", "tutte", "questi", "queste", "quella", "quello"
         ),
         "la" to setOf(
             "et", "in", "ad", "non", "est", "sunt", "qui", "quae", "quod", "cum",
@@ -154,6 +164,8 @@ object OfflineLanguageDetector {
         }
 
         var hasGermanUmlaut = false
+        var hasFrEsPtMarker = false
+        var hasItalianGrave = false
         for (ch in lower) {
             if (ch in VIETNAMESE_CHARS) scores["vi"] = (scores["vi"] ?: 0f) + 3.5f
             if (ch in POLISH_CHARS) scores["pl"] = (scores["pl"] ?: 0f) + 3.5f
@@ -161,9 +173,24 @@ object OfflineLanguageDetector {
                 scores["de"] = (scores["de"] ?: 0f) + 2.5f
                 hasGermanUmlaut = true
             }
-            if (ch in SPANISH_CHARS) scores["es"] = (scores["es"] ?: 0f) + 3.0f
-            if (ch in PORTUGUESE_CHARS) scores["pt"] = (scores["pt"] ?: 0f) + 3.0f
-            if (ch in FRENCH_CHARS) scores["fr"] = (scores["fr"] ?: 0f) + 2.2f
+            if (ch in SPANISH_CHARS) {
+                scores["es"] = (scores["es"] ?: 0f) + 3.0f
+                hasFrEsPtMarker = true
+            }
+            if (ch in PORTUGUESE_CHARS) {
+                scores["pt"] = (scores["pt"] ?: 0f) + 3.0f
+                hasFrEsPtMarker = true
+            }
+            if (ch in FRENCH_CHARS) {
+                scores["fr"] = (scores["fr"] ?: 0f) + 2.2f
+                hasFrEsPtMarker = true
+            }
+            if (ch == 'ì' || ch == 'ò' || ch == 'à') {
+                hasItalianGrave = true
+            }
+        }
+        if (!hasFrEsPtMarker && hasItalianGrave) {
+            scores["it"] = (scores["it"] ?: 0f) + 1.2f
         }
 
         if (lower.contains("c'est") || lower.contains("j'ai") || lower.contains("n'est") || lower.contains("qu'")) {

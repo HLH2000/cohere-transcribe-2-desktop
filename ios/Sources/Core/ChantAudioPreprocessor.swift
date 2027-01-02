@@ -8,15 +8,21 @@ import Foundation
 public enum ChantAudioPreprocessor {
     private static let hpfCutoffHz: Double = 120.0
     private static let targetRms: Float = 0.08
-    private static let minGain: Float = 0.5
-    private static let maxGain: Float = 3.0
+    private static let drcNoiseGate: Float = 0.003
+    private static let drcKneeEnd: Float = 0.008
+    private static let drcExponent: Double = 0.65
+    private static let drcMinGain: Float = 0.45
+    private static let drcMaxGain: Float = 3.5
+    private static let drcAttackAlpha: Float = 0.25
+    private static let drcReleaseAlpha: Float = 0.08
     private static let silenceRmsFloor: Float = 1e-5
     private static let peakLimit: Float = 0.95
 
     public static func preprocessForChant(_ samples: [Float], sampleRate: Int = 16_000) -> [Float] {
         guard !samples.isEmpty else { return samples }
+        let sr = max(1, sampleRate)
         let rc = 1.0 / (2.0 * Double.pi * hpfCutoffHz)
-        let dt = 1.0 / Double(max(1, sampleRate))
+        let dt = 1.0 / Double(sr)
         let alpha = Float(rc / (rc + dt))
 
         var filtered = [Float](repeating: 0, count: samples.count)
@@ -33,15 +39,76 @@ public enum ChantAudioPreprocessor {
             sumSq += Double(y) * Double(y)
         }
 
-        let rms = Float(sqrt(sumSq / Double(samples.count)))
-        guard rms.isFinite, rms >= silenceRmsFloor else {
+        let overallRms = Float(sqrt(sumSq / Double(samples.count)))
+        guard overallRms.isFinite, overallRms >= silenceRmsFloor else {
             return filtered
         }
-        let gain = min(maxGain, max(minGain, targetRms / rms))
-        for i in 0..<filtered.count {
-            filtered[i] = min(peakLimit, max(-peakLimit, filtered[i] * gain))
+
+        let win = max(64, Int((Double(sr) * 0.050).rounded()))
+        let hop = max(32, win / 2)
+        let n = filtered.count
+        if n <= hop {
+            let gain = computeDrcGain(overallRms)
+            for i in 0..<n {
+                filtered[i] = min(peakLimit, max(-peakLimit, filtered[i] * gain))
+            }
+            return filtered
+        }
+
+        let numBlocks = (n + hop - 1) / hop
+        var blockRms = [Float](repeating: 0, count: numBlocks)
+        var firstNonSilent = -1
+        for b in 0..<numBlocks {
+            let start = b * hop
+            let winStart = max(0, start - hop / 2)
+            let winEnd = min(n, winStart + win)
+            var bSumSq = 0.0
+            for i in winStart..<winEnd {
+                let v = Double(filtered[i])
+                bSumSq += v * v
+            }
+            let count = max(1, winEnd - winStart)
+            let r = Float(sqrt(bSumSq / Double(count)))
+            let safeR = r.isFinite ? r : 0
+            blockRms[b] = safeR
+            if firstNonSilent == -1 && safeR > drcNoiseGate {
+                firstNonSilent = b
+            }
+        }
+
+        var env = firstNonSilent >= 0 ? blockRms[firstNonSilent] : blockRms[0]
+        var blockGains = [Float](repeating: 1.0, count: numBlocks)
+        for b in 0..<numBlocks {
+            let r = blockRms[b]
+            let emaAlpha = r > env ? drcAttackAlpha : drcReleaseAlpha
+            env += emaAlpha * (r - env)
+            blockGains[b] = computeDrcGain(env)
+        }
+
+        for i in 0..<n {
+            let pos = Float(i - hop / 2) / Float(hop)
+            let gain: Float
+            if pos <= 0 {
+                gain = blockGains[0]
+            } else if pos >= Float(numBlocks - 1) {
+                gain = blockGains[numBlocks - 1]
+            } else {
+                let idx = Int(pos)
+                let frac = pos - Float(idx)
+                gain = blockGains[idx] + frac * (blockGains[idx + 1] - blockGains[idx])
+            }
+            let v = filtered[i] * gain
+            filtered[i] = v.isFinite ? min(peakLimit, max(-peakLimit, v)) : 0
         }
         return filtered
+    }
+
+    private static func computeDrcGain(_ env: Float) -> Float {
+        guard env.isFinite, env > drcNoiseGate else { return 1.0 }
+        let rawGain = min(drcMaxGain, max(drcMinGain, Float(pow(Double(targetRms / env), drcExponent))))
+        if env >= drcKneeEnd { return rawGain }
+        let t = min(1.0, max(0.0, (env - drcNoiseGate) / (drcKneeEnd - drcNoiseGate)))
+        return 1.0 + t * (rawGain - 1.0)
     }
 
     /// Pitch-preserving WSOLA time-scale compression.

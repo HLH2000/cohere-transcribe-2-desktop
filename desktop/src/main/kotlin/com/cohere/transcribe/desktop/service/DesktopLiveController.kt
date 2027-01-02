@@ -349,13 +349,18 @@ class DesktopLiveController(
                         val tel = segmenter.autoVadTelemetry()
                         val lang = hub.uiLanguage.value.resolve()
                         val autoStatus = if (tel.activeProfile == com.cohere.transcribe.core.AutoVadProfile.CHANT) {
+                            val subZhTw = if (tel.chantSubModeSpoken) "講道速切" else "聖歌長句"
+                            val subEn = if (tel.chantSubModeSpoken) "Spoken" else "Chant"
+                            val subJa = if (tel.chantSubModeSpoken) "説教高速" else "聖歌長文"
+                            val subKo = if (tel.chantSubModeSpoken) "강론 고속" else "성가 장문"
+                            val subZhCn = if (tel.chantSubModeSpoken) "讲道速切" else "圣歌长句"
                             pickText(
                                 lang,
-                                "FireRedVAD 聖歌／合唱模式 • 閾值 0.42 • ${tel.effectiveHangoverMs}ms • HPF 120Hz",
-                                "FireRedVAD Chant/Choir • th 0.42 • ${tel.effectiveHangoverMs}ms • HPF 120Hz",
-                                "FireRedVAD 聖歌・合唱 • 閾値 0.42 • ${tel.effectiveHangoverMs}ms",
-                                "FireRedVAD 성가/합창 • 임계 0.42 • ${tel.effectiveHangoverMs}ms",
-                                "FireRedVAD 圣歌／合唱模式 • 阈值 0.42 • ${tel.effectiveHangoverMs}ms • HPF 120Hz"
+                                "FireRedVAD 聖歌／禮儀 ($subZhTw) • 閾值 0.42 • ${tel.effectiveHangoverMs}ms • DRC+HPF 120Hz",
+                                "FireRedVAD Chant/Liturgy ($subEn) • th 0.42 • ${tel.effectiveHangoverMs}ms • DRC+HPF 120Hz",
+                                "FireRedVAD 聖歌・典礼 ($subJa) • 閾値 0.42 • ${tel.effectiveHangoverMs}ms • DRC+HPF",
+                                "FireRedVAD 성가/전례 ($subKo) • 임계 0.42 • ${tel.effectiveHangoverMs}ms • DRC+HPF",
+                                "FireRedVAD 圣歌／礼仪 ($subZhCn) • 阈值 0.42 • ${tel.effectiveHangoverMs}ms • DRC+HPF 120Hz"
                             )
                         } else if (tel.enabled) {
                             val regimeLabel = when (tel.regime) {
@@ -486,7 +491,7 @@ class DesktopLiveController(
 
     private fun resolveEffectiveSource(): Pair<CohereLanguage, CohereLanguage> {
         val configured = hub.prefs.sourceLanguage
-        if (!hub.prefs.enableStickyAutoLanguage) {
+        if (!hub.prefs.enableStickyAutoLanguage || (configured == CohereLanguage.AUTO && hub.prefs.autoVadProfile == com.cohere.transcribe.core.AutoVadProfile.CHANT)) {
             synchronized(stickyLock) {
                 stickyTracker.reset()
                 lastConfiguredSource = configured
@@ -665,6 +670,9 @@ class DesktopLiveController(
         if (useSv && sv != null) {
             val svLang = resolveSenseVoiceLanguage(configuredSource, effectiveSource)
             val svRes = runCatching { sv.transcribe(trimmedSamples, svLang) }.getOrNull() ?: return
+            if (configuredSource == CohereLanguage.AUTO && hub.engine != null && svRes.avgLogProb < -0.68f) {
+                return
+            }
             updateDynamicInterimCadence(svRes.rtf, fastLaneActive = true)
             if (!svRes.isSpeechEvent && svRes.text.length < 4) return
             val convTw = hub.prefs.convertChineseToTraditional || hub.prefs.targetLanguage == TargetLanguage.ZH_TW
@@ -833,7 +841,7 @@ class DesktopLiveController(
         } else if (shouldUseSenseVoiceFor(configuredSource) && sv != null) {
             // DUAL_MODEL (draft + async Cohere refine) or FAST_STREAMING
             val svRes = runCatching { sv.transcribe(segment.samples, svLang) }.getOrNull()
-            if (svRes != null) {
+            if (svRes != null && !(configuredSource == CohereLanguage.AUTO && hub.engine != null && svRes.avgLogProb < -0.68f)) {
                 val aligned = hub.applyGlossaryToTranscript(svRes.text)
                 val localized = if (convTw && com.cohere.transcribe.core.ScriptLanguageResolver.isPureChineseCandidate(aligned, configuredSource)) {
                     com.cohere.transcribe.desktop.translate.OpenCcResourceLoader.toTraditional(aligned)
@@ -949,6 +957,15 @@ class DesktopLiveController(
         }
 
         updateDynamicInterimCadence(asrOnly.asrResult.rtf, fastLaneActive = false)
+
+        if (hub.prefs.enableStickyAutoLanguage && configuredSource == CohereLanguage.AUTO && !isChantMode) {
+            val unlocked = synchronized(stickyLock) {
+                stickyTracker.onLowConfidenceResult(asrOnly.asrResult.avgLogProb)
+            }
+            if (unlocked) {
+                hub.updateLiveOverlayState { it.copy(stickyAutoLangCode = "") }
+            }
+        }
 
         val lockedLang = synchronized(stickyLock) { stickyTracker.lockedLanguage }
         val alignedCohere = hub.applyGlossaryToTranscript(asrOnly.displayTranscript)
@@ -1178,6 +1195,22 @@ class DesktopLiveController(
                 continue
             }
 
+            if (hub.prefs.enableStickyAutoLanguage &&
+                req.configuredSource == CohereLanguage.AUTO &&
+                hub.prefs.autoVadProfile != com.cohere.transcribe.core.AutoVadProfile.CHANT
+            ) {
+                val det = com.cohere.transcribe.core.OfflineLanguageDetector.detect(outcome.finalText, CohereLanguage.AUTO)
+                val lockedCode = synchronized(stickyLock) {
+                    stickyTracker.observe(
+                        configured = req.configuredSource,
+                        detectedCode = det.baseCode,
+                        confidence = det.confidence,
+                        textLength = outcome.finalText.length
+                    )?.code.orEmpty()
+                }
+                hub.updateLiveOverlayState { it.copy(stickyAutoLangCode = lockedCode) }
+            }
+
             var refinedTx: String? = null
             var refinedLabel: String? = null
             if (outcome.shouldRetranslate && hub.prefs.autoTranslate && !stopFlag.get()) {
@@ -1292,7 +1325,10 @@ class DesktopLiveController(
             val finalRtf = if (adopted != null && adopted.rtf > 0.0) adopted.rtf else pending.asrResult.rtf
             val finalAsrMs = if (adopted != null && adopted.inferenceTimeMs > 0L) adopted.inferenceTimeMs else pending.asrResult.inferenceTimeMs
 
-            val lockedCode = if (hub.prefs.enableStickyAutoLanguage) {
+            val lockedCode = if (hub.prefs.enableStickyAutoLanguage &&
+                isPrecisionFinal &&
+                hub.prefs.autoVadProfile != com.cohere.transcribe.core.AutoVadProfile.CHANT
+            ) {
                 synchronized(stickyLock) {
                     stickyTracker.observe(
                         configured = pending.configuredSource,
@@ -1301,6 +1337,11 @@ class DesktopLiveController(
                         textLength = finalOriginal.length
                     )?.code.orEmpty()
                 }
+            } else if (hub.prefs.enableStickyAutoLanguage &&
+                pending.configuredSource == CohereLanguage.AUTO &&
+                hub.prefs.autoVadProfile != com.cohere.transcribe.core.AutoVadProfile.CHANT
+            ) {
+                synchronized(stickyLock) { stickyTracker.lockedLanguage?.code.orEmpty() }
             } else {
                 ""
             }

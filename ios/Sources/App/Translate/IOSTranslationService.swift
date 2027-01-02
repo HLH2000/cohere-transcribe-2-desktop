@@ -508,14 +508,17 @@ public final class IOSTranslationRouter {
         let rawBase = req.targetLanguage.code.lowercased().split(separator: "-", maxSplits: 1).first.map(String.init) ?? ""
         let targetBase = rawBase == "cmn" ? "zh" : rawBase
 
-        // Tier-1 Catholic liturgical chant aligner (instant, offline, canonical Taiwan Catholic translations)
-        if let aligned = LiturgicalChantAligner.align(cleanText, chantMode: req.chantMode || req.sourceLanguage == .la) {
+        // Tier-1 Catholic liturgical chant & prayer aligner (instant, offline, canonical Taiwan Catholic translations)
+        if let aligned = LiturgicalChantAligner.align(
+            cleanText,
+            chantMode: req.chantMode || req.sourceLanguage == .la
+        ) {
             if let direct = LiturgicalChantAligner.translateForTarget(aligned, targetCode: req.targetLanguage.code) {
                 return postProcessZhTw(
                     TranslationOutput(
                         translatedText: direct,
-                        detectedSourceLanguageCode: "la",
-                        usedBackendLabel: "天主教禮儀聖歌對齊（離線）",
+                        detectedSourceLanguageCode: aligned.detectedLang,
+                        usedBackendLabel: aligned.detectedLang == "it" ? "天主教禮儀經文對齊（離線）" : "天主教禮儀聖歌對齊（離線）",
                         detectedConfidence: aligned.confidence
                     ),
                     req: req
